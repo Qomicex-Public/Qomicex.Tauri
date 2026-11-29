@@ -3,7 +3,15 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { BookmarkPlus, Pencil, RefreshCw, Search, Trash2, Upload } from 'lucide-react'
+import {
+  BookmarkPlus,
+  ChevronLeft,
+  ChevronRight,
+  Pencil,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react'
 import {
   Button,
   Dialog,
@@ -18,6 +26,7 @@ import {
 } from './ui'
 import type { Tab } from './ui'
 import { SkinViewer3D } from './SkinViewer3D.tsx'
+import { useSkinThumbnail } from '../lib/skin-thumbnail.ts'
 import { useI18n } from '../i18n/index.tsx'
 import {
   applySkinTexture,
@@ -159,6 +168,9 @@ export function SkinLibraryDrawer({
     let cancelled = false
     setCatalogLoading(true)
     setCatalogError(false)
+    // 切换来源/排序/标签/关键词时清空旧列表，避免上一源的首项残留。
+    setCatalog([])
+    setCatalogNext(null)
     setPage(1)
     getCatalog({
       source,
@@ -467,6 +479,7 @@ export function SkinLibraryDrawer({
                   <SkinCard
                     key={item.id}
                     name={item.name}
+                    model={item.model}
                     textureUrl={librarySkinTextureUrl(item.id)}
                     selected={selection?.kind === 'library' && selection.id === item.id}
                     onClick={() => selectLibrary(item)}
@@ -575,6 +588,7 @@ export function SkinLibraryDrawer({
                   <SkinCard
                     key={`${item.source}:${item.id}`}
                     name={item.name}
+                    model={item.model}
                     textureUrl={catalogSkinTextureUrl(item.source, item.id)}
                     selected={
                       selection?.kind === 'catalog' &&
@@ -595,17 +609,16 @@ export function SkinLibraryDrawer({
                   onClick={handlePrevPage}
                   disabled={page <= 1 || catalogLoading}
                 >
+                  <ChevronLeft className="mr-1 h-3.5 w-3.5" />
                   {t('dialogs.skinLibrary.prevPage')}
                 </Button>
               )}
               {catalogNext && (
                 <Button variant="outline" size="sm" onClick={handleMore} disabled={catalogLoading}>
-                  <RefreshCw
-                    className={`mr-1 h-3.5 w-3.5 ${catalogLoading ? 'animate-spin' : ''}`}
-                  />
                   {source === 'mineskin'
                     ? t('dialogs.skinLibrary.loadMore')
                     : t('dialogs.skinLibrary.nextPage')}
+                  <ChevronRight className="ml-1 h-3.5 w-3.5" />
                 </Button>
               )}
             </div>
@@ -751,28 +764,30 @@ function supportsSort(source: CatalogSource, sort: string): boolean {
 
 function SkinCard({
   name,
+  model,
   textureUrl,
   selected,
   onClick,
 }: {
   name: string
+  model: string
   textureUrl: string
   selected: boolean
   onClick: () => void
 }) {
+  // 列表用离屏 3D 渲染的缩略图，原始纹理只在渲染完成前短暂兜底。
+  const thumbnail = useSkinThumbnail(textureUrl, model)
   return (
     <button
       onClick={onClick}
       className={`group relative flex flex-col overflow-hidden rounded-xl border bg-muted/40 transition-colors ${selected ? 'border-primary ring-2 ring-primary/40' : 'border-input hover:border-primary/50'}`}
     >
       <div className="flex aspect-square items-center justify-center p-1">
-        <img
-          src={textureUrl}
-          alt={name}
-          loading="lazy"
-          className="h-full w-full object-contain"
-          style={{ imageRendering: 'pixelated' }}
-        />
+        {thumbnail ? (
+          <img src={thumbnail} alt={name} loading="lazy" className="h-full w-full object-contain" />
+        ) : (
+          <div className="h-full w-full animate-pulse rounded-lg bg-muted/60" />
+        )}
       </div>
       <span className="truncate px-1.5 pb-1.5 text-[11px]" title={name}>
         {name}

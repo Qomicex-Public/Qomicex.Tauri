@@ -2011,10 +2011,23 @@ async fn fetch_mineskin_page(
                     if texture.len() != 64 || !texture.bytes().all(|b| b.is_ascii_hexdigit()) {
                         return None;
                     }
+                    // MineSkin 的生成皮肤大多没有名字；用 shortId 代替通用占位名，
+                    // 避免列表里一排一模一样的 “Skin”。
+                    let raw_name = skin.get("name").and_then(Value::as_str).unwrap_or("");
+                    let short_id = skin.get("shortId").and_then(Value::as_str).unwrap_or("");
+                    let name = if raw_name.trim().is_empty() {
+                        if short_id.is_empty() {
+                            truncate_name("")
+                        } else {
+                            format!("#{short_id}")
+                        }
+                    } else {
+                        truncate_name(raw_name)
+                    };
                     Some(CatalogItem {
                         source: "mineskin".to_string(),
                         id: texture.to_ascii_lowercase(),
-                        name: truncate_name(skin.get("name").and_then(Value::as_str).unwrap_or("")),
+                        name,
                         model: "classic".to_string(),
                     })
                 })
@@ -2129,9 +2142,16 @@ async fn library_from_catalog(
     Json(req): Json<LibraryFromCatalogRequest>,
 ) -> ApiResult<Json<LibrarySkin>> {
     let bytes = catalog_texture_bytes(&state.http_client, &req.source, &req.id).await?;
+    let default_name = format!("#{}", &req.id[..req.id.len().min(8)]);
+    let name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default_name.as_str());
     let item = write_library_item(
         &bytes,
-        req.name.as_deref().unwrap_or("Skin"),
+        name,
         req.model.as_deref().unwrap_or("classic"),
         &req.source,
     )?;
