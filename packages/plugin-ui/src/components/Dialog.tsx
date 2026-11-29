@@ -4,9 +4,13 @@
 import * as React from "react"
 import { createPortal } from "react-dom"
 import { cn } from "../lib/cn.js"
+import { Tooltip } from "./Tooltip.js"
 import gsap from "gsap"
 import { readAnimConfig, EASE_IN, EASE_OUT, withGpu } from "../lib/anim.js"
 import { DRAG_REGION_ATTR, isDragRegionsInstalled } from "../lib/dragRegions.js"
+
+// 打开中的 Dialog 栈：Escape 只关闭最上层，避免嵌套弹窗一起关。
+const dialogStack: symbol[] = []
 
 interface DialogProps {
   open: boolean
@@ -15,9 +19,11 @@ interface DialogProps {
   className?: string
   closeOnBackdrop?: boolean
   closeOnEsc?: boolean
+  /** `right` 渲染为右侧全高抽屉（皮肤库等），默认居中弹窗。 */
+  side?: "center" | "right"
 }
 
-function Dialog({ open, onClose, children, className, closeOnBackdrop = true, closeOnEsc = true }: DialogProps) {
+function Dialog({ open, onClose, children, className, closeOnBackdrop = true, closeOnEsc = true, side = "center" }: DialogProps) {
   const backdropRef = React.useRef<HTMLDivElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   // 是否正处于"open=false 但还在播退出动画"状态；动画结束才真正卸载
@@ -28,13 +34,25 @@ function Dialog({ open, onClose, children, className, closeOnBackdrop = true, cl
   onCloseRef.current = onClose
   const closeTimerRef = React.useRef<gsap.core.Tween | null>(null)
 
+  const stackIdRef = React.useRef<symbol | null>(null)
+  if (!stackIdRef.current) stackIdRef.current = Symbol("dialog")
+
   React.useEffect(() => {
     if (!open || !closeOnEsc) return
+    const id = stackIdRef.current
+    if (!id) return
+    dialogStack.push(id)
     function handler(e: KeyboardEvent) {
-      if (e.key === "Escape") onCloseRef.current()
+      if (e.key !== "Escape") return
+      if (dialogStack[dialogStack.length - 1] !== id) return
+      onCloseRef.current()
     }
     document.addEventListener("keydown", handler)
-    return () => document.removeEventListener("keydown", handler)
+    return () => {
+      document.removeEventListener("keydown", handler)
+      const index = dialogStack.lastIndexOf(id)
+      if (index >= 0) dialogStack.splice(index, 1)
+    }
   }, [open, closeOnEsc])
 
   // 挂载/卸载编排：open 翻 true → 挂载；open 翻 false → 先播退出动画再卸载
@@ -125,7 +143,7 @@ function Dialog({ open, onClose, children, className, closeOnBackdrop = true, cl
   if (!mounted) return null
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <div className={cn("fixed inset-0 z-50 flex", side === "right" ? "items-stretch justify-end" : "items-center justify-center")}>
       <div
         ref={backdropRef}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm"
@@ -134,7 +152,10 @@ function Dialog({ open, onClose, children, className, closeOnBackdrop = true, cl
       <div
         ref={contentRef}
         className={cn(
-          "relative z-10 w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface",
+          "relative z-10 w-full border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface",
+          side === "right"
+            ? "flex h-full max-h-none max-w-none w-[min(30rem,100vw)] flex-col overflow-hidden rounded-none rounded-l-xl"
+            : "max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl",
           className
         )}
         // 对话框透明度由宿主设置经 --dialog-opacity 注入；inline 优先级高于
@@ -152,6 +173,8 @@ interface DialogHeaderProps {
   children: React.ReactNode
   className?: string
   onClose?: () => void
+  /** Close tooltip / accessible name; caller supplies a localized value. */
+  closeLabel?: string
 }
 
 /**
@@ -166,7 +189,7 @@ interface DialogHeaderProps {
  * 不能无条件同时输出两个属性：那会让启动器内的对话框标题重新变成"按下即拖窗"
  * （Tauri 内置 drag.js 没有任何位移阈值，且对话框位于窗口中部，一按窗口就跳）。
  */
-function DialogHeader({ children, className, onClose }: DialogHeaderProps) {
+function DialogHeader({ children, className, onClose, closeLabel = "Close" }: DialogHeaderProps) {
   // 挂载后同步一次：覆盖"先渲染 Dialog、后调用 installDragRegions()"的顺序
   const [tauriFallback, setTauriFallback] = React.useState(() => !isDragRegionsInstalled())
   React.useEffect(() => {
@@ -181,9 +204,11 @@ function DialogHeader({ children, className, onClose }: DialogHeaderProps) {
     <div {...dragProps} className={cn("flex items-center justify-between border-b border-border px-6 py-4", className)}>
       <div className="flex-1">{children}</div>
       {onClose && (
-        <button onClick={onClose} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
-          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-        </button>
+        <Tooltip content={closeLabel}>
+          <button onClick={onClose} aria-label={closeLabel} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </Tooltip>
       )}
     </div>
   )

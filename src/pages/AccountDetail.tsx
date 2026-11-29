@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, Download, Globe, Shirt, Trash2, Undo2, Upload } from 'lucide-react'
+import { ArrowLeft, Download, Globe, LayoutGrid, Shirt, Trash2, Undo2, Upload } from 'lucide-react'
 import { RotateCw as RotateCwData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { getAccount, deleteAccount } from '../api/account.ts'
@@ -13,6 +13,7 @@ import { API_BASE, ApiError } from '../api/client.ts'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { SkinViewer3D } from '../components/SkinViewer3D.tsx'
 import { CapeManageDialog } from '../components/CapeManageDialog.tsx'
+import { SkinLibraryDrawer } from '../components/SkinLibraryDrawer.tsx'
 import { MicrosoftReauthDialog } from '../components/MicrosoftReauthDialog.tsx'
 import { useMessageBox } from '../components/ui'
 import { Button, Dialog, DialogHeader, DialogTitle, DialogBody } from '../components/ui'
@@ -41,6 +42,7 @@ export default function AccountDetail() {
   const [capeImages, setCapeImages] = useState<Map<string, string>>(new Map())
   const [capeBusy, setCapeBusy] = useState(false)
   const [capeDialogOpen, setCapeDialogOpen] = useState(false)
+  const [libraryOpen, setLibraryOpen] = useState(false)
   const [skinVersion, setSkinVersion] = useState(0)
   const [pendingFile, setPendingFile] = useState<File | null>(null)
   const [modelDialogOpen, setModelDialogOpen] = useState(false)
@@ -302,6 +304,9 @@ export default function AccountDetail() {
             <Button variant="outline" size="sm" onClick={handleSkinRefresh}>
               <MorphActionIcon active={skinRefreshing} busy={RotateCwData} rest={RotateCwData} className="mr-1 h-3 w-3" /> {t('accountDetail.refreshSkin')}
             </Button>
+            <Button variant="outline" size="sm" onClick={() => setLibraryOpen(true)}>
+              <LayoutGrid className="mr-1 h-3 w-3" /> {t('accountDetail.skinLibrary')}
+            </Button>
             {account.loginMethod === 'Microsoft' ? (
               <>
                 <Button variant="outline" size="sm" onClick={() => setCapeDialogOpen(true)}>
@@ -342,6 +347,14 @@ export default function AccountDetail() {
           </div>
         </div>
       </div>
+      <SkinLibraryDrawer
+        open={libraryOpen}
+        onClose={() => setLibraryOpen(false)}
+        account={account}
+        currentTextureUrl={textureUrl}
+        currentModel={profile?.model === 'slim' ? 'slim' : 'classic'}
+        onApplied={handleSkinRefresh}
+      />
       <CapeManageDialog
         open={capeDialogOpen}
         onClose={() => setCapeDialogOpen(false)}

@@ -3203,3 +3203,151 @@ CurseForge 的作者可以关闭 Project Distribution Toggle。开关关闭后�
 - 未命中：返回 `null`。
 - 给了 `gameVersion` / `loader` 时，要求该工程至少有一个匹配版本，否则按未命中处理。
 
+
+
+### 2026-11-29 更新
+### 皮肤库与在线目录（issue #407）
+
+**路由前缀：** `/api/skin`（与上方 Skin 端点同前缀）
+
+皮肤库存放于 `{BaseDir}/QML/skins/library/{id}.png` + `{id}.json`，每项独立文件，无全局索引。仅接受 64×64、64×32、128×128、128×64 的 PNG，单张上限 2 MiB；`{id}` 仅允许字母数字（1–32 位），用于阻止路径穿越。
+
+#### GET `/api/skin/library`
+
+列出本地皮肤库，按 `createdAt` 降序。
+
+**响应体：** `LibrarySkin[]`
+
+```json
+[{ "id": "1930a1b2c3", "name": "Steve", "model": "classic", "source": "local", "createdAt": 1795932000000 }]
+```
+
+#### POST `/api/skin/library?name={name}&model={classic|slim}`
+
+multipart 上传 PNG（字段名 `file`）入库。**响应体：** `LibrarySkin`
+
+#### POST `/api/skin/library/import`
+
+```json
+{ "url": "https://textures.minecraft.net/texture/<hash>", "name": "可选", "model": "classic" }
+```
+
+仅允许 http/https，拒绝 localhost / 回环 / 私网字面量主机；下载上限 2 MiB。**响应体：** `LibrarySkin`
+
+#### POST `/api/skin/library/from-player`
+
+```json
+{ "query": "Notch" }
+```
+
+按正版昵称或 UUID 解析 Mojang 档案并下载官方皮肤入库。**响应体：** `LibrarySkin`
+
+#### PUT `/api/skin/library/{id}`
+
+```json
+{ "name": "新名称", "model": "slim" }
+```
+
+重命名 / 改手臂模型。**响应体：** 更新后的 `LibrarySkin`
+
+#### DELETE `/api/skin/library/{id}`
+
+删除该皮肤（同时删除 png 与 json）。**响应体：** `{ "message": "..." }`
+
+#### GET `/api/skin/library/{id}/texture`
+
+返回 `image/png` 原图，用于预览与应用。
+
+#### GET `/api/skin/lookup?query={name|uuid}`
+
+查询正版玩家官方皮肤（昵称或 UUID），供前端预览。
+
+**响应体：**
+
+```json
+{ "uuid": "069a79f444e94726a5befca90e38aaf5", "name": "Notch", "model": "classic", "skinUrl": "http://textures.minecraft.net/texture/<hash>" }
+```
+
+#### GET `/api/skin/catalog?source={skinmc|mineskin|littleskin|mczwlt}&sort={latest|popular|random|today}&tag={slug}&keyword={kw}&page={n}&after={cursor}`
+
+在线皮肤目录。`source` 默认 `skinmc`。
+
+- `page`：`skinmc` / `littleskin` / `mczwlt` 生效，范围 1–500；`mineskin` 用 `after` 游标。
+- `sort`：`skinmc` 支持 `latest|popular|random|today`；`littleskin` 仅 `latest`（映射 `time`）与 `popular`（映射 `likes`），其余回落 `time`；`mineskin` / `mczwlt` 忽略。
+- `tag`：仅 `skinmc`，仅允许 `[a-z0-9-]`（≤40 字符）。
+- `keyword`：仅 `littleskin` / `mczwlt`，≤60 字符，后端负责 URL 编码。
+- `after`：仅 `mineskin` 游标。
+
+**响应体：**
+
+```json
+{
+  "source": "skinmc",
+  "items": [{ "source": "skinmc", "id": "6bacbc4f-38c4-465c-a1d3-7e126a7d314a", "name": "ProxyF0xy", "model": "classic" }],
+  "next": "2",
+  "fallback": false
+}
+```
+
+SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`、`fallback` 为 `true`、`next` 为 MineSkin 游标。目录页缓存 5 分钟。
+
+#### GET `/api/skin/catalog/texture?source={source}&id={id}`
+
+代理返回目录皮肤原图（`image/png`，缓存 1 小时），规避前端跨域/混合内容。SkinMC 的 `id` 为皮肤 UUID，MineSkin 的 `id` 为 64 位纹理哈希。
+
+
+
+### 2026-11-29 更新
+### POST `/api/skin/library/sync-accounts`
+
+把账户列表里所有账户当前使用的皮肤导入皮肤库（issue #407）。
+
+- 逐账户解析：本地覆盖皮肤优先，其次 Microsoft / Yggdrasil 官方档案；Offline 账户没有本地或远端皮肤时跳过。
+- 按贴图内容哈希（sha256 前 16 字节）去重：已在库中的皮肤不会重复创建，重复调用返回 `added: 0`；同一皮肤反复导入也复用同一条目。
+- 单个账户失败（无皮肤、下载失败、尺寸不合法）只跳过该账户，不影响整体同步。
+
+**响应体：**
+
+```json
+{
+  "added": 1,
+  "items": [
+    {
+      "id": "1a226186b56",
+      "name": "SkinTester",
+      "model": "classic",
+      "source": "account:SkinTester",
+      "createdAt": 1795935464278,
+      "hash": "b11c8cb56153c4c344c970093b346439"
+    }
+  ]
+}
+```
+
+库条目新增 `hash` 字段；旧条目首次读取时自动补算并写回。
+
+
+
+### 2026-11-29 更新
+### 2026-11-29 更新（在线皮肤来源扩展）
+
+`GET /api/skin/catalog` 新增 `source=littleskin|mczwlt` 与 `keyword` 参数（issue #407）。
+
+| source | 列表 / 搜索上游 | 贴图解析 |
+|:--|:--|:--|
+| `littleskin` | `https://littleskin.cn/skinlib/list?filter=skin&sort={time\|likes}&keyword={kw}&page={n}` | `/texture/{tid}` 取 `hash` → `/textures/{hash}` |
+| `mczwlt` | `https://www.mczwlt.net/api/hub/search/resource?limit=20&page={n}&type=67890843334c577af0ad3e08&query={kw}` | `/api/hub/skin/{id}/download`（302 → PNG） |
+
+- `keyword`：最长 60 字符，仅 `littleskin` / `mczwlt` 生效；后端用 reqwest 的 query 构建请求，关键词自动百分号编码（中文同理）。
+- `sort`：`littleskin` 的 `latest` → `time`、`popular` → `likes`，其余回落 `time`；`mczwlt` 无排序参数。
+- 模型映射：上游 `alex` → `slim`，其余（`steve` 等）→ `classic`。
+- 贴图代理 `GET /api/skin/catalog/texture?source=littleskin|mczwlt&id=...` 返回 `image/png`；`littleskin` 的 tid → hash 结果缓存 1 小时。
+- `POST /api/skin/library/from-catalog` 同样支持这两个 `source`。
+
+
+
+### 2026-11-29 更新
+### 2026-11-29 更新（皮肤库去重说明）
+
+皮肤库按贴图内容哈希（sha256 前 16 字节）去重，**去重键不包含手臂模型**：同一 PNG 以 `classic` / `slim` 重复导入会复用已有条目，已有条目的模型保持不变，新请求的模型被忽略。需要改模型请调用 `PUT /api/skin/library/{id}`。
+
