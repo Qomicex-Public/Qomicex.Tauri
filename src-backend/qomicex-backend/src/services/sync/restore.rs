@@ -49,6 +49,8 @@ pub fn execute(
     let base = crate::settings::resolve_base_dir();
     let mut batch = WriteBatch::default();
     let mut notes: Vec<String> = Vec::new();
+    // 实际会被写入的条目（用于回报 restored，不含被跳过的）。
+    let mut written_entries: Vec<String> = Vec::new();
 
     // 0. 先挑出本版本不认识的条目：这些既不写盘也要提示，
     //    否则「包里多了一个新字段」会静默丢掉，用户完全不知道同步少做了什么。
@@ -82,6 +84,7 @@ pub fn execute(
         batch
             .file_writes
             .push((base.join("QML").join("settings.json"), merged_json));
+        written_entries.push(P_SETTINGS.to_string());
     }
 
     // 2. 单文件替换
@@ -109,7 +112,14 @@ pub fn execute(
             notes.push(format!("包内 {pkg_path} 不是合法 JSON，已跳过"));
             continue;
         }
+        // `instances.json` 还必须是**数组**：`null`/`{}` 都是合法 JSON，写进去
+        // 后 `load_from_file` 解析不出列表，重启就是「一个实例都没有」。
+        if pkg_path == P_INSTANCES && !data.trim_ascii_start().starts_with(b"[") {
+            notes.push(format!("包内 {pkg_path} 不是实例列表，已跳过"));
+            continue;
+        }
         batch.file_writes.push((target, data));
+        written_entries.push(pkg_path.to_string());
     }
 
     // 3. 实例独立配置：只采纳白名单键（instance_config 的导入规则）
@@ -141,6 +151,8 @@ pub fn execute(
             crate::services::instance_config::merge_imported(&inst.game_dir, &inst.name, &sanitized)
         {
             notes.push(format!("写入实例 {} 配置失败: {e}", inst.name));
+        } else {
+            written_entries.push(pkg_path.clone());
         }
     }
 
@@ -168,7 +180,7 @@ pub fn execute(
         if !staged.is_dir() {
             continue;
         }
-        if ctx.running_instance_ids.iter().any(|r| r == &id) {
+        if (ctx.is_running)(&id) {
             notes.push(format!("实例 {} 正在运行，跳过存档恢复", inst.name));
             continue;
         }
@@ -190,14 +202,21 @@ pub fn execute(
 
     let mut warnings = super::journal::apply(batch, &base, &game_roots)?;
     warnings.extend(notes);
+    let mut restored_entries = written_entries;
+    restored_entries.extend(
+        applied_saves
+            .iter()
+            .map(|id| format!("{P_SAVES_PREFIX}{id}")),
+    );
     Ok(AppliedRestore {
         warnings,
         applied_units: applied_saves
             .into_iter()
             .map(|id| format!("{P_SAVES_PREFIX}{id}"))
             .collect(),
-        // 配置类条目总是整体落地，直接按传入清单登记。
-        restored_entries: entries.to_vec(),
+        // 只回报真正写进去的：被跳过的实例配置、损坏的 JSON、运行中的存档
+        // 都不算恢复成功，前端不该把它们算进「已恢复 N 项」。
+        restored_entries,
     })
 }
 
@@ -213,7 +232,7 @@ mod tests {
         let instances = crate::services::instance::InstanceService::new_for_test(&dir);
         let ctx = SyncContext {
             instances: &instances,
-            running_instance_ids: &[],
+            is_running: &|_: &str| false,
         };
         // 包里只有未知条目：不应产生任何写入，也不应报错。
         let result = execute(&ctx, &dir, &["mystery/thing.json".to_string()]);

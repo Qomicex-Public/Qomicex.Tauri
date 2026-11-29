@@ -83,6 +83,12 @@ impl Index {
             ));
         }
         for s in &self.snapshots {
+            // 快照 id 必须是单段：它会被拼进 `snapshot-<id>.zip` 这个**扁平**键，
+            // 含 `/` 的 id 会造出子路径，而 Provider 层只接受扁平键，
+            // 结果是索引里有一条永远取不到的快照。
+            if s.id.is_empty() || s.id.contains('/') || s.id.contains('\\') {
+                return Err(format!("远端索引含非法快照 id：{}", s.id));
+            }
             if !manifest::is_safe_entry_path(&snapshot_key(&s.id)) {
                 return Err(format!("远端索引含非法快照 id：{}", s.id));
             }
@@ -225,6 +231,18 @@ mod tests {
             .snapshots
             .push(meta("../evil", "2026-11-01T00:00:00Z", true));
         assert!(index.validate().is_err());
+
+        // 含 `/` 的 id 会拼出子路径，而 Provider 只接受扁平键 ——
+        // 这条快照会永远取不到，必须在索引校验阶段就拒绝。
+        let mut nested = Index::default();
+        nested
+            .snapshots
+            .push(meta("a/b", "2026-11-01T00:00:00Z", true));
+        assert!(nested.validate().is_err());
+
+        let mut empty = Index::default();
+        empty.snapshots.push(meta("", "2026-11-01T00:00:00Z", true));
+        assert!(empty.validate().is_err());
     }
 
     #[test]

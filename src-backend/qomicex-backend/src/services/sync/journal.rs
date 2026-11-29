@@ -434,6 +434,12 @@ pub fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<(), String> {
         let meta = entry
             .metadata()
             .map_err(|e| format!("读取 {} 元信息失败: {e}", from.display()))?;
+        // 符号链接按链接本身复制，不要跟随：跟随会把链接目标（可能是存档外的
+        // 大文件、也可能是循环链接）复制成普通文件，回滚时就变成了另一份内容。
+        if meta.file_type().is_symlink() {
+            copy_symlink(&from, &to)?;
+            continue;
+        }
         if meta.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else {
@@ -442,6 +448,34 @@ pub fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// 复制符号链接本身（不跟随）。
+#[cfg(unix)]
+fn copy_symlink(from: &Path, to: &Path) -> Result<(), String> {
+    let target =
+        std::fs::read_link(from).map_err(|e| format!("读取链接 {} 失败: {e}", from.display()))?;
+    std::os::unix::fs::symlink(&target, to)
+        .map_err(|e| format!("创建链接 {} 失败: {e}", to.display()))
+}
+
+/// Windows 上创建符号链接需要额外权限；退化为复制目标内容，
+/// 至少不丢文件（链接语义丢失会在日志里提示）。
+#[cfg(windows)]
+fn copy_symlink(from: &Path, to: &Path) -> Result<(), String> {
+    let resolved = std::fs::canonicalize(from)
+        .map_err(|e| format!("解析链接 {} 失败: {e}", from.display()))?;
+    tracing::warn!(
+        link = %from.display(),
+        "跨卷备份时符号链接被展开为普通文件"
+    );
+    if resolved.is_dir() {
+        copy_dir_recursive(&resolved, to)
+    } else {
+        std::fs::copy(&resolved, to)
+            .map(|_| ())
+            .map_err(|e| format!("复制 {} → {} 失败: {e}", resolved.display(), to.display()))
+    }
 }
 
 #[cfg(test)]

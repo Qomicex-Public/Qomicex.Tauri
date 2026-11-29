@@ -123,7 +123,7 @@ impl Task {
 
 #[derive(Default)]
 pub struct SyncTaskManager {
-    tasks: Mutex<HashMap<String, Arc<Mutex<Task>>>>,
+    tasks: Arc<Mutex<HashMap<String, Arc<Mutex<Task>>>>>,
 }
 
 /// 顺序队列里的一个目标：Provider 已经在启动前构造好（构造失败就不入队）。
@@ -152,7 +152,7 @@ impl SyncTaskManager {
         resolutions: Vec<Resolution>,
         auto: bool,
         instances: &Arc<InstanceService>,
-        running_instance_ids: Vec<String>,
+        launch_tracker: Arc<crate::services::launch_tracker::LaunchTracker>,
         dry_run: bool,
         permit: crate::services::sync::service::WritePermit,
     ) -> Vec<String> {
@@ -191,6 +191,8 @@ impl SyncTaskManager {
 
         let instances = instances.clone();
         let keep_snapshots = cfg.schedule.keep_snapshots;
+        // 线程需要一份任务表引用：任务进入终态时裁剪超额的历史任务。
+        let tasks_for_thread = self.tasks.clone();
 
         std::thread::spawn(move || {
             // 许可随线程存活；线程结束（含 panic）时 `Drop` 释放。
@@ -204,7 +206,7 @@ impl SyncTaskManager {
                 let work = crate::services::sync::work_dir(&task_id);
                 let ctx = SyncContext {
                     instances: &instances,
-                    running_instance_ids: &running_instance_ids,
+                    is_running: &|id: &str| launch_tracker.get_state(id).is_some(),
                 };
                 let mut progress =
                     |stage: crate::services::sync::Stage, pct: f64, file: Option<String>| {
@@ -310,7 +312,12 @@ impl SyncTaskManager {
                     }
                 }
                 drop(t);
-                crate::services::sync::cleanup_work_dir(&task_id);
+                crate::services::sync::cleanup_work_dir(&work);
+                // 终态时再剪一次：任务在跑期间 `trim` 不会淘汰它，若不在这里
+                // 收尾，长期运行会堆到超出上限才被动清理。
+                if let Ok(mut map) = tasks_for_thread.lock() {
+                    trim(&mut map);
+                }
             }
         });
 

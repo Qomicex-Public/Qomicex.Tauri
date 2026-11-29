@@ -25,6 +25,15 @@ impl LocalDirProvider {
         if raw.as_os_str().is_empty() {
             return Err(SyncError::Config("未选择备份目录".to_string()));
         }
+        // 相对路径会落到**进程工作目录**下，而启动器的工作目录在不同启动方式
+        // （桌面快捷方式 / tauri dev / 服务）里各不相同 —— 备份会散落在多个
+        // 位置，用户下次找不到自己的快照。要求显式绝对路径。
+        if !raw.is_absolute() {
+            return Err(SyncError::Config(format!(
+                "备份目录必须是绝对路径：{}",
+                raw.display()
+            )));
+        }
         // 先规范化再判根：`D:\`、`D:/`、`D:\foo\..` 都是「盘符根」的不同写法，
         // 只看 `parent().is_none()` 会漏掉后两者，而键会直接落到盘符根下。
         let root = normalize_absolute(&raw);
@@ -92,8 +101,12 @@ impl SyncProvider for LocalDirProvider {
             // 先写同目录临时文件再 rename：同步中途被杀不会留下截断的快照，
             // 目录里也就不会出现「看起来有、读出来是坏的」文件。
             let tmp = path.with_extension("part");
-            std::fs::write(&tmp, &data)
-                .map_err(|e| SyncError::Io(format!("写入 {} 失败: {e}", tmp.display())))?;
+            if let Err(e) = std::fs::write(&tmp, &data) {
+                // 写失败时清掉半截临时文件：否则目录里会积攒 `.part` 残骸，
+                // 下次同名写入也会被它挡住（Windows 上 rename 到已存在文件还会失败）。
+                let _ = std::fs::remove_file(&tmp);
+                return Err(SyncError::Io(format!("写入 {} 失败: {e}", tmp.display())));
+            }
             if let Err(e) = std::fs::rename(&tmp, &path) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(SyncError::Io(format!("替换 {} 失败: {e}", path.display())));
@@ -230,8 +243,52 @@ mod tests {
         block_on(async {
             p.test().await.unwrap();
         });
-        // 探测文件必须被清掉，不能留在用户目录里
-        assert!(!dir.join(".qomicex-sync-probe").exists());
+        // 探测文件必须被清掉：目录里不能留下任何 `.qomicex-sync-probe-*`。
+        // 探测名带随机后缀，所以必须按前缀扫描而不是判某个固定文件名。
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".qomicex-sync-probe-"))
+            .collect();
+        assert!(leftovers.is_empty(), "探测文件残留：{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_relative_and_root_targets() {
+        // 相对路径会落到进程工作目录，备份位置随启动方式漂移。
+        assert!(LocalDirProvider::new("relative/backup").is_err());
+        assert!(LocalDirProvider::new(".").is_err());
+        // 盘符根与其等价写法都必须拒绝。
+        #[cfg(windows)]
+        {
+            assert!(LocalDirProvider::new(r"C:\").is_err());
+            assert!(LocalDirProvider::new("C:/").is_err());
+            assert!(LocalDirProvider::new(r"C:\foo\..").is_err());
+        }
+        #[cfg(unix)]
+        {
+            assert!(LocalDirProvider::new("/").is_err());
+            assert!(LocalDirProvider::new("/tmp/..").is_err());
+        }
+    }
+
+    #[test]
+    fn failed_write_leaves_no_part_file() {
+        let dir = temp_dir("partfile");
+        let p = LocalDirProvider::new(&dir).unwrap();
+        block_on(async {
+            // `put` 的临时名是 `<key>.part`（`with_extension` 替换扩展名）。
+            // 先把这个位置占成目录，让 `write` 必然失败。
+            let key = "snap.zip";
+            let part = dir.join("snap.part");
+            std::fs::create_dir_all(&part).unwrap();
+            assert!(p.put(key, b"x".to_vec()).await.is_err());
+            assert_eq!(p.get(key).await.unwrap(), None, "失败不得留下正式文件");
+            // 失败后也不能把占位目录当成残留清掉（它不属于本次写入）。
+            assert!(part.is_dir());
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -148,7 +148,7 @@ impl SyncService {
         resolutions: Vec<super::runner::Resolution>,
         auto: bool,
         instances: &Arc<crate::services::instance::InstanceService>,
-        running_instance_ids: Vec<String>,
+        launch_tracker: Arc<crate::services::launch_tracker::LaunchTracker>,
         permit: WritePermit,
     ) -> Vec<String> {
         self.tasks.start_sequence(
@@ -160,7 +160,7 @@ impl SyncService {
             resolutions,
             auto,
             instances,
-            running_instance_ids,
+            launch_tracker,
             false,
             permit,
         )
@@ -256,8 +256,7 @@ pub async fn scheduler_loop(
                 // 逐个构造；单个目标构造失败只跳过它，不影响其余目标。
                 // 以前只取 `due.first()`，第一个目标一直排在最前就永远轮不到
                 // 后面的目标（第一个坏掉时更是永远卡住）。
-                let running = state.launch_tracker.running_states();
-                let running_ids: Vec<String> = running.into_iter().map(|(id, _)| id).collect();
+                // 排队时不再采样运行状态：任务执行时用 `launch_tracker` 实时查询。
                 let mut queue: Vec<super::tracker::QueuedTarget> = Vec::new();
                 for target in &due {
                     match sync.build_provider(target) {
@@ -291,7 +290,7 @@ pub async fn scheduler_loop(
                     Vec::new(),
                     true,
                     &state.instance,
-                    running_ids,
+                    state.launch_tracker.clone(),
                     permit,
                 );
                 tracing::info!(count = ids.len(), "已启动自动同步");

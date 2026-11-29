@@ -508,7 +508,7 @@ fn pack_local(
     let pack_ctx = snapshot::PackContext {
         settings: &settings_now,
         instances: ctx.instances,
-        running_instance_ids: ctx.running_instance_ids,
+        is_running: ctx.is_running,
     };
     let mut last_stage = PackStage::Collect;
     let mut emit = |p: PackProgress| {
@@ -528,8 +528,11 @@ fn pack_local(
 }
 
 /// 从内存里的 zip 读清单。
+///
+/// 用借用的切片而不是 `bytes.to_vec()`：`Cursor<&[u8]>` 就够，复制一份
+/// 几十 MB 的包只是为了读几百字节的清单不值得。
 fn read_manifest_from_zip(bytes: &[u8]) -> Result<Manifest, String> {
-    let cursor = std::io::Cursor::new(bytes.to_vec());
+    let cursor = std::io::Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("读取同步包失败: {e}"))?;
     let file = archive
         .by_name(super::manifest::MANIFEST_NAME)

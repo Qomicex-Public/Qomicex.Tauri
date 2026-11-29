@@ -87,6 +87,16 @@ fn write_store(store: &Store) -> Result<(), String> {
     // 临时名带 pid：并发进程（例如用户开了两个启动器）不会共用同一个 .tmp。
     let tmp = path.with_extension(format!("dat.{}.tmp", std::process::id()));
     std::fs::write(&tmp, encrypted).map_err(|e| format!("写凭据失败: {e}"))?;
+    // 凭据文件只给当前用户读：默认 umask 下可能是 0644，同机其它账户
+    // 虽解不开密文，但没有理由让他们能读到。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("设置凭据文件权限失败: {e}"));
+        }
+    }
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("替换凭据文件失败: {e}")
@@ -267,6 +277,68 @@ mod tests {
             let raw = std::fs::read_to_string(paths::secrets_path()).unwrap();
             assert!(!raw.contains("topsecret"));
             assert!(!raw.contains("bob"));
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 凭据文件不能被同机其它账户读到。
+    #[cfg(unix)]
+    #[test]
+    fn stored_file_is_owner_readable_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = temp_home("perms");
+        with_home(&home, || {
+            set(
+                "p4",
+                Secret {
+                    user: Some("u".into()),
+                    password: Some("p".into()),
+                    bearer: None,
+                },
+            )
+            .unwrap();
+            let mode = std::fs::metadata(paths::secrets_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "凭据文件权限应为 0600，实际 {mode:o}");
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 凭据文件损坏时必须拒绝写入，否则会把用户全部凭据覆盖成一条。
+    #[test]
+    fn broken_store_refuses_write() {
+        let home = temp_home("broken");
+        with_home(&home, || {
+            // 先正常写一条，再把文件内容破坏成解不开的密文。
+            set(
+                "keep",
+                Secret {
+                    user: Some("u".into()),
+                    password: Some("p".into()),
+                    bearer: None,
+                },
+            )
+            .unwrap();
+            std::fs::write(paths::secrets_path(), b"not-a-valid-ciphertext").unwrap();
+
+            let err = set(
+                "new",
+                Secret {
+                    user: Some("x".into()),
+                    password: Some("y".into()),
+                    bearer: None,
+                },
+            )
+            .expect_err("损坏时不得覆盖写入");
+            assert!(err.contains("拒绝写入"), "实际：{err}");
+            // 原文件内容必须原样保留，给用户人工恢复的机会。
+            assert_eq!(
+                std::fs::read(paths::secrets_path()).unwrap(),
+                b"not-a-valid-ciphertext"
+            );
         });
         let _ = std::fs::remove_dir_all(&home);
     }

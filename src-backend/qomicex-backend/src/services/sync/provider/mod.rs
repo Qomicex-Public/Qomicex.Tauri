@@ -37,6 +37,14 @@ pub fn build(
                 .url
                 .as_deref()
                 .ok_or_else(|| SyncError::Config("WebDAV 未填写地址".to_string()))?;
+            // 目标标记了「已保存凭据」却解不出来（换机、文件损坏）时必须报错。
+            // 静默降级成匿名请求会让服务端直接 401，错误信息完全指不到根因。
+            if super::secrets::has(&cfg.id) && secret.is_none() {
+                return Err(SyncError::Config(
+                    "已保存的 WebDAV 凭据无法读取（可能换了机器或文件损坏），请重新填写"
+                        .to_string(),
+                ));
+            }
             let auth = secret.and_then(|s| {
                 if let Some(token) = s.bearer.as_ref().filter(|t| !t.trim().is_empty()) {
                     Some(webdav::WebDavAuth::Bearer(token.clone()))

@@ -167,11 +167,6 @@ where
     save_unlocked(&state)
 }
 
-pub fn save(state: &StateFile) -> std::io::Result<()> {
-    let _guard = state_guard();
-    save_unlocked(state)
-}
-
 fn save_unlocked(state: &StateFile) -> std::io::Result<()> {
     let path = paths::state_path();
     if let Some(parent) = path.parent() {

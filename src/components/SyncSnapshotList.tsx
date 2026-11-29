@@ -14,6 +14,7 @@ import { MorphActionIcon } from './MorphActionIcon.tsx'
 import { useI18n } from '../i18n/index.tsx'
 import { ApiError } from '../api/client.ts'
 import { listSnapshots, restoreSnapshot, type SyncSnapshot } from '../api/sync.ts'
+import { useInstancesStore } from '../stores/instancesStore.ts'
 
 interface Props {
   providerId: string
@@ -87,6 +88,9 @@ export function SyncSnapshotList({ providerId, providerName }: Props) {
     setRestoring(snapshot.id)
     try {
       const res = await restoreSnapshot({ providerId, snapshotId: snapshot.id })
+      // 恢复会改写 instances.json / 实例配置，实例列表必须重新拉一次；
+      // 否则界面仍显示恢复前的名字与设置，用户对「已恢复」无从确认。
+      await useInstancesStore.getState().refresh()
       notify(
         res.warnings.length > 0
           ? t('settings.sync.snapshots.restoreDoneWithWarnings', { count: res.restored.length })

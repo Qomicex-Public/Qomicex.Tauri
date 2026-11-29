@@ -57,6 +57,12 @@ impl WebDavProvider {
         if base.host_str().is_none() {
             return Err(SyncError::Config("WebDAV 地址缺少主机名".to_string()));
         }
+        // URL 里内嵌的 `user:pass@host` 同样是凭据，绕过了下面的 `auth` 判断。
+        if !base.username().is_empty() || base.password().is_some() {
+            return Err(SyncError::Config(
+                "WebDAV 地址里不要内嵌用户名或密码；请在账号字段单独填写".to_string(),
+            ));
+        }
         // 明文 http 上发 Basic / Bearer 等于把云备份凭据交给链路上任何人。
         // 内网自建也走 https（自签证书由用户自行导入系统信任），不为此开洞。
         if base.scheme() == "http" && auth.is_some() {

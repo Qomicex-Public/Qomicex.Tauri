@@ -278,6 +278,17 @@ fn validate_provider_request(req: &ProviderRequest) -> ApiResult<()> {
                 "本地备份需要选择目录",
             ));
         }
+        "local" => {
+            // 相对路径会落到进程工作目录，备份位置随启动方式漂移，
+            // 用户下次找不到自己的快照。这里与 Provider 层同口径提前拦。
+            let path = req.path.as_deref().unwrap_or("").trim();
+            if !std::path::Path::new(path).is_absolute() {
+                return Err(ApiError::bad_request(
+                    "SYNC_PATH_NOT_ABSOLUTE",
+                    format!("备份目录必须是绝对路径：{path}"),
+                ));
+            }
+        }
         "webdav" if req.url.as_deref().map(str::trim).unwrap_or("").is_empty() => {
             return Err(ApiError::bad_request(
                 "SYNC_URL_REQUIRED",
@@ -409,7 +420,7 @@ async fn delete_provider(
     State(state): State<SharedState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let existed = state
+    state
         .sync
         .save_config(|cfg| {
             let before = cfg.providers.len();
@@ -427,12 +438,21 @@ async fn delete_provider(
             }
             other => ApiError::internal(other.to_string()),
         })?;
-    let _ = existed;
     // 凭据与基线一并清掉：否则下次用同一个 id 重建会继承旧密码。
-    let _ = secrets::remove(&id);
-    let mut baseline = crate::services::sync::baseline::load();
-    baseline.forget_provider(&id);
-    let _ = crate::services::sync::baseline::save(&baseline);
+    // 这些清理失败必须让用户知道 —— 配置已经删了却还留着凭据，是安全隐患。
+    let mut cleanup_errors: Vec<String> = Vec::new();
+    if let Err(e) = secrets::remove(&id) {
+        cleanup_errors.push(format!("凭据: {e}"));
+    }
+    if let Err(e) = crate::services::sync::baseline::update(|state| state.forget_provider(&id)) {
+        cleanup_errors.push(format!("同步基线: {e}"));
+    }
+    if !cleanup_errors.is_empty() {
+        return Err(ApiError::internal(format!(
+            "同步目标已删除，但清理失败：{}",
+            cleanup_errors.join("；")
+        )));
+    }
     Ok(Json(serde_json::json!({ "removed": true })))
 }
 
@@ -537,12 +557,6 @@ async fn start_run(
         ));
     }
 
-    let running_ids: Vec<String> = state
-        .launch_tracker
-        .running_states()
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
     let direction = req.direction.unwrap_or(cfg.direction);
     let include_saves = req.include_saves.unwrap_or(true);
 
@@ -591,7 +605,7 @@ async fn start_run(
         req.resolutions.clone(),
         req.auto,
         &state.instance,
-        running_ids,
+        state.launch_tracker.clone(),
         permit,
     );
     Ok(Json(RunResponse { task_ids }))
@@ -690,23 +704,18 @@ async fn check_conflicts(
         .build_provider(target)
         .map_err(|e| ApiError::bad_request("SYNC_PROVIDER_CONFIG", e))?;
 
-    let running_ids: Vec<String> = state
-        .launch_tracker
-        .running_states()
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
     let work = std::env::temp_dir().join(format!("qmx-sync-check-{}", uuid::Uuid::new_v4()));
     let include_saves = req.include_saves.unwrap_or(true);
     let keep_snapshots = cfg.schedule.keep_snapshots;
     let provider_id_for_task = provider_id.clone();
+    let launch_tracker = state.launch_tracker.clone();
 
     // 预检要打包 + 读远端，两条都是阻塞 IO，且 `runner::run` 内部自建 runtime
     // （不能在被 runtime 驱动的线程里 `block_on`）。因此整体丢进阻塞线程池。
     let result = tokio::task::spawn_blocking(move || {
         let ctx = crate::services::sync::SyncContext {
             instances: &state.instance,
-            running_instance_ids: &running_ids,
+            is_running: &|id: &str| launch_tracker.get_state(id).is_some(),
         };
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut noop = |_: crate::services::sync::Stage, _: f64, _: Option<String>| {};
@@ -846,22 +855,17 @@ async fn restore_snapshot(
             .collect(),
     };
 
-    let running_ids: Vec<String> = state
-        .launch_tracker
-        .running_states()
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
     let game_dir_for_cache = state.settings.read().await.game_dir.clone();
     // 恢复要做备份/复制/解压，全是阻塞 IO，且存档动辄上百 MB：放到阻塞线程池，
     // 不占住 tokio worker（否则恢复期间所有 HTTP 请求都会排队）。
     let unpacked_dir = unpacked.dir.clone();
     let state_for_task = state.clone();
     let entries_for_task = entries.clone();
+    let launch_tracker = state.launch_tracker.clone();
     let result = tokio::task::spawn_blocking(move || {
         let ctx = crate::services::sync::SyncContext {
             instances: &state_for_task.instance,
-            running_instance_ids: &running_ids,
+            is_running: &|id: &str| launch_tracker.get_state(id).is_some(),
         };
         crate::services::sync::restore::execute(&ctx, &unpacked_dir, &entries_for_task)
     })
@@ -872,8 +876,11 @@ async fn restore_snapshot(
     match result {
         Ok(applied) => {
             // 恢复后重载设置，让内存中的 AppState 与磁盘一致。
-            // 只在设置真的被恢复时才重载：否则会用磁盘上的旧值覆盖掉
-            // 恢复期间用户刚通过 PUT /settings 做的并发修改。
+            //
+            // 只在设置真的被恢复时才重载：否则会用磁盘上的旧值覆盖掉恢复期间
+            // 用户刚通过 PUT /settings 做的并发修改。反过来，若有 PUT /settings
+            // 恰好落在重载窗口内，结果会是「用户的新值」而非恢复值 —— 那也是
+            // 正确行为：`PUT /settings` 是用户显式操作，优先于后台恢复。
             if applied
                 .restored_entries
                 .iter()

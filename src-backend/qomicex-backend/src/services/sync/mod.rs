@@ -44,9 +44,27 @@ pub const CANCELLED: &str = "SYNC_CANCELLED";
 ///
 /// 刻意**不含 settings**：打包阶段自己 `load_settings()` 读盘，避免用启动时的
 /// 内存快照把刚恢复的内容又推回去（见 `runner::pack_local`）。
+///
+/// 运行中实例用**回调**而不是快照值：同步可能跑几分钟，排队的目标执行时
+/// 用户完全可能刚启动了游戏。用排队时采样的列表会漏掉这种情形，进而替换
+/// 一个正在被写入的存档。
 pub struct SyncContext<'a> {
     pub instances: &'a InstanceService,
-    pub running_instance_ids: &'a [String],
+    /// 查询某个实例当前是否在运行。
+    pub is_running: &'a dyn Fn(&str) -> bool,
+}
+
+impl SyncContext<'_> {
+    /// 当前运行中的实例 id（每次调用实时查询）。
+    #[cfg(test)]
+    pub fn running_instance_ids(&self) -> Vec<String> {
+        self.instances
+            .get_all()
+            .into_iter()
+            .map(|i| i.id)
+            .filter(|id| (self.is_running)(id))
+            .collect()
+    }
 }
 
 /// 同步阶段（前端进度条文案依据）。
@@ -186,10 +204,14 @@ pub fn work_dir(task_id: &str) -> std::path::PathBuf {
         .join(format!("sync-work-{task_id}"))
 }
 
-pub fn cleanup_work_dir(task_id: &str) {
-    let dir = work_dir(task_id);
+/// 清理任务目录。
+///
+/// 传**任务开始时算好的绝对路径**，不要重新 `work_dir(task_id)`：数据根目录
+/// 可通过 `PUT /settings/data-dir` 或 `QOMICEX_HOME` 变化，重新解析会把
+/// 旧任务的文件留在原处、顺手删掉新根下的同名目录。
+pub fn cleanup_work_dir(dir: &std::path::Path) {
     if dir.exists() {
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

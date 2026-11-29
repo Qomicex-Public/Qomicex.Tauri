@@ -56,8 +56,8 @@ pub struct PackContext<'a> {
     pub settings: &'a crate::settings::SettingsResponse,
     /// 实例服务（读实例清单）。
     pub instances: &'a crate::services::instance::InstanceService,
-    /// 运行中实例 id 集合：命中时跳过其 `saves/`。
-    pub running_instance_ids: &'a [String],
+    /// 运行中实例查询：命中时跳过其 `saves/`。每次打包实时查询。
+    pub is_running: &'a dyn Fn(&str) -> bool,
 }
 
 /// 一次「哪些实例的存档要进包」的判定结果。
@@ -109,7 +109,16 @@ pub fn build_package(
         current_file: None,
     });
 
-    let selection = select_saves_instances(cfg, ctx.running_instance_ids, include_saves);
+    // 实时查询运行状态：从排队到真正打包之间用户可能刚启动了游戏，
+    // 此刻的存档可能正被写入。
+    let running: Vec<String> = ctx
+        .instances
+        .get_all()
+        .into_iter()
+        .map(|i| i.id)
+        .filter(|id| (ctx.is_running)(id))
+        .collect();
+    let selection = select_saves_instances(cfg, &running, include_saves);
     if !selection.skipped_running.is_empty() {
         tracing::info!(
             skipped = ?selection.skipped_running,
@@ -545,7 +554,7 @@ mod tests {
         let ctx = PackContext {
             settings: &settings,
             instances: &instances,
-            running_instance_ids: &[],
+            is_running: &|_: &str| false,
         };
         let cancelled = AtomicBool::new(true);
         let cfg = SyncConfig::default();
