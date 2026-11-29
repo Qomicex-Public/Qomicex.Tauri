@@ -69,7 +69,7 @@ impl SkinService {
     }
 
     /// Local skin bytes for a uuid, if one was uploaded (source: GetLocalSkin).
-    fn get_local_skin(&self, uuid: &str) -> Option<Vec<u8>> {
+    pub(crate) fn get_local_skin(&self, uuid: &str) -> Option<Vec<u8>> {
         let path = skin_path(uuid);
         if path.is_file() {
             std::fs::read(&path).ok()
@@ -93,7 +93,7 @@ impl SkinService {
         )
     }
 
-    fn local_skin_model(&self, uuid: &str) -> Option<String> {
+    pub(crate) fn local_skin_model(&self, uuid: &str) -> Option<String> {
         let raw = std::fs::read_to_string(skin_model_path(uuid)).ok()?;
         Some(if raw.trim() == "slim" {
             "slim".to_string()
@@ -960,6 +960,11 @@ fn skin_dir() -> std::path::PathBuf {
 /// `{SkinDir}/{uuid-no-dashes}.png` (source: SkinService.SkinPath).
 fn skin_path(uuid: &str) -> std::path::PathBuf {
     skin_dir().join(format!("{}.png", uuid.replace('-', "")))
+}
+
+/// 本地皮肤是否存在（启动参数决定是否注入 authlib-injector 时用，不读文件内容）。
+pub(crate) fn local_skin_exists(uuid: &str) -> bool {
+    skin_path(uuid).is_file()
 }
 
 /// `{SkinDir}/{uuid-no-dashes}.model` — 本地皮肤的粗/细手臂模型。

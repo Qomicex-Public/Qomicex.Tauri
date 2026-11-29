@@ -6,7 +6,7 @@ import type { DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faMicrosoft, faKeycdn } from '@fortawesome/free-brands-svg-icons'
-import { Check, CircleUser, Cloud, Copy, ExternalLink, Fingerprint, GripVertical, Loader2, LogIn, Plus, Search, ShieldAlert, Star, Trash2, User } from 'lucide-react'
+import { Check, CircleUser, Cloud, Copy, ExternalLink, Fingerprint, GripVertical, Loader2, LogIn, Plus, Search, Star, Trash2, User } from 'lucide-react'
 import { Loader2 as Loader2Data, RotateCw as RotateCwData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { Button } from '../components/ui'
@@ -113,13 +113,6 @@ export default function Accounts() {
   }
 
   const accounts = useAccountsStore((s) => s.accounts)
-  // 合规前置（ADR-117）：账户库里没有 Microsoft 正版账户时，不允许新增离线账户。
-  // 后端 `AccountService::auto_set_default_on_save` 是同一规则的权威实现，这里只负责
-  // 提前把入口挡住并给出说明。
-  const needOfficial = useMemo(
-    () => !accounts.some((a) => a.loginMethod === 'Microsoft'),
-    [accounts],
-  )
   const [addOpen, setAddOpen] = useState(false)
   const [addTab, setAddTab] = useState<'microsoft' | 'offline' | 'yggdrasil' | 'tongyi'>('microsoft')
   const [loading, setLoading] = useState(false)
@@ -251,10 +244,7 @@ export default function Accounts() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 门禁生效（语言切换/账户删除）时，强制回到 Microsoft tab，避免停留在被锁定的 tab 内容
-  useEffect(() => {
-    if (needOfficial && addTab !== 'microsoft') setAddTab('microsoft')
-  }, [needOfficial, addTab])
+  // 门禁已关闭（ADR-117 v1.3）：离线 / 第三方账户无需先登录 Microsoft。
 
   function startAdd() {
     setAddOpen(true)
@@ -846,16 +836,13 @@ export default function Accounts() {
         <DialogBody>
           <div className="mb-4 flex flex-wrap gap-1 rounded-lg bg-muted p-1">
             {(['microsoft', 'offline', 'yggdrasil', 'tongyi'] as const).map((tab) => {
-              const locked = needOfficial && tab !== 'microsoft'
               return (
                 <button
                   key={tab}
-                  onClick={() => { if (!locked) setAddTab(tab) }}
-                  disabled={locked}
+                  onClick={() => setAddTab(tab)}
                   className={cn(
                     'flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                    addTab === tab ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
-                    locked && 'cursor-not-allowed opacity-40 hover:text-muted-foreground'
+                    addTab === tab ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
                   )}
                 >
                   {tab === 'microsoft' && <FontAwesomeIcon icon={faMicrosoft} className="h-3 w-3" />}
@@ -870,21 +857,6 @@ export default function Accounts() {
               )
             })}
           </div>
-
-          {needOfficial && (
-            <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
-              <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <div className="flex-1 space-y-2">
-                <p>{t('accounts.officialRequired')}</p>
-                <button
-                  onClick={() => setAddTab('microsoft')}
-                  className="rounded-md border border-amber-500/50 px-2.5 py-1 font-medium transition-colors hover:bg-amber-500/15"
-                >
-                  {t('accounts.goOfficial')}
-                </button>
-              </div>
-            </div>
-          )}
 
           {addTab === 'microsoft' && (
             <div key="microsoft" className="animate-in slide-up space-y-4">

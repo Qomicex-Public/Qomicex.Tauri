@@ -307,11 +307,13 @@ export default function AccountDetail() {
             <Button variant="outline" size="sm" onClick={() => setLibraryOpen(true)}>
               <LayoutGrid className="mr-1 h-3 w-3" /> {t('accountDetail.skinLibrary')}
             </Button>
-            {account.loginMethod === 'Microsoft' ? (
+            {account.loginMethod === 'Microsoft' && (
+              <Button variant="outline" size="sm" onClick={() => setCapeDialogOpen(true)}>
+                <Shirt className="mr-1 h-3 w-3" /> {t('accountDetail.switchCape')}
+              </Button>
+            )}
+            {(account.loginMethod === 'Microsoft' || account.loginMethod === 'Offline') && (
               <>
-                <Button variant="outline" size="sm" onClick={() => setCapeDialogOpen(true)}>
-                  <Shirt className="mr-1 h-3 w-3" /> {t('accountDetail.switchCape')}
-                </Button>
                 <input ref={fileRef} type="file" accept="image/png" className="hidden" onChange={handleSkinUpload} />
                 <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
                   <Upload className="mr-1 h-3 w-3" /> {t('accountDetail.uploadSkin')}
@@ -336,11 +338,12 @@ export default function AccountDetail() {
                   </Button>
                 )}
               </>
-            ) : account.serverUrl ? (
+            )}
+            {account.loginMethod !== 'Microsoft' && account.loginMethod !== 'Offline' && account.serverUrl && (
               <Button variant="outline" size="sm" onClick={() => { const url = new URL(account.serverUrl!).origin; openUrl(url).catch(() => window.open(url, '_blank')) }}>
                 <Globe className="mr-1 h-3 w-3" /> {t('accountDetail.goToSkinSite')}
               </Button>
-            ) : null}
+            )}
             <Button variant="destructive" size="sm" onClick={handleDelete}>
               <Trash2 className="mr-1 h-3 w-3" /> {t('accountDetail.deleteAccount')}
             </Button>

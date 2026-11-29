@@ -22,6 +22,13 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::region;
 use crate::settings::resolve_base_dir;
 
+/// 新增账户是否要求账户库里已有 Microsoft 账户（ADR-117）。
+///
+/// 2026-11-29 起关闭（issue #413 一并开放离线登录）：风险期已过，恢复「未登录正版
+/// 也能直接新增离线账户」。再遇合规风险时改回 `true`；
+/// `account_creation_blocked` 的判定与测试保持不变，前端会退化为后端 403 提示。
+const REQUIRE_OFFICIAL_ACCOUNT: bool = false;
+
 /// 境内是否执行离线登录限制（口径与境外一致：新增离线账户前须已有 Microsoft 账户）。
 ///
 /// `true`：境内与境外同规则，受「先有官方账户」约束。
@@ -76,6 +83,9 @@ fn guard_account_creation(
     accounts: &[StoredAccount],
     is_new: bool,
 ) -> ApiResult<()> {
+    if !REQUIRE_OFFICIAL_ACCOUNT {
+        return Ok(());
+    }
     match account_creation_blocked(
         login_method,
         accounts,
@@ -700,6 +710,17 @@ mod tests {
         assert!(service.import_backup(&backup, "wrong-pass").await.is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_creation_gate_is_disabled() {
+        assert!(
+            !REQUIRE_OFFICIAL_ACCOUNT,
+            "门禁重新打开后请同步更新本测试与 ADR-117 v1.3"
+        );
+        assert!(guard_account_creation("Offline", &[], true).is_ok());
+        assert!(guard_account_creation("Yggdrasil", &[], true).is_ok());
+        assert!(guard_account_creation("统一通行证", &[], true).is_ok());
     }
 
     #[test]

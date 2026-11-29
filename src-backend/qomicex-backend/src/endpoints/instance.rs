@@ -795,6 +795,7 @@ async fn launch_instance(
         account,
     )
     .await?;
+    let authlib_jvm_args = crate::endpoints::local_yggdrasil::launch_args(account.as_ref());
     let auth_options = resolve_auth_options(account);
 
     // issue #319：auto 模式在每次启动前按实际模组数重算，并落盘供设置页展示。
@@ -1112,15 +1113,23 @@ async fn launch_instance(
                 java_options: Some(JavaOptions {
                     java_path: selected_java_path,
                     max_memory_mb: max_memory,
-                    extra_jvm_args: jvm_args
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|s| {
-                            s.split(' ')
-                                .filter(|t| !t.is_empty())
-                                .map(String::from)
-                                .collect()
-                        }),
+                    extra_jvm_args: {
+                        let mut args: Vec<String> = jvm_args
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| {
+                                s.split(' ')
+                                    .filter(|t| !t.is_empty())
+                                    .map(String::from)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        // 用户已自带 javaagent（如整合包内置 authlib-injector）时不重复注入。
+                        if !args.iter().any(|arg| arg.starts_with("-javaagent")) {
+                            args.extend(authlib_jvm_args.iter().cloned());
+                        }
+                        (!args.is_empty()).then_some(args)
+                    },
                 }),
                 auth_options: Some(auth_options),
                 game_root: Some(game_dir.clone()),

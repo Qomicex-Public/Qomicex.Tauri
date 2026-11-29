@@ -14,6 +14,7 @@ pub mod launch;
 pub mod license;
 pub mod littleskin;
 pub mod loader;
+pub mod local_yggdrasil;
 pub mod log;
 pub mod loganalysis;
 pub mod mcmod;
