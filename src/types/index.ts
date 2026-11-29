@@ -1295,6 +1295,39 @@ export interface SkinProfile {
   skinSource?: string
 }
 
+/** 皮肤库条目（GET /skin/library）。issue #407 */
+export interface LibrarySkin {
+  id: string
+  name: string
+  model: string
+  source: string
+  createdAt: number
+}
+
+/** 在线目录条目（GET /skin/catalog）。id 为 SkinMC UUID 或 MineSkin 纹理哈希。 */
+export interface CatalogSkin {
+  source: string
+  id: string
+  name: string
+  model: string
+}
+
+/** 在线玩家查询结果（GET /skin/lookup?query=）。 */
+export interface PlayerLookup {
+  uuid: string
+  name: string
+  model: string
+  skinUrl: string
+}
+
+export interface CatalogPage {
+  source: string
+  items: CatalogSkin[]
+  next: string | null
+  /** SkinMC 请求失败时后端已自动切到 MineSkin。 */
+  fallback: boolean
+}
+
 /** 微软披风（GET /minecraft/profile 的 capes 数组项）。 */
 export interface McCape {
   id: string

@@ -15,9 +15,11 @@ interface DialogProps {
   className?: string
   closeOnBackdrop?: boolean
   closeOnEsc?: boolean
+  /** `right` 渲染为右侧全高抽屉（皮肤库等），默认居中弹窗。 */
+  side?: "center" | "right"
 }
 
-function Dialog({ open, onClose, children, className, closeOnBackdrop = true, closeOnEsc = true }: DialogProps) {
+function Dialog({ open, onClose, children, className, closeOnBackdrop = true, closeOnEsc = true, side = "center" }: DialogProps) {
   const backdropRef = React.useRef<HTMLDivElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   // 是否正处于"open=false 但还在播退出动画"状态；动画结束才真正卸载
@@ -125,7 +127,7 @@ function Dialog({ open, onClose, children, className, closeOnBackdrop = true, cl
   if (!mounted) return null
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <div className={cn("fixed inset-0 z-50 flex", side === "right" ? "items-stretch justify-end" : "items-center justify-center")}>
       <div
         ref={backdropRef}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm"
@@ -134,7 +136,10 @@ function Dialog({ open, onClose, children, className, closeOnBackdrop = true, cl
       <div
         ref={contentRef}
         className={cn(
-          "relative z-10 w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface",
+          "relative z-10 w-full border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface",
+          side === "right"
+            ? "flex h-full max-h-none max-w-none w-[min(30rem,100vw)] flex-col overflow-hidden rounded-none rounded-l-xl"
+            : "max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl",
           className
         )}
         // 对话框透明度由宿主设置经 --dialog-opacity 注入；inline 优先级高于

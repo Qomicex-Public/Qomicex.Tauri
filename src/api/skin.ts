@@ -1,9 +1,9 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { get, API_BASE, ApiError } from './client.ts'
+import { get, post, put, del, API_BASE, ApiError } from './client.ts'
 import { uploadFile } from './ipc.ts'
-import type { SkinProfile, McCape } from '../types/index.ts'
+import type { SkinProfile, McCape, LibrarySkin, CatalogPage, PlayerLookup } from '../types/index.ts'
 import { cropHeadFromSkin } from '../lib/skin-avatar.ts'
 
 // ponytail: global in-memory avatar blob cache, cleared on manual refresh
@@ -134,4 +134,76 @@ export async function equipMcCape(uuid: string, capeId: string): Promise<void> {
 export async function unequipMcCape(uuid: string, capeId: string): Promise<void> {
   const resp = await fetch(`${API_BASE}/skin/mc-capes/${uuid}/${capeId}`, { method: 'DELETE' })
   if (!resp.ok) throw new Error(`卸下失败 (${resp.status})`)
+}
+
+// ---------- 皮肤库（issue #407） ----------
+
+export function listLibrarySkins(): Promise<LibrarySkin[]> {
+  return get<LibrarySkin[]>('/skin/library')
+}
+
+/** 本地文件入库；name/model 走查询参数，文件走 multipart 的 `file` 字段。 */
+export async function saveLibrarySkin(file: File, name: string, model: string): Promise<LibrarySkin> {
+  const params = new URLSearchParams({ name, model })
+  const resp = await uploadFile(`/skin/library?${params.toString()}`, file)
+  if (!resp.ok) {
+    throw new ApiError({ code: 'SKIN_SAVE_FAILED', message: '保存失败', detail: null, traceId: '', timestamp: new Date().toISOString(), status: resp.status })
+  }
+  return resp.json() as Promise<LibrarySkin>
+}
+
+export function importLibrarySkin(url: string, name?: string, model?: string): Promise<LibrarySkin> {
+  return post<LibrarySkin>('/skin/library/import', { url, name, model })
+}
+
+export function saveLibrarySkinFromPlayer(query: string): Promise<LibrarySkin> {
+  return post<LibrarySkin>('/skin/library/from-player', { query })
+}
+
+export function saveLibrarySkinFromCatalog(source: string, id: string, name?: string, model?: string): Promise<LibrarySkin> {
+  return post<LibrarySkin>('/skin/library/from-catalog', { source, id, name, model })
+}
+
+export function updateLibrarySkin(id: string, patch: { name?: string; model?: string }): Promise<LibrarySkin> {
+  return put<LibrarySkin>(`/skin/library/${encodeURIComponent(id)}`, patch)
+}
+
+export function deleteLibrarySkin(id: string): Promise<void> {
+  return del(`/skin/library/${encodeURIComponent(id)}`)
+}
+
+export function librarySkinTextureUrl(id: string): string {
+  return `${API_BASE}/skin/library/${encodeURIComponent(id)}/texture`
+}
+
+export function getCatalog(query: { source: string; sort?: string; tag?: string; page?: number; after?: string }): Promise<CatalogPage> {
+  const params = new URLSearchParams({ source: query.source })
+  if (query.sort) params.set('sort', query.sort)
+  if (query.tag) params.set('tag', query.tag)
+  if (query.page) params.set('page', String(query.page))
+  if (query.after) params.set('after', query.after)
+  return get<CatalogPage>(`/skin/catalog?${params.toString()}`)
+}
+
+export function catalogSkinTextureUrl(source: string, id: string): string {
+  return `${API_BASE}/skin/catalog/texture?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}`
+}
+
+/** 在线玩家查询：昵称或 UUID → 官方皮肤信息（后端代查 Mojang）。 */
+export function lookupPlayer(query: string): Promise<PlayerLookup> {
+  return get<PlayerLookup>(`/skin/lookup?query=${encodeURIComponent(query)}`)
+}
+
+/** 取贴图原图后复用现有上传端点（微软/Yggdrasil 上传，Offline 本地保存）。 */
+export async function applySkinTexture(textureUrl: string, uuid: string, type: string, server: string | null | undefined, model: string): Promise<void> {
+  const resp = await fetch(textureUrl)
+  if (!resp.ok) throw new Error(`读取皮肤失败 (${resp.status})`)
+  const blob = await resp.blob()
+  const file = new File([blob], 'skin.png', { type: 'image/png' })
+  await uploadSkin(uuid, file, type, server, model)
+}
+
+/** 把库中皮肤应用到账户。 */
+export function applyLibrarySkin(id: string, uuid: string, type: string, server: string | null | undefined, model: string): Promise<void> {
+  return applySkinTexture(librarySkinTextureUrl(id), uuid, type, server, model)
 }

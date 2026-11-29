@@ -3203,3 +3203,89 @@ CurseForge 的作者可以关闭 Project Distribution Toggle。开关关闭后�
 - 未命中：返回 `null`。
 - 给了 `gameVersion` / `loader` 时，要求该工程至少有一个匹配版本，否则按未命中处理。
 
+
+
+### 2026-11-29 更新
+### 皮肤库与在线目录（issue #407）
+
+**路由前缀：** `/api/skin`（与上方 Skin 端点同前缀）
+
+皮肤库存放于 `{BaseDir}/QML/skins/library/{id}.png` + `{id}.json`，每项独立文件，无全局索引。仅接受 64×64、64×32、128×128、128×64 的 PNG，单张上限 2 MiB；`{id}` 仅允许字母数字（1–32 位），用于阻止路径穿越。
+
+#### GET `/api/skin/library`
+
+列出本地皮肤库，按 `createdAt` 降序。
+
+**响应体：** `LibrarySkin[]`
+
+```json
+[{ "id": "1930a1b2c3", "name": "Steve", "model": "classic", "source": "local", "createdAt": 1795932000000 }]
+```
+
+#### POST `/api/skin/library?name={name}&model={classic|slim}`
+
+multipart 上传 PNG（字段名 `file`）入库。**响应体：** `LibrarySkin`
+
+#### POST `/api/skin/library/import`
+
+```json
+{ "url": "https://textures.minecraft.net/texture/<hash>", "name": "可选", "model": "classic" }
+```
+
+仅允许 http/https，拒绝 localhost / 回环 / 私网字面量主机；下载上限 2 MiB。**响应体：** `LibrarySkin`
+
+#### POST `/api/skin/library/from-player`
+
+```json
+{ "query": "Notch" }
+```
+
+按正版昵称或 UUID 解析 Mojang 档案并下载官方皮肤入库。**响应体：** `LibrarySkin`
+
+#### PUT `/api/skin/library/{id}`
+
+```json
+{ "name": "新名称", "model": "slim" }
+```
+
+重命名 / 改手臂模型。**响应体：** 更新后的 `LibrarySkin`
+
+#### DELETE `/api/skin/library/{id}`
+
+删除该皮肤（同时删除 png 与 json）。**响应体：** `{ "message": "..." }`
+
+#### GET `/api/skin/library/{id}/texture`
+
+返回 `image/png` 原图，用于预览与应用。
+
+#### GET `/api/skin/lookup?query={name|uuid}`
+
+查询正版玩家官方皮肤（昵称或 UUID），供前端预览。
+
+**响应体：**
+
+```json
+{ "uuid": "069a79f444e94726a5befca90e38aaf5", "name": "Notch", "model": "classic", "skinUrl": "http://textures.minecraft.net/texture/<hash>" }
+```
+
+#### GET `/api/skin/catalog?source={skinmc|mineskin}&sort={latest|popular|random|today}&tag={slug}&page={n}&after={cursor}`
+
+在线皮肤目录。`source` 默认 `skinmc`；`sort`/`tag`/`page` 仅 SkinMC 生效，`after` 为 MineSkin 游标。`tag` 仅允许 `[a-z0-9-]`（≤40 字符），`page` 范围 1–500。
+
+**响应体：**
+
+```json
+{
+  "source": "skinmc",
+  "items": [{ "source": "skinmc", "id": "6bacbc4f-38c4-465c-a1d3-7e126a7d314a", "name": "ProxyF0xy", "model": "classic" }],
+  "next": "2",
+  "fallback": false
+}
+```
+
+SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`、`fallback` 为 `true`、`next` 为 MineSkin 游标。目录页缓存 5 分钟。
+
+#### GET `/api/skin/catalog/texture?source={source}&id={id}`
+
+代理返回目录皮肤原图（`image/png`，缓存 1 小时），规避前端跨域/混合内容。SkinMC 的 `id` 为皮肤 UUID，MineSkin 的 `id` 为 64 位纹理哈希。
+
