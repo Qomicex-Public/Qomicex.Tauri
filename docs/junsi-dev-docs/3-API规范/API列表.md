@@ -3338,3 +3338,10 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 - 贴图代理 `GET /api/skin/catalog/texture?source=littleskin|mczwlt&id=...` 返回 `image/png`；`littleskin` 的 tid → hash 结果缓存 1 小时。
 - `POST /api/skin/library/from-catalog` 同样支持这两个 `source`。
 
+
+
+### 2026-11-29 更新
+### 2026-11-29 更新（皮肤库去重说明）
+
+皮肤库按贴图内容哈希（sha256 前 16 字节）去重，**去重键不包含手臂模型**：同一 PNG 以 `classic` / `slim` 重复导入会复用已有条目，已有条目的模型保持不变，新请求的模型被忽略。需要改模型请调用 `PUT /api/skin/library/{id}`。
+
