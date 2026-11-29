@@ -1104,6 +1104,7 @@ struct CatalogQuery {
     source: Option<String>,
     sort: Option<String>,
     tag: Option<String>,
+    keyword: Option<String>,
     page: Option<u32>,
     after: Option<String>,
 }
@@ -1603,6 +1604,252 @@ async fn library_texture(AxumPath(id): AxumPath<String>) -> ApiResult<Response> 
 // Online catalog (SkinMC primary, MineSkin fallback)
 // ---------------------------------------------------------------------------
 
+/// LittleSkin skin model values are `alex` / `steve`; convert to launcher names.
+fn model_from_variant(variant: &str) -> String {
+    if variant.eq_ignore_ascii_case("alex") || variant.eq_ignore_ascii_case("slim") {
+        "slim".to_string()
+    } else {
+        "classic".to_string()
+    }
+}
+
+fn normalize_keyword(keyword: Option<&str>) -> Option<String> {
+    let keyword = keyword?.trim();
+    if keyword.is_empty() {
+        return None;
+    }
+    Some(keyword.chars().take(60).collect())
+}
+
+fn parse_littleskin_list(json: &Value, page: u32) -> (Vec<CatalogItem>, Option<String>) {
+    let items = json
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let id = match entry.get("tid")? {
+                        Value::Number(number) => number.as_u64()?.to_string(),
+                        Value::String(text) => text.clone(),
+                        _ => return None,
+                    };
+                    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    Some(CatalogItem {
+                        source: "littleskin".to_string(),
+                        id,
+                        name: truncate_name(
+                            entry.get("name").and_then(Value::as_str).unwrap_or(""),
+                        ),
+                        model: model_from_variant(
+                            entry.get("type").and_then(Value::as_str).unwrap_or(""),
+                        ),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let has_more = json
+        .get("next_page_url")
+        .map(|value| !value.is_null())
+        .unwrap_or(false);
+    let next = if has_more && !items.is_empty() {
+        Some((page + 1).to_string())
+    } else {
+        None
+    };
+    (items, next)
+}
+
+fn parse_mczwlt_list(json: &Value, page: u32) -> (Vec<CatalogItem>, Option<String>) {
+    const PAGE_SIZE: u64 = 20;
+    let items = json
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let id = entry.get("id").and_then(Value::as_str)?;
+                    if id.len() != 24 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return None;
+                    }
+                    let model = entry
+                        .get("skin")
+                        .and_then(|skin| skin.get("model"))
+                        .and_then(Value::as_str)
+                        .map(model_from_variant)
+                        .unwrap_or_else(|| "classic".to_string());
+                    Some(CatalogItem {
+                        source: "mczwlt".to_string(),
+                        id: id.to_ascii_lowercase(),
+                        name: truncate_name(
+                            entry.get("name").and_then(Value::as_str).unwrap_or(""),
+                        ),
+                        model,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let count = json.get("count").and_then(Value::as_u64).unwrap_or(0);
+    let next = if !items.is_empty() && u64::from(page) * PAGE_SIZE < count {
+        Some((page + 1).to_string())
+    } else {
+        None
+    };
+    (items, next)
+}
+
+async fn fetch_littleskin_page(
+    client: &Client,
+    sort: &str,
+    keyword: Option<&str>,
+    page: u32,
+) -> ApiResult<(Vec<CatalogItem>, Option<String>)> {
+    let sort_param = if sort == "popular" { "likes" } else { "time" };
+    let page_param = page.to_string();
+    let mut request = client.get("https://littleskin.cn/skinlib/list").query(&[
+        ("filter", "skin"),
+        ("sort", sort_param),
+        ("page", page_param.as_str()),
+    ]);
+    if let Some(keyword) = keyword {
+        // reqwest 的 query() 负责百分号编码（中文关键词同理），不要手工拼接 URL。
+        request = request.query(&[("keyword", keyword)]);
+    }
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| ApiError::upstream(format!("littleskin request failed: {e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ApiError::upstream(format!("littleskin returned {status}")));
+    }
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::upstream(format!("littleskin parse failed: {e}")))?;
+    Ok(parse_littleskin_list(&json, page))
+}
+
+async fn fetch_mczwlt_page(
+    client: &Client,
+    keyword: Option<&str>,
+    page: u32,
+) -> ApiResult<(Vec<CatalogItem>, Option<String>)> {
+    const SKIN_TYPE: &str = "67890843334c577af0ad3e08";
+    let page_param = page.to_string();
+    let mut request = client
+        .get("https://www.mczwlt.net/api/hub/search/resource")
+        .query(&[
+            ("limit", "20"),
+            ("page", page_param.as_str()),
+            ("type", SKIN_TYPE),
+        ]);
+    if let Some(keyword) = keyword {
+        request = request.query(&[("query", keyword)]);
+    }
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| ApiError::upstream(format!("mczwlt request failed: {e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ApiError::upstream(format!("mczwlt returned {status}")));
+    }
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::upstream(format!("mczwlt parse failed: {e}")))?;
+    Ok(parse_mczwlt_list(&json, page))
+}
+
+async fn littleskin_texture_hash(client: &Client, tid: &str) -> ApiResult<String> {
+    let cache_key = format!("littleskin:hash:{tid}");
+    if let Ok(cache) = catalog_cache().lock() {
+        if let Some((at, hash)) = cache.get(&cache_key) {
+            if at.elapsed() < Duration::from_secs(3600) {
+                return Ok(hash.clone());
+            }
+        }
+    }
+    let resp = client
+        .get(format!("https://littleskin.cn/texture/{tid}"))
+        .send()
+        .await
+        .map_err(|e| ApiError::upstream(format!("littleskin texture request failed: {e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ApiError::upstream(format!(
+            "littleskin texture returned {status}"
+        )));
+    }
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::upstream(format!("littleskin texture parse failed: {e}")))?;
+    let hash = json
+        .get("hash")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::upstream("littleskin texture has no hash"))?;
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ApiError::upstream("littleskin texture hash is invalid"));
+    }
+    if let Ok(mut cache) = catalog_cache().lock() {
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(cache_key, (Instant::now(), hash.to_string()));
+    }
+    Ok(hash.to_string())
+}
+
+/// Resolve a catalog entry's PNG bytes. Handles the per-source URL shape and
+/// validates the result before anything is stored or served.
+async fn catalog_texture_bytes(client: &Client, source: &str, id: &str) -> ApiResult<Vec<u8>> {
+    let url = match source {
+        "skinmc" => {
+            if !is_dashed_uuid(id) {
+                return Err(ApiError::bad_request("INVALID_SKIN_ID", "invalid skin id"));
+            }
+            format!("https://skinmc.net/api/v1/renders/skins/{id}/skin")
+        }
+        "mineskin" => {
+            if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(ApiError::bad_request("INVALID_SKIN_ID", "invalid skin id"));
+            }
+            format!("https://textures.minecraft.net/texture/{id}")
+        }
+        "littleskin" => {
+            if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ApiError::bad_request("INVALID_SKIN_ID", "invalid skin id"));
+            }
+            let hash = littleskin_texture_hash(client, id).await?;
+            format!("https://littleskin.cn/textures/{hash}")
+        }
+        "mczwlt" => {
+            if id.len() != 24 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(ApiError::bad_request("INVALID_SKIN_ID", "invalid skin id"));
+            }
+            format!("https://www.mczwlt.net/api/hub/skin/{id}/download")
+        }
+        _ => {
+            return Err(ApiError::bad_request(
+                "INVALID_SOURCE",
+                "unknown catalog source",
+            ))
+        }
+    };
+    let bytes = fetch_image_bytes(client, &url).await?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(ApiError::upstream("catalog texture is not a PNG image"));
+    }
+    Ok(bytes)
+}
+
 fn skinmc_list_url(sort: &str, tag: Option<&str>, page: u32) -> String {
     let base = match tag {
         Some(tag) => format!("https://skinmc.net/skins/tagged/{tag}"),
@@ -1797,6 +2044,25 @@ async fn catalog(
                 fallback: false,
             }))
         }
+        "littleskin" | "mczwlt" => {
+            let page = query.page.unwrap_or(1);
+            if page == 0 || page > 500 {
+                return Err(ApiError::bad_request("INVALID_PAGE", "page out of range"));
+            }
+            let keyword = normalize_keyword(query.keyword.as_deref());
+            let (items, next) = if source == "littleskin" {
+                let sort = query.sort.as_deref().unwrap_or("latest");
+                fetch_littleskin_page(&state.http_client, sort, keyword.as_deref(), page).await?
+            } else {
+                fetch_mczwlt_page(&state.http_client, keyword.as_deref(), page).await?
+            };
+            Ok(Json(CatalogPage {
+                source: source.to_string(),
+                items,
+                next,
+                fallback: false,
+            }))
+        }
         "skinmc" => {
             let sort = query.sort.as_deref().unwrap_or("latest");
             let page = query.page.unwrap_or(1);
@@ -1850,30 +2116,7 @@ async fn catalog_texture(
     Query(query): Query<CatalogTextureQuery>,
 ) -> ApiResult<Response> {
     let source = query.source.as_deref().unwrap_or("skinmc");
-    let url = match source {
-        "skinmc" => {
-            if !is_dashed_uuid(&query.id) {
-                return Err(ApiError::bad_request("INVALID_SKIN_ID", "invalid skin id"));
-            }
-            format!("https://skinmc.net/api/v1/renders/skins/{}/skin", query.id)
-        }
-        "mineskin" => {
-            if query.id.len() != 64 || !query.id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(ApiError::bad_request("INVALID_SKIN_ID", "invalid skin id"));
-            }
-            format!("https://textures.minecraft.net/texture/{}", query.id)
-        }
-        _ => {
-            return Err(ApiError::bad_request(
-                "INVALID_SOURCE",
-                "unknown catalog source",
-            ))
-        }
-    };
-    let bytes = fetch_image_bytes(&state.http_client, &url).await?;
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err(ApiError::upstream("catalog texture is not a PNG image"));
-    }
+    let bytes = catalog_texture_bytes(&state.http_client, source, &query.id).await?;
     let mut resp = png_response(bytes);
     if let Ok(value) = header::HeaderValue::from_str("public, max-age=3600") {
         resp.headers_mut().insert(header::CACHE_CONTROL, value);
@@ -1885,27 +2128,7 @@ async fn library_from_catalog(
     State(state): State<SharedState>,
     Json(req): Json<LibraryFromCatalogRequest>,
 ) -> ApiResult<Json<LibrarySkin>> {
-    let url = match req.source.as_str() {
-        "skinmc" => {
-            if !is_dashed_uuid(&req.id) {
-                return Err(ApiError::bad_request("INVALID_SKIN_ID", "invalid skin id"));
-            }
-            format!("https://skinmc.net/api/v1/renders/skins/{}/skin", req.id)
-        }
-        "mineskin" => {
-            if req.id.len() != 64 || !req.id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(ApiError::bad_request("INVALID_SKIN_ID", "invalid skin id"));
-            }
-            format!("https://textures.minecraft.net/texture/{}", req.id)
-        }
-        _ => {
-            return Err(ApiError::bad_request(
-                "INVALID_SOURCE",
-                "unknown catalog source",
-            ))
-        }
-    };
-    let bytes = fetch_image_bytes(&state.http_client, &url).await?;
+    let bytes = catalog_texture_bytes(&state.http_client, &req.source, &req.id).await?;
     let item = write_library_item(
         &bytes,
         req.name.as_deref().unwrap_or("Skin"),
@@ -2051,6 +2274,64 @@ mod skin_library_tests {
         assert_eq!(items[0].id, "6bacbc4f-38c4-465c-a1d3-7e126a7d314a");
         assert_eq!(items[0].name, "ProxyF0xy");
         assert_eq!(items[1].name, "1nFormal");
+    }
+
+    #[test]
+    fn parses_littleskin_list_and_models() {
+        let json: Value = serde_json::from_str(
+            r#"{
+              "current_page": 1,
+              "next_page_url": "https://littleskin.cn/skinlib/list?filter=skin&sort=time&page=2",
+              "data": [
+                {"tid": 942953, "name": "酒保", "type": "alex"},
+                {"tid": 942950, "name": "芙兰", "type": "steve"}
+              ]
+            }"#,
+        )
+        .unwrap();
+        let (items, next) = parse_littleskin_list(&json, 1);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "942953");
+        assert_eq!(items[0].model, "slim");
+        assert_eq!(items[1].model, "classic");
+        assert_eq!(next.as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn parses_mczwlt_list_and_next_page() {
+        let json: Value = serde_json::from_str(
+            r#"{
+              "count": 41,
+              "data": [
+                {"id": "69ae882a6f225c1d33bc4be8", "name": "兔子洞", "skin": {"model": "alex"}},
+                {"id": "6835c7975f7d15673e3a514e", "name": "Win11娘", "skin": {"model": "steve"}}
+              ]
+            }"#,
+        )
+        .unwrap();
+        let (items, next) = parse_mczwlt_list(&json, 1);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "69ae882a6f225c1d33bc4be8");
+        assert_eq!(items[0].model, "slim");
+        assert_eq!(items[1].model, "classic");
+        assert_eq!(next.as_deref(), Some("2"));
+
+        let (_, last) = parse_mczwlt_list(&json, 3);
+        assert!(last.is_none());
+    }
+
+    #[test]
+    fn keyword_normalization_trims_and_caps() {
+        assert_eq!(normalize_keyword(Some("  龙女  ")).as_deref(), Some("龙女"));
+        assert_eq!(normalize_keyword(Some("   ")), None);
+        assert_eq!(normalize_keyword(None), None);
+        assert_eq!(
+            normalize_keyword(Some(&"a".repeat(80)))
+                .unwrap()
+                .chars()
+                .count(),
+            60
+        );
     }
 
     #[test]

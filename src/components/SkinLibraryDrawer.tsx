@@ -37,7 +37,7 @@ import {
 import type { Account, CatalogSkin, LibrarySkin } from '../types/index.ts'
 
 type TabId = 'library' | 'online' | 'player'
-type CatalogSource = 'skinmc' | 'mineskin'
+type CatalogSource = 'skinmc' | 'mineskin' | 'littleskin' | 'mczwlt'
 type SkinModel = 'classic' | 'slim'
 
 type Selection =
@@ -95,6 +95,8 @@ export function SkinLibraryDrawer({
   const [source, setSource] = useState<CatalogSource>('skinmc')
   const [sort, setSort] = useState('latest')
   const [tag, setTag] = useState<string | null>(null)
+  const [keywordInput, setKeywordInput] = useState('')
+  const [keyword, setKeyword] = useState('')
   const [page, setPage] = useState(1)
   const [catalog, setCatalog] = useState<CatalogSkin[]>([])
   const [catalogNext, setCatalogNext] = useState<string | null>(null)
@@ -160,8 +162,9 @@ export function SkinLibraryDrawer({
     setPage(1)
     getCatalog({
       source,
-      sort: source === 'skinmc' ? sort : undefined,
+      sort: source === 'skinmc' || source === 'littleskin' ? sort : undefined,
       tag: source === 'skinmc' ? (tag ?? undefined) : undefined,
+      keyword: supportsKeyword(source) ? keyword.trim() || undefined : undefined,
       page: 1,
     })
       .then((res) => {
@@ -184,7 +187,7 @@ export function SkinLibraryDrawer({
     return () => {
       cancelled = true
     }
-  }, [open, tab, source, sort, tag])
+  }, [open, tab, source, sort, tag, keyword])
 
   function selectLibrary(item: LibrarySkin) {
     setApplyModel(asModel(item.model))
@@ -333,12 +336,18 @@ export function SkinLibraryDrawer({
     setCatalogError(false)
     try {
       const res =
-        source === 'skinmc'
-          ? await getCatalog({ source, sort, tag: tag ?? undefined, page: Number(catalogNext) })
-          : await getCatalog({ source, after: catalogNext })
+        source === 'mineskin'
+          ? await getCatalog({ source, after: catalogNext })
+          : await getCatalog({
+              source,
+              sort: source === 'skinmc' || source === 'littleskin' ? sort : undefined,
+              tag: source === 'skinmc' ? (tag ?? undefined) : undefined,
+              keyword: supportsKeyword(source) ? keyword.trim() || undefined : undefined,
+              page: Number(catalogNext),
+            })
       setCatalog((prev) => [...prev, ...res.items])
       setCatalogNext(res.next)
-      if (source === 'skinmc') setPage(Number(catalogNext))
+      if (source !== 'mineskin') setPage(Number(catalogNext))
     } catch {
       setCatalogError(true)
     } finally {
@@ -347,12 +356,18 @@ export function SkinLibraryDrawer({
   }
 
   async function handlePrevPage() {
-    if (source !== 'skinmc' || page <= 1) return
+    if (source === 'mineskin' || page <= 1) return
     setCatalogLoading(true)
     setCatalogError(false)
     try {
       const target = page - 1
-      const res = await getCatalog({ source, sort, tag: tag ?? undefined, page: target })
+      const res = await getCatalog({
+        source,
+        sort: source === 'skinmc' || source === 'littleskin' ? sort : undefined,
+        tag: source === 'skinmc' ? (tag ?? undefined) : undefined,
+        keyword: supportsKeyword(source) ? keyword.trim() || undefined : undefined,
+        page: target,
+      })
       setCatalog(res.items)
       setCatalogNext(res.next)
       setPage(target)
@@ -468,27 +483,56 @@ export function SkinLibraryDrawer({
               <Select
                 value={source}
                 onChange={(value) => {
-                  setSource(asSource(value))
+                  const next = asSource(value)
+                  setSource(next)
                   setFallback(false)
                   setSelection(null)
+                  if (!supportsSort(next, sort)) setSort('latest')
                 }}
-                className="w-32"
+                className="w-36"
               >
                 <SelectOption value="skinmc">SkinMC</SelectOption>
                 <SelectOption value="mineskin">MineSkin</SelectOption>
+                <SelectOption value="littleskin">LittleSkin</SelectOption>
+                <SelectOption value="mczwlt">{t('dialogs.skinLibrary.sourceMczwlt')}</SelectOption>
               </Select>
               <Select
                 value={sort}
                 onChange={setSort}
                 className="w-32"
-                disabled={source === 'mineskin'}
+                disabled={source === 'mineskin' || source === 'mczwlt'}
               >
                 <SelectOption value="latest">{t('dialogs.skinLibrary.sortLatest')}</SelectOption>
                 <SelectOption value="popular">{t('dialogs.skinLibrary.sortPopular')}</SelectOption>
-                <SelectOption value="random">{t('dialogs.skinLibrary.sortRandom')}</SelectOption>
-                <SelectOption value="today">{t('dialogs.skinLibrary.sortToday')}</SelectOption>
+                <SelectOption value="random" disabled={source === 'littleskin'}>
+                  {t('dialogs.skinLibrary.sortRandom')}
+                </SelectOption>
+                <SelectOption value="today" disabled={source === 'littleskin'}>
+                  {t('dialogs.skinLibrary.sortToday')}
+                </SelectOption>
               </Select>
             </div>
+
+            {supportsKeyword(source) && (
+              <form
+                className="flex gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  setKeyword(keywordInput.trim())
+                  setSelection(null)
+                }}
+              >
+                <Input
+                  value={keywordInput}
+                  onChange={(e) => setKeywordInput(e.target.value)}
+                  placeholder={t('dialogs.skinLibrary.searchPlaceholder')}
+                />
+                <Button type="submit" size="sm" variant="outline">
+                  <Search className="mr-1 h-3.5 w-3.5" />
+                  {t('common.search')}
+                </Button>
+              </form>
+            )}
 
             {source === 'skinmc' && (
               <div className="flex gap-1.5 overflow-x-auto pb-1">
@@ -519,7 +563,11 @@ export function SkinLibraryDrawer({
             ) : catalog.length === 0 ? (
               <EmptyState
                 icon={<Search className="h-5 w-5" />}
-                text={t('dialogs.skinLibrary.emptyOnline')}
+                text={
+                  supportsKeyword(source) && keyword
+                    ? t('dialogs.skinLibrary.noResults')
+                    : t('dialogs.skinLibrary.emptyOnline')
+                }
               />
             ) : (
               <div className="grid grid-cols-3 gap-3">
@@ -540,7 +588,7 @@ export function SkinLibraryDrawer({
             )}
 
             <div className="flex items-center justify-center gap-2 pt-1">
-              {source === 'skinmc' && (
+              {source !== 'mineskin' && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -555,9 +603,9 @@ export function SkinLibraryDrawer({
                   <RefreshCw
                     className={`mr-1 h-3.5 w-3.5 ${catalogLoading ? 'animate-spin' : ''}`}
                   />
-                  {source === 'skinmc'
-                    ? t('dialogs.skinLibrary.nextPage')
-                    : t('dialogs.skinLibrary.loadMore')}
+                  {source === 'mineskin'
+                    ? t('dialogs.skinLibrary.loadMore')
+                    : t('dialogs.skinLibrary.nextPage')}
                 </Button>
               )}
             </div>
@@ -685,7 +733,20 @@ export function SkinLibraryDrawer({
 }
 
 function asSource(value: string): CatalogSource {
-  return value === 'mineskin' ? 'mineskin' : 'skinmc'
+  if (value === 'mineskin' || value === 'littleskin' || value === 'mczwlt') return value
+  return 'skinmc'
+}
+
+/** 只有 LittleSkin / 红石中继站 支持关键词搜索。 */
+function supportsKeyword(source: CatalogSource): boolean {
+  return source === 'littleskin' || source === 'mczwlt'
+}
+
+/** MineSkin / 红石中继站 没有排序参数；LittleSkin 只有最新与热门。 */
+function supportsSort(source: CatalogSource, sort: string): boolean {
+  if (source === 'skinmc') return true
+  if (source === 'littleskin') return sort === 'latest' || sort === 'popular'
+  return false
 }
 
 function SkinCard({

@@ -3320,3 +3320,21 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 
 库条目新增 `hash` 字段；旧条目首次读取时自动补算并写回。
 
+
+
+### 2026-11-29 更新
+### 2026-11-29 更新（在线皮肤来源扩展）
+
+`GET /api/skin/catalog` 新增 `source=littleskin|mczwlt` 与 `keyword` 参数（issue #407）。
+
+| source | 列表 / 搜索上游 | 贴图解析 |
+|:--|:--|:--|
+| `littleskin` | `https://littleskin.cn/skinlib/list?filter=skin&sort={time|likes}&keyword={kw}&page={n}` | `/texture/{tid}` 取 `hash` → `/textures/{hash}` |
+| `mczwlt` | `https://www.mczwlt.net/api/hub/search/resource?limit=20&page={n}&type=67890843334c577af0ad3e08&query={kw}` | `/api/hub/skin/{id}/download`（302 → PNG） |
+
+- `keyword`：最长 60 字符，仅 `littleskin` / `mczwlt` 生效；后端用 reqwest 的 query 构建请求，关键词自动百分号编码（中文同理）。
+- `sort`：`littleskin` 的 `latest` → `time`、`popular` → `likes`，其余回落 `time`；`mczwlt` 无排序参数。
+- 模型映射：上游 `alex` → `slim`，其余（`steve` 等）→ `classic`。
+- 贴图代理 `GET /api/skin/catalog/texture?source=littleskin|mczwlt&id=...` 返回 `image/png`；`littleskin` 的 tid → hash 结果缓存 1 小时。
+- `POST /api/skin/library/from-catalog` 同样支持这两个 `source`。
+

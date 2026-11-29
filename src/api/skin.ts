@@ -181,10 +181,12 @@ export function librarySkinTextureUrl(id: string): string {
   return `${API_BASE}/skin/library/${encodeURIComponent(id)}/texture`
 }
 
-export function getCatalog(query: { source: string; sort?: string; tag?: string; page?: number; after?: string }): Promise<CatalogPage> {
+export function getCatalog(query: { source: string; sort?: string; tag?: string; keyword?: string; page?: number; after?: string }): Promise<CatalogPage> {
   const params = new URLSearchParams({ source: query.source })
   if (query.sort) params.set('sort', query.sort)
   if (query.tag) params.set('tag', query.tag)
+  // URLSearchParams 负责关键词的百分号编码（中文同理）。
+  if (query.keyword) params.set('keyword', query.keyword)
   if (query.page) params.set('page', String(query.page))
   if (query.after) params.set('after', query.after)
   return get<CatalogPage>(`/skin/catalog?${params.toString()}`)
