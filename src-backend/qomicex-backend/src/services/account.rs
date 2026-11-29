@@ -35,6 +35,8 @@ const REQUIRE_OFFICIAL_ACCOUNT: bool = false;
 /// `false`：境内始终允许新增离线账户，即便账户库里没有任何 Microsoft 账户。
 ///
 /// 现为 `true`。需要给境内留口子时改这一行，判定点与测试都不用动（见 ADR-117）。
+/// 注意：`REQUIRE_OFFICIAL_ACCOUNT = false` 时 `guard_account_creation` 已提前返回，
+/// 本开关不生效。
 const OFFLINE_DISABLED_IN_CN: bool = true;
 
 /// 新增账户的合规判定（ADR-117）。

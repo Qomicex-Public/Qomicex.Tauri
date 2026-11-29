@@ -6,3 +6,4 @@ pub mod origin;
 pub mod pcl_icon;
 pub mod sysinfo;
 pub mod url;
+pub mod uuid;

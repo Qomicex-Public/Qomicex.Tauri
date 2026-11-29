@@ -373,14 +373,7 @@ async fn fetch_server_name(client: &reqwest::Client, server_url: &str) -> String
 /// 又按 .NET GUID 的小端顺序重排字节，结果和游戏启动时 core 用的 UUID 不一致。
 fn offline_uuid_dashed(name: &str) -> String {
     let compact = crate::endpoints::auth::offline_uuid(name);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &compact[0..8],
-        &compact[8..12],
-        &compact[12..16],
-        &compact[16..20],
-        &compact[20..32]
-    )
+    crate::util::uuid::to_dashed(&compact).expect("offline uuid is 32 hex")
 }
 
 #[cfg(test)]

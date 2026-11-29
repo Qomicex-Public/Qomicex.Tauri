@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
 use crate::endpoints::skin::SkinService;
-use crate::services::account::StoredAccount;
+use crate::services::account::{AccountInfo, StoredAccount};
 use crate::state::{SharedState, APP_VERSION};
 
 /// 内嵌的 authlib-injector 版本；写进解包后的文件名，升级时不会复用旧文件。
@@ -93,14 +93,48 @@ pub fn launch_args(account: Option<&StoredAccount>) -> Vec<String> {
         "yggdrasil" | "统一通行证" => account.server_url.clone(),
         _ => None,
     };
-    let Some(server) = server.filter(|url| !url.trim().is_empty()) else {
+    let Some(server) = server
+        .map(|url| url.trim().to_string())
+        .filter(|url| valid_agent_server(url))
+    else {
+        tracing::warn!("账户的验证服务器地址不合法，跳过 authlib-injector 注入");
         return Vec::new();
     };
     let Ok(jar) = ensure_jar() else {
         tracing::warn!("authlib-injector 解包失败，本次启动不注入皮肤支持");
         return Vec::new();
     };
-    vec![format!("-javaagent:{}={server}", jar.display())]
+    vec![format!(
+        "-javaagent:{}={server}",
+        quote_path(&jar.display().to_string())
+    )]
+}
+
+/// core 会把 JVM 参数拼成一行再按空白切分，路径含空白时必须加引号，
+/// 否则 `C:\Users\John Smith\...` 会被拆成两个参数，JVM 直接打不开 agent。
+fn quote_path(path: &str) -> String {
+    if path.chars().any(char::is_whitespace) {
+        format!("\"{path}\"")
+    } else {
+        path.to_string()
+    }
+}
+
+/// `-javaagent` 的服务器地址必须是干净的 http(s) URL。
+///
+/// 该值来自账户库（可被 `POST /account` 写入任意字符串），而 core 会按空白切分
+/// JVM 参数；带空白的内容会被拆成额外的 JVM 选项，必须拒绝。
+fn valid_agent_server(server: &str) -> bool {
+    (server.starts_with("http://") || server.starts_with("https://"))
+        && !server.chars().any(|ch| ch.is_whitespace() || ch == '"')
+}
+
+/// 合并注入参数；用户已自带 `-javaagent` 时跳过，避免重复加载 agent。
+pub fn merge_launch_args(existing: &mut Vec<String>, agent_args: &[String]) {
+    if existing.iter().any(|arg| arg.starts_with("-javaagent")) {
+        return;
+    }
+    existing.extend(agent_args.iter().cloned());
 }
 
 /// 绑定动态端口并在后台提供服务。端口失败只影响皮肤，不阻断启动。
@@ -161,47 +195,37 @@ fn sign_value(key: &PrivateKey, value: &str) -> String {
     STANDARD.encode(signing_key.sign(value.as_bytes()).to_vec())
 }
 
-/// 32 位无连字符小写 UUID；不是合法 UUID 返回 `None`。
-fn compact_uuid(raw: &str) -> Option<String> {
-    let compact = raw.replace('-', "").to_ascii_lowercase();
-    if compact.len() == 32 && compact.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        Some(compact)
-    } else {
-        None
-    }
-}
-
-fn dashed_uuid(compact: &str) -> String {
-    format!(
-        "{}-{}-{}-{}-{}",
-        &compact[0..8],
-        &compact[8..12],
-        &compact[12..16],
-        &compact[16..20],
-        &compact[20..32]
-    )
-}
-
-/// 账户存的是带连字符的 UUID，游戏请求的是无连字符形式；两种都试。
+/// 离线账户的两种匹配：名称派生的 UUID 与账户里存储的 UUID。
 ///
 /// 离线启动时 core 会把 `--uuid` 覆盖成 `OfflinePlayer:{name}` 的 v3 UUID
 /// （`jvm_args.rs` 的 legacy 分支），而账户 UUID 可能是随机值或用户手填，两者不一定
-/// 相等。因此直接查找失败后，再按「名称派生的离线 UUID」匹配离线账户，否则游戏请求
-/// profile 会 404、回退默认皮肤。
+/// 相等。只按存储 UUID 查会让这些账户的 profile 请求 404、回退默认皮肤。
+fn offline_name_matches(login_method: &str, name: &str, compact: &str) -> bool {
+    login_method.eq_ignore_ascii_case("Offline")
+        && crate::endpoints::auth::offline_uuid(name) == compact
+}
+
+fn offline_stored_uuid_matches(login_method: &str, uuid: &str, compact: &str) -> bool {
+    login_method.eq_ignore_ascii_case("Offline")
+        && crate::util::uuid::parse(uuid).as_deref() == Some(compact)
+}
+
+fn pick_offline_account<'a>(accounts: &'a [AccountInfo], compact: &str) -> Option<&'a AccountInfo> {
+    // 名称派生的 UUID 就是离线启动时游戏请求的 UUID，优先它能区分规范化后 UUID
+    // 相同的存量账户；没有名称命中时再回退到存储 UUID。
+    accounts
+        .iter()
+        .find(|account| offline_name_matches(&account.login_method, &account.name, compact))
+        .or_else(|| {
+            accounts.iter().find(|account| {
+                offline_stored_uuid_matches(&account.login_method, &account.uuid, compact)
+            })
+        })
+}
+
 async fn find_offline_account(state: &SharedState, compact: &str) -> Option<StoredAccount> {
-    for candidate in [compact.to_string(), dashed_uuid(compact)] {
-        if let Ok(Some(account)) = state.account.get_account(&candidate).await {
-            if account.login_method.eq_ignore_ascii_case("Offline") {
-                return Some(account);
-            }
-            return None;
-        }
-    }
     let accounts = state.account.get_accounts().await.ok()?;
-    let matched = accounts.into_iter().find(|account| {
-        account.login_method.eq_ignore_ascii_case("Offline")
-            && crate::endpoints::auth::offline_uuid(&account.name) == compact
-    })?;
+    let matched = pick_offline_account(&accounts, compact)?;
     state
         .account
         .get_account(&matched.uuid)
@@ -215,7 +239,7 @@ async fn profile(
     AxumPath(uuid): AxumPath<String>,
     Query(_query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    let Some(compact) = compact_uuid(&uuid) else {
+    let Some(compact) = crate::util::uuid::parse(&uuid) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let Some(account) = find_offline_account(&state, &compact).await else {
@@ -277,7 +301,7 @@ async fn texture(
     State(state): State<SharedState>,
     AxumPath((uuid, file)): AxumPath<(String, String)>,
 ) -> Response {
-    let Some(compact) = compact_uuid(&uuid) else {
+    let Some(compact) = crate::util::uuid::parse(&uuid) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let Some(account) = find_offline_account(&state, &compact).await else {
@@ -383,14 +407,66 @@ mod tests {
     }
 
     #[test]
-    fn uuid_forms_are_normalized() {
-        let compact = compact_uuid("01234567-89AB-CDEF-0123-456789ABCDEF").unwrap();
-        assert_eq!(compact, "0123456789abcdef0123456789abcdef");
+    fn javaagent_path_is_quoted_only_when_it_has_spaces() {
         assert_eq!(
-            dashed_uuid(&compact),
-            "01234567-89ab-cdef-0123-456789abcdef"
+            quote_path(r"C:\qomicex-launcher\authlib-injector-1.2.8.jar"),
+            r"C:\qomicex-launcher\authlib-injector-1.2.8.jar"
         );
-        assert!(compact_uuid("not-a-uuid").is_none());
+        assert_eq!(
+            quote_path(r"C:\Users\John Smith\authlib-injector-1.2.8.jar"),
+            r#""C:\Users\John Smith\authlib-injector-1.2.8.jar""#
+        );
+    }
+
+    fn info(name: &str, uuid: &str) -> AccountInfo {
+        AccountInfo {
+            name: name.to_string(),
+            uuid: uuid.to_string(),
+            token: String::new(),
+            access_token: String::new(),
+            refresh_token: String::new(),
+            login_method: "Offline".to_string(),
+            last_used: 0,
+            has_token: false,
+            is_default: false,
+            server_url: None,
+            oauth_provider: None,
+        }
+    }
+
+    #[test]
+    fn agent_server_must_be_clean_http_url() {
+        assert!(valid_agent_server("http://localhost:49776"));
+        assert!(valid_agent_server("https://littleskin.cn/api/yggdrasil"));
+        assert!(!valid_agent_server("https://example.com -Dfoo"));
+        assert!(!valid_agent_server("https://example.com/a b"));
+        assert!(!valid_agent_server(""));
+    }
+
+    #[test]
+    fn offline_accounts_prefer_name_derived_uuid() {
+        let derived = crate::endpoints::auth::offline_uuid("JunSi");
+        let stored = "83e638e6-7ae3-c54c-a7e1-82aaec2e41d2";
+
+        // 旧账户的存储 UUID 恰好等于 JunSi 的派生 UUID，但它不是实际启动的账户；
+        // 名称命中优先，避免返回旧账户的皮肤。
+        let accounts = vec![info("Old", &derived), info("JunSi", stored)];
+        assert_eq!(
+            pick_offline_account(&accounts, &derived).unwrap().name,
+            "JunSi"
+        );
+
+        // 没有名称命中时按存储 UUID 回退。
+        let compact = crate::util::uuid::parse(stored).unwrap();
+        assert_eq!(
+            pick_offline_account(&accounts, &compact).unwrap().name,
+            "JunSi"
+        );
+
+        // 非离线账户不参与匹配。
+        let mut microsoft = info("MS", &compact);
+        microsoft.login_method = "Microsoft".to_string();
+        assert!(pick_offline_account(std::slice::from_ref(&microsoft), &compact).is_none());
     }
 
     #[test]
