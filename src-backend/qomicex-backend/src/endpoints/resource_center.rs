@@ -2028,11 +2028,14 @@ fn ftb_versions_response(
                 loaders,
                 downloads: vec![],
                 dependencies: None,
-                date_published: Some(
+                // released 缺省 0 时不下发：写成 1970 会被更新检查当成「发布时间」兜底，
+                // 已安装的 beta 版本会被判成比所有版本都旧，反复提示更新。
+                date_published: if v.released > 0 {
                     chrono::DateTime::from_timestamp_secs(v.released)
                         .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
-                        .unwrap_or_default(),
-                ),
+                } else {
+                    None
+                },
             }
         })
         .collect()
@@ -4558,5 +4561,10 @@ mod favorites_tests {
             vec!["145", "42", "2"],
             "缺 released 的新版本不能排到旧版本后面"
         );
+        assert_eq!(
+            out[0].date_published, None,
+            "缺 released 时不能下发 1970：更新检查会拿它当发布时间兜底"
+        );
+        assert!(out[1].date_published.is_some());
     }
 }
