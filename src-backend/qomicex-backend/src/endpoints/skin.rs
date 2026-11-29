@@ -1672,14 +1672,8 @@ fn is_dashed_uuid(value: &str) -> bool {
 
 /// 账户 UUID 只允许 32 位十六进制（可带连字符）；用它构造文件路径前必须先过这里。
 fn normalized_uuid(raw: &str) -> ApiResult<String> {
-    let compact = raw.replace('-', "").to_ascii_lowercase();
-    if compact.len() != 32 || !compact.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(ApiError::bad_request(
-            "INVALID_UUID",
-            "invalid account uuid",
-        ));
-    }
-    Ok(compact)
+    crate::util::uuid::parse(raw)
+        .ok_or_else(|| ApiError::bad_request("INVALID_UUID", "invalid account uuid"))
 }
 
 // ---------------------------------------------------------------------------

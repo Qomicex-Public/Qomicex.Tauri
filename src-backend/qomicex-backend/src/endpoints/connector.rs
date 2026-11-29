@@ -944,6 +944,8 @@ async fn host_instance(
             return Err(e);
         }
     };
+    let authlib_jvm_args =
+        crate::endpoints::local_yggdrasil::launch_args(host_auth_account.as_ref());
     let auth_options = crate::endpoints::instance::resolve_auth_options(host_auth_account);
     // 记录 starting 实例，leave 取消时经 LaunchTracker 杀进程
     *conn.starting_instance.write().unwrap() = Some(starting_id.clone());
@@ -1010,6 +1012,7 @@ async fn host_instance(
                             &java_path,
                             Some(auth_options),
                             extra_game_args.clone(),
+                            &authlib_jvm_args,
                         );
                         opts.on_stage = Some(on_stage);
                         opts
@@ -2536,6 +2539,7 @@ fn build_launch_options(
     java_path: &str,
     auth_options: Option<qomicex_core::models::auth::AuthOptions>,
     extra_game_args: Option<Vec<String>>,
+    agent_jvm_args: &[String],
 ) -> qomicex_core::models::launch::LaunchOptions {
     use qomicex_core::models::launch::LaunchOptions;
     LaunchOptions {
@@ -2552,12 +2556,20 @@ fn build_launch_options(
         java_options: Some(qomicex_core::models::launch::JavaOptions {
             java_path: java_path.to_string(),
             max_memory_mb: instance.max_memory,
-            extra_jvm_args: instance.jvm_args.clone().map(|s| {
-                s.split(' ')
-                    .filter(|t| !t.is_empty())
-                    .map(String::from)
-                    .collect()
-            }),
+            extra_jvm_args: {
+                let mut args: Vec<String> = instance
+                    .jvm_args
+                    .clone()
+                    .map(|s| {
+                        s.split(' ')
+                            .filter(|t| !t.is_empty())
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                crate::endpoints::local_yggdrasil::merge_launch_args(&mut args, agent_jvm_args);
+                (!args.is_empty()).then_some(args)
+            },
         }),
         auth_options,
         extra_game_args,

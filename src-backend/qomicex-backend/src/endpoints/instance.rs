@@ -1124,10 +1124,10 @@ async fn launch_instance(
                                     .collect()
                             })
                             .unwrap_or_default();
-                        // 用户已自带 javaagent（如整合包内置 authlib-injector）时不重复注入。
-                        if !args.iter().any(|arg| arg.starts_with("-javaagent")) {
-                            args.extend(authlib_jvm_args.iter().cloned());
-                        }
+                        crate::endpoints::local_yggdrasil::merge_launch_args(
+                            &mut args,
+                            &authlib_jvm_args,
+                        );
                         (!args.is_empty()).then_some(args)
                     },
                 }),
