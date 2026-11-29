@@ -276,7 +276,8 @@ impl Content {
 /// 实例清单投影：剥掉账号凭据、图标 base64、以及本机绝对路径。
 ///
 /// `accessToken` / `accountUuid` 是**可直接登录**的凭据，`iconData` 是体积炸弹
-/// （几十个整合包图标能把 instances.json 撑到 10 MB 以上），`gameDir` 换机无效。
+/// （几十个整合包图标能把 instances.json 撑到 10 MB 以上），`gameDir` 换机无效，
+/// `javaPath` 是另一台机器上不存在的绝对路径。前者绝不能上云，后两者跨机无意义。
 fn project_instance(inst: &crate::services::instance::GameInstance) -> serde_json::Value {
     let raw = serde_json::to_value(inst).unwrap_or(serde_json::Value::Null);
     let serde_json::Value::Object(mut obj) = raw else {
@@ -289,6 +290,7 @@ fn project_instance(inst: &crate::services::instance::GameInstance) -> serde_jso
         "iconData",
         "gameDir",
         "resolvedGameDir",
+        "javaPath",
     ] {
         obj.remove(key);
     }
@@ -317,16 +319,17 @@ fn collect_saves(
 ) -> Result<(), String> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let read = match std::fs::read_dir(&dir) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(dir = %dir.display(), error = %e, "读取存档目录失败，跳过");
-                continue;
-            }
-        };
-        for entry in read.flatten() {
+        // 读不到子目录就整体失败：静默跳过会产出一个**看起来完整**的包，
+        // 恢复回去等于丢掉那部分存档，而这不会有任何提示。
+        let read = std::fs::read_dir(&dir)
+            .map_err(|e| format!("读取存档目录 {} 失败: {e}", dir.display()))?;
+        for entry in read {
+            let entry =
+                entry.map_err(|e| format!("读取存档目录 {} 条目失败: {e}", dir.display()))?;
             let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
+            let meta = entry
+                .metadata()
+                .map_err(|e| format!("读取 {} 元信息失败: {e}", path.display()))?;
             if meta.file_type().is_symlink() {
                 continue;
             }
@@ -334,9 +337,9 @@ fn collect_saves(
                 stack.push(path);
                 continue;
             }
-            let Ok(rel) = path.strip_prefix(root) else {
-                continue;
-            };
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|_| format!("存档路径越界: {}", path.display()))?;
             let rel = rel.to_string_lossy().replace('\\', "/");
             out.push((
                 format!("{P_SAVES_PREFIX}{instance_id}/{rel}"),
@@ -390,6 +393,38 @@ pub fn unpack(zip_path: &Path, dest: &Path) -> Result<Unpacked, String> {
             .map_err(|e| format!("读取 {} 大小失败: {e}", entry.path))?;
         if size != entry.size {
             return Err(format!("同步包条目大小不符：{}", entry.path));
+        }
+    }
+
+    // 清单之外的条目一律拒绝：只校验「清单里有的都在」是不够的，包里可以
+    // 夹带任意额外文件，而恢复流程按清单挑路径时会把它们留在暂存目录里
+    // （当前不会写入本机，但留着等于一份未被校验过的数据躺在磁盘上）。
+    let declared: std::collections::HashSet<&str> =
+        manifest.entries.iter().map(|e| e.path.as_str()).collect();
+    let mut stack = vec![dest.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let read = std::fs::read_dir(&dir)
+            .map_err(|e| format!("读取解包目录 {} 失败: {e}", dir.display()))?;
+        for entry in read {
+            let entry = entry.map_err(|e| format!("读取解包条目失败: {e}"))?;
+            let path = entry.path();
+            let meta = entry
+                .metadata()
+                .map_err(|e| format!("读取 {} 元信息失败: {e}", path.display()))?;
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let rel = path
+                .strip_prefix(dest)
+                .map_err(|_| format!("解包路径越界: {}", path.display()))?;
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            if rel == MANIFEST_NAME {
+                continue;
+            }
+            if !declared.contains(rel.as_str()) {
+                return Err(format!("同步包含清单之外的条目：{rel}"));
+            }
         }
     }
 
@@ -463,6 +498,7 @@ mod tests {
             "iconData",
             "gameDir",
             "resolvedGameDir",
+            "javaPath",
         ] {
             assert!(v.get(key).is_none(), "{key} 不应进同步包");
         }

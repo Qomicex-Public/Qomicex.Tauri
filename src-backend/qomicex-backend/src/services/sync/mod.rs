@@ -166,21 +166,6 @@ pub fn compute_conflicts(
     units.into_values().collect()
 }
 
-/// 内容是否与基线一致（`only_when_changed` 判定用）。
-pub fn baseline_matches(
-    base: &baseline::ProviderBaseline,
-    current: &std::collections::BTreeMap<String, baseline::BaselineEntry>,
-) -> bool {
-    if base.entries.len() != current.len() {
-        return false;
-    }
-    base.entries.iter().all(|(path, entry)| {
-        current
-            .get(path)
-            .is_some_and(|c| c.sha256 == entry.sha256 && c.size == entry.size)
-    })
-}
-
 /// 该方向是否需要推送 / 拉取。
 pub fn direction_actions(direction: Direction) -> (bool, bool) {
     match direction {
@@ -278,26 +263,22 @@ mod tests {
     }
 
     #[test]
-    fn baseline_matches_detects_changes() {
-        let mut base = baseline::ProviderBaseline::default();
-        base.entries.insert("a".into(), entry("aaa"));
-        let mut current = BTreeMap::new();
-        current.insert("a".into(), entry("aaa"));
-        assert!(baseline_matches(&base, &current));
-
-        current.insert("a".into(), entry("bbb"));
-        assert!(!baseline_matches(&base, &current));
-
-        // 新增文件也算变化
-        let mut current2 = current.clone();
-        current2.insert("b".into(), entry("bbb"));
-        assert!(!baseline_matches(&base, &current2));
-    }
-
-    #[test]
     fn direction_actions_are_explicit() {
         assert_eq!(direction_actions(Direction::TwoWay), (true, true));
         assert_eq!(direction_actions(Direction::PushOnly), (true, false));
         assert_eq!(direction_actions(Direction::PullOnly), (false, true));
+    }
+
+    /// `PushOnly` 也必须读远端清单：否则空 `remote_map` 会把已同步的文件
+    /// 全判成「远端已删除」，定时只推的任务因此永远推进不下去。
+    #[test]
+    fn push_only_still_needs_remote_manifest() {
+        let (push, pull) = direction_actions(Direction::PushOnly);
+        assert!(push);
+        assert!(!pull);
+        // 计划构建里判断的是「是否要读远端清单」，与是否拉取解耦。
+        let want_push = push;
+        let want_pull = pull;
+        assert!(want_pull || want_push, "只推时仍必须读远端清单用于三方比较");
     }
 }

@@ -81,11 +81,6 @@ impl Manifest {
         self
     }
 
-    /// 按路径查条目（诊断/测试用）。
-    #[cfg(test)]
-    pub fn entry(&self, path: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.path == path)
-    }
     /// 结构自检：格式名、版本、路径安全性、重名。
     pub fn validate(&self) -> Result<(), String> {
         if self.format != FORMAT {

@@ -57,6 +57,13 @@ impl WebDavProvider {
         if base.host_str().is_none() {
             return Err(SyncError::Config("WebDAV 地址缺少主机名".to_string()));
         }
+        // 明文 http 上发 Basic / Bearer 等于把云备份凭据交给链路上任何人。
+        // 内网自建也走 https（自签证书由用户自行导入系统信任），不为此开洞。
+        if base.scheme() == "http" && auth.is_some() {
+            return Err(SyncError::Config(
+                "WebDAV 地址是 http，凭据会以明文传输；请改用 https".to_string(),
+            ));
+        }
         if !base.path().ends_with('/') {
             let mut with_slash = base.clone();
             with_slash.set_path(&format!("{}/", base.path()));

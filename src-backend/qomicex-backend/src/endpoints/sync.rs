@@ -21,7 +21,6 @@ use crate::services::sync::config::{Direction, InstanceSyncConfig, ScheduleConfi
 use crate::services::sync::provider::Secret;
 use crate::services::sync::runner::Resolution;
 use crate::services::sync::secrets;
-use crate::services::sync::tracker::StartSync;
 use crate::services::sync::SyncProviderConfig;
 use crate::state::SharedState;
 
@@ -285,6 +284,28 @@ fn validate_provider_request(req: &ProviderRequest) -> ApiResult<()> {
                 "WebDAV 需要填写地址",
             ));
         }
+        "webdav" => {
+            // 就地拒绝「http 明文 + 凭据」：等到第一次同步才报错的话，
+            // 用户已经以为配好了。凭据永远不会在有 https 可选时走明文。
+            let url = req.url.as_deref().unwrap_or("").trim();
+            let has_secret = req.secret.as_ref().is_some_and(|s| {
+                s.user
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|v| !v.is_empty())
+                    || s.password.as_deref().is_some_and(|v| !v.is_empty())
+                    || s.bearer
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|v| !v.is_empty())
+            });
+            if has_secret && url.to_ascii_lowercase().starts_with("http://") {
+                return Err(ApiError::bad_request(
+                    "SYNC_INSECURE_TRANSPORT",
+                    "WebDAV 地址是 http，凭据会以明文传输；请改用 https",
+                ));
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -525,28 +546,54 @@ async fn start_run(
     let direction = req.direction.unwrap_or(cfg.direction);
     let include_saves = req.include_saves.unwrap_or(true);
 
-    let mut task_ids = Vec::new();
+    // 先把**全部**目标的 Provider 构造出来再启动任何一个。
+    // 边构造边启动的话，A 已在跑、B 构造失败直接返回错误，A 的 taskId
+    // 就再也没人拿得到 —— 调用方既轮询不了也取消不了。
+    let mut built = Vec::with_capacity(targets.len());
     for target in targets {
-        let provider = match state.sync.build_provider(&target) {
-            Ok(p) => p,
+        match state.sync.build_provider(&target) {
+            Ok(p) => built.push((target, p)),
             Err(e) => return Err(ApiError::bad_request("SYNC_PROVIDER_CONFIG", e)),
-        };
-        let task_id = state.sync.start_task(StartSync {
-            provider_id: target.id.clone(),
-            provider: Arc::from(provider),
-            cfg: cfg.clone(),
-            direction,
-            include_saves,
-            only_when_changed: req.only_when_changed.unwrap_or(true),
-            keep_snapshots: cfg.schedule.keep_snapshots,
-            resolutions: req.resolutions.clone(),
-            auto: req.auto,
-            dry_run: false,
-            instances: &state.instance,
-            running_instance_ids: running_ids.clone(),
-        });
-        task_ids.push(task_id);
+        }
     }
+
+    // 顺序执行：同一时刻只允许一个任务持有写入许可。
+    // 并发跑两个目标会同时改本机文件、共用同一份 journal，恢复顺序无法定义。
+    let queue: Vec<crate::services::sync::tracker::QueuedTarget> = built
+        .into_iter()
+        .map(
+            |(target, provider)| crate::services::sync::tracker::QueuedTarget {
+                provider_id: target.id,
+                provider: Arc::from(provider),
+            },
+        )
+        .collect();
+    if queue.is_empty() {
+        return Err(ApiError::bad_request(
+            "SYNC_NO_PROVIDER",
+            "没有可用的同步目标，请先添加并启用",
+        ));
+    }
+
+    // 取写入许可必须在这里（登记任务之前）：中间留窗口的话，调度器
+    // 或另一个手动请求会挤进来同时写 journal。
+    let permit = state
+        .sync
+        .try_acquire_write()
+        .ok_or_else(|| ApiError::conflict("SYNC_BUSY", "已有同步或恢复在写入，请等待完成或取消"))?;
+
+    let task_ids = state.sync.start_sequence(
+        queue,
+        cfg.clone(),
+        direction,
+        include_saves,
+        req.only_when_changed.unwrap_or(true),
+        req.resolutions.clone(),
+        req.auto,
+        &state.instance,
+        running_ids,
+        permit,
+    );
     Ok(Json(RunResponse { task_ids }))
 }
 
@@ -738,24 +785,59 @@ async fn restore_snapshot(
         .map_err(|e| ApiError::upstream(e.to_string()))?
         .ok_or_else(|| ApiError::not_found("SYNC_SNAPSHOT_MISSING", "索引里的快照文件不存在"))?;
 
+    // 恢复也要写入本机，必须与同步任务共用同一份写入许可：否则恢复会和
+    // 正在跑的任务同时改本机文件、共用同一份 journal。
+    let _permit = state
+        .sync
+        .try_acquire_write()
+        .ok_or_else(|| ApiError::conflict("SYNC_BUSY", "已有同步或恢复在写入，请等待完成或取消"))?;
+
     let work = std::env::temp_dir().join(format!("qmx-sync-restore-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&work).map_err(|e| ApiError::internal(e.to_string()))?;
-    let zip_path = work.join("snapshot.zip");
-    std::fs::write(&zip_path, &bytes).map_err(|e| ApiError::internal(e.to_string()))?;
-    let unpacked = crate::services::sync::snapshot::unpack(&zip_path, &work.join("out"))
-        .map_err(|e| ApiError::bad_request("SYNC_PACKAGE_INVALID", e))?;
+    // 任何一步失败都要清掉暂存目录：里面是解出来的完整存档副本，动辄几百 MB。
+    let outcome = (|| -> Result<_, ApiError> {
+        std::fs::create_dir_all(&work).map_err(|e| ApiError::internal(e.to_string()))?;
+        let zip_path = work.join("snapshot.zip");
+        std::fs::write(&zip_path, &bytes).map_err(|e| ApiError::internal(e.to_string()))?;
+        crate::services::sync::snapshot::unpack(&zip_path, &work.join("out"))
+            .map_err(|e| ApiError::bad_request("SYNC_PACKAGE_INVALID", e))
+    })();
+    let unpacked = match outcome {
+        Ok(u) => u,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&work);
+            return Err(e);
+        }
+    };
 
     let entries: Vec<String> = match req.units {
-        Some(units) => unpacked
-            .manifest
-            .entries
-            .iter()
-            .filter(|e| {
-                let unit = crate::services::sync::sync_unit(&e.path);
-                units.iter().any(|u| u == &unit || u == &e.path)
-            })
-            .map(|e| e.path.clone())
-            .collect(),
+        Some(units) => {
+            // 存档只能整份恢复：`restore::execute` 按实例 id 聚合，传
+            // `saves/i1/World/level.dat` 会被解释成「替换 i1 的整个存档目录」，
+            // 用户以为只恢复一个文件、实际整份存档被换掉。这里直接拒绝子路径。
+            for unit in &units {
+                if let Some(rest) =
+                    unit.strip_prefix(crate::services::sync::snapshot::P_SAVES_PREFIX)
+                {
+                    if rest.contains('/') {
+                        let _ = std::fs::remove_dir_all(&work);
+                        return Err(ApiError::bad_request(
+                            "SYNC_SAVES_UNIT_REQUIRED",
+                            format!("存档只能按实例整份恢复，请传 saves/<instanceId>：{unit}"),
+                        ));
+                    }
+                }
+            }
+            unpacked
+                .manifest
+                .entries
+                .iter()
+                .filter(|e| {
+                    let unit = crate::services::sync::sync_unit(&e.path);
+                    units.iter().any(|u| u == &unit || u == &e.path)
+                })
+                .map(|e| e.path.clone())
+                .collect()
+        }
         None => unpacked
             .manifest
             .entries
@@ -788,14 +870,30 @@ async fn restore_snapshot(
     let _ = std::fs::remove_dir_all(&work);
 
     match result {
-        Ok(warnings) => {
+        Ok(applied) => {
             // 恢复后重载设置，让内存中的 AppState 与磁盘一致。
-            let fresh = crate::settings::load_settings();
-            *state.settings.write().await = fresh;
-            state.instance.invalidate_scan_cache(&game_dir_for_cache);
+            // 只在设置真的被恢复时才重载：否则会用磁盘上的旧值覆盖掉
+            // 恢复期间用户刚通过 PUT /settings 做的并发修改。
+            if applied
+                .restored_entries
+                .iter()
+                .any(|p| p == "settings.json")
+            {
+                let fresh = crate::settings::load_settings();
+                *state.settings.write().await = fresh;
+                state.instance.invalidate_scan_cache(&game_dir_for_cache);
+            } else if applied
+                .restored_entries
+                .iter()
+                .any(|p| p == "instances.json")
+            {
+                state.instance.invalidate_scan_cache(&game_dir_for_cache);
+            }
             Ok(Json(RestoreResponse {
-                restored: entries,
-                warnings,
+                // 只回报实际落地的内容：运行中被跳过的存档、本机不存在的实例配置
+                // 都不该出现在这里，否则前端会显示「已恢复 N 项」而实际没动。
+                restored: applied.restored_entries,
+                warnings: applied.warnings,
             }))
         }
         Err(e) => Err(ApiError::internal(e)),

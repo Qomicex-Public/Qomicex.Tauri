@@ -95,9 +95,18 @@ fn save(journal: &Journal) -> Result<(), String> {
     std::fs::rename(&tmp, &path).map_err(|e| format!("替换 journal 失败: {e}"))
 }
 
-/// 清掉终态 journal（成功或已回滚）。
+/// 清掉终态 journal（成功或已回滚）；失败必须冒泡，否则调用方会以为清理成功。
+pub fn clear_journal() -> Result<(), String> {
+    match std::fs::remove_file(paths::journal_path()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("删除同步 journal 失败: {e}")),
+    }
+}
+
+/// 忽略错误的清理版本：仅用于「已经失败、正在收尾」的路径。
 pub fn clear() {
-    let _ = std::fs::remove_file(paths::journal_path());
+    let _ = clear_journal();
 }
 
 /// 合法的回滚目标：必须在启动器数据目录或某个实例的游戏目录之下。
@@ -132,33 +141,68 @@ pub fn apply(
     if batch.dir_replaces.is_empty() && batch.file_writes.is_empty() {
         return Ok(Vec::new());
     }
+
+    // 0. 先校验**整个计划**的所有目标。必须在任何移动/写入之前做完：
+    //    若边备份边校验，一个越界目标会让原件被移走、随后又被拒绝写回，
+    //    用户数据就卡在备份目录里。
+    for (target, _) in &batch.dir_replaces {
+        if !is_allowed_target(target, base, game_roots) {
+            return Err(format!("目标越界，已拒绝整批写入：{}", target.display()));
+        }
+    }
+    for (target, _) in &batch.file_writes {
+        if !is_allowed_target(target, base, game_roots) {
+            return Err(format!("目标越界，已拒绝整批写入：{}", target.display()));
+        }
+    }
+
     let stamp = paths::new_backup_stamp();
     let backup = backup_dir(&stamp);
     std::fs::create_dir_all(&backup).map_err(|e| format!("创建备份目录失败: {e}"))?;
 
     let mut journal = Journal::new(&stamp);
 
-    // 1. 备份阶段：先把所有目标搬走，全部成功才继续。
-    //    任一备份失败直接返回，此时用户数据还没被动过。
+    // 1. 先把「本次要处理哪些目标、各自备份名是什么」写进 journal 并落盘，
+    //    然后才开始移动原件。否则「已移动第一个目标后被强杀」会留下一个
+    //    原路径空缺、又没有 journal 可恢复的洞。
     let mut idx = 0usize;
-    for (target, staged) in &batch.dir_replaces {
-        let entry = backup_one(target, &backup, &mut idx, true)?;
-        journal.entries.push(entry);
-        let _ = staged; // 内容稍后 rename
+    for (target, _) in &batch.dir_replaces {
+        journal.entries.push(pending_entry(target, &mut idx, true));
     }
     for (target, _) in &batch.file_writes {
-        let entry = backup_one(target, &backup, &mut idx, false)?;
-        journal.entries.push(entry);
+        journal.entries.push(pending_entry(target, &mut idx, false));
     }
     save(&journal)?;
 
-    // 2. 写入阶段：失败即回滚。
+    // 2. 备份阶段：逐个移动原件，每移动一个就把「是否真的存在过」落盘。
+    //    任一步失败都走回滚 —— 此时前面的目标已经移走了。
+    for i in 0..journal.entries.len() {
+        let entry = journal.entries[i].clone();
+        match backup_one(&entry, &backup) {
+            Ok(existed) => {
+                journal.entries[i].existed = existed;
+                if let Err(e) = save(&journal) {
+                    let rb = rollback(&mut journal, base, game_roots);
+                    return Err(match rb {
+                        Ok(()) => format!("{e}（已回滚）"),
+                        Err(re) => format!("{e}；回滚也失败：{re}"),
+                    });
+                }
+            }
+            Err(e) => {
+                let rb = rollback(&mut journal, base, game_roots);
+                return Err(match rb {
+                    Ok(()) => format!("{e}（备份阶段失败，已回滚）"),
+                    Err(re) => format!("{e}；回滚也失败：{re}"),
+                });
+            }
+        }
+    }
+
+    // 3. 写入阶段：失败即回滚。
     let result = (|| -> Result<Vec<String>, String> {
         let mut warnings = Vec::new();
         for (target, staged) in &batch.dir_replaces {
-            if !is_allowed_target(target, base, game_roots) {
-                return Err(format!("目标越界：{}", target.display()));
-            }
             // 目标已被 backup_one 移走；把暂存目录 rename 到位。
             if let Err(e) = std::fs::rename(staged, target) {
                 // 跨卷时 rename 会失败，退回递归复制。
@@ -173,9 +217,6 @@ pub fn apply(
             }
         }
         for (target, data) in &batch.file_writes {
-            if !is_allowed_target(target, base, game_roots) {
-                return Err(format!("目标越界：{}", target.display()));
-            }
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("创建目录 {} 失败: {e}", parent.display()))?;
@@ -194,8 +235,13 @@ pub fn apply(
     match result {
         Ok(warnings) => {
             journal.status = JournalStatus::Applied;
-            let _ = save(&journal);
-            clear();
+            // 必须确认 journal 已不再是 `Applying`：否则下次启动的
+            // `recover_pending` 会把这次「已成功」的写入回滚掉，而调用方
+            // 已经收到成功。宁可在清理失败时报错，也不能两边说法不一致。
+            save(&journal).map_err(|e| format!("写入已完成，但同步 journal 落盘失败: {e}"))?;
+            if let Err(e) = clear_journal() {
+                return Err(format!("写入已完成，但同步 journal 清理失败: {e}"));
+            }
             prune_stale(&stamp);
             Ok(warnings)
         }
@@ -210,50 +256,50 @@ pub fn apply(
     }
 }
 
-/// 备份一个目标；不存在时只登记 `existed=false`，不造空文件。
-fn backup_one(
-    target: &Path,
-    backup: &Path,
-    idx: &mut usize,
-    is_dir: bool,
-) -> Result<JournalEntry, String> {
+/// 预登记一个目标（此时还没移动任何东西）。
+fn pending_entry(target: &Path, idx: &mut usize, is_dir: bool) -> JournalEntry {
     let name = format!("{}-{idx:04}", if is_dir { "dir" } else { "file" });
     *idx += 1;
-    if !target.exists() {
-        return Ok(JournalEntry {
-            target: target.to_string_lossy().into_owned(),
-            backup_name: name,
-            existed: false,
-            is_dir,
-        });
+    JournalEntry {
+        target: target.to_string_lossy().into_owned(),
+        backup_name: name,
+        // 先一律当成「新增」：真存在时 backup_one 会改成 true。
+        // 这个保守默认让「已移动但没来得及落盘」的条目在回滚时被删除而不是跳过，
+        // 删除一个空位置是幂等的，跳过却会留下半截数据。
+        existed: false,
+        is_dir,
     }
-    let dest = backup.join(&name);
+}
+
+/// 备份一个目标；不存在时返回 `false`（不造空文件），存在则移动并返回 `true`。
+fn backup_one(entry: &JournalEntry, backup: &Path) -> Result<bool, String> {
+    let target = PathBuf::from(&entry.target);
+    let is_dir = entry.is_dir;
+    if !target.exists() {
+        return Ok(false);
+    }
+    let dest = backup.join(&entry.backup_name);
     // rename 优先（同卷瞬时）；跨卷退回复制 + 删除。
-    if std::fs::rename(target, &dest).is_err() {
+    if std::fs::rename(&target, &dest).is_err() {
         let copy = if is_dir {
-            copy_dir_recursive(target, &dest)
+            copy_dir_recursive(&target, &dest)
         } else {
             std::fs::create_dir_all(backup)
                 .map_err(|e| e.to_string())
                 .and_then(|_| {
-                    std::fs::copy(target, &dest)
+                    std::fs::copy(&target, &dest)
                         .map(|_| ())
                         .map_err(|e| e.to_string())
                 })
         };
         copy.map_err(|e| format!("备份 {} 失败: {e}", target.display()))?;
         let _ = if is_dir {
-            std::fs::remove_dir_all(target)
+            std::fs::remove_dir_all(&target)
         } else {
-            std::fs::remove_file(target)
+            std::fs::remove_file(&target)
         };
     }
-    Ok(JournalEntry {
-        target: target.to_string_lossy().into_owned(),
-        backup_name: name,
-        existed: true,
-        is_dir,
-    })
+    Ok(true)
 }
 
 /// 逆序还原。幂等：重复调用不会损坏数据（目标已还原就跳过）。
@@ -311,12 +357,17 @@ pub fn rollback(journal: &mut Journal, base: &Path, game_roots: &[PathBuf]) -> R
         }
     }
 
-    journal.status = JournalStatus::RolledBack;
-    let _ = save(journal);
     if errors.is_empty() {
-        clear();
+        journal.status = JournalStatus::RolledBack;
+        save(journal)?;
+        clear_journal()?;
         Ok(())
     } else {
+        // 还有条目没还原：**保持 `Applying`**，让下次启动继续重试。
+        // 已还原的条目在下次重试时会被幂等跳过（备份文件已被移走 →
+        // 「备份缺失」分支会命中，但目标此时内容已经正确）。
+        // 只有全部成功才写终态，否则会永久丢掉未还原条目的恢复机会。
+        let _ = save(journal);
         Err(errors.join("; "))
     }
 }
@@ -369,14 +420,20 @@ fn prune_stale(current_stamp: &str) {
 }
 
 /// 递归复制目录（跨卷 rename 失败时的退路）。
+///
+/// 逐条传播错误：`read_dir` 的迭代项可以是 `Err`（磁盘故障、权限中途变化），
+/// 用 `flatten()` 丢弃它会让「不完整的副本」被当成成功，随后原件被删除。
 pub fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest).map_err(|e| format!("创建 {} 失败: {e}", dest.display()))?;
     let read =
         std::fs::read_dir(source).map_err(|e| format!("读取 {} 失败: {e}", source.display()))?;
-    for entry in read.flatten() {
+    for entry in read {
+        let entry = entry.map_err(|e| format!("读取 {} 条目失败: {e}", source.display()))?;
         let from = entry.path();
         let to = dest.join(entry.file_name());
-        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        let meta = entry
+            .metadata()
+            .map_err(|e| format!("读取 {} 元信息失败: {e}", from.display()))?;
         if meta.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else {

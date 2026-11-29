@@ -119,29 +119,67 @@ pub fn decide(
     }
 }
 
+/// 串行化「读-改-写」。多个目标并发写同一份基线时会互相覆盖：
+/// A 保存后，B 用读到的旧快照整份写回，A 刚记的指纹就没了。
+static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn state_guard() -> std::sync::MutexGuard<'static, ()> {
+    STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// 读基线。
+///
+/// 只有**文件不存在**才算首次同步（返回空）。文件存在但解析失败是数据损坏，
+/// 不能当成「没有基线」——那会让下一次同步把所有路径判成「新增/冲突」，
+/// 甚至按首次同步的语义覆盖一端。这里保留错误并让调用方看到。
 pub fn load() -> StateFile {
-    let path = paths::state_path();
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return StateFile::default();
-    };
-    match serde_json::from_str(&content) {
+    match try_load() {
         Ok(state) => state,
         Err(e) => {
-            // 基线只是加速/判定的锚点，损坏时退回「首次同步」语义比拦住用户更安全
-            // （首次同步的双向模式是远端优先，不会覆盖云端）。
-            tracing::warn!(error = %e, "同步基线解析失败，按首次同步处理");
+            tracing::error!(error = %e, "同步基线损坏，本次按「无基线」继续，但不会覆盖已有基线文件");
             StateFile::default()
         }
     }
 }
 
+fn try_load() -> Result<StateFile, String> {
+    let path = paths::state_path();
+    if !path.exists() {
+        return Ok(StateFile::default());
+    }
+    let content =
+        std::fs::read_to_string(&path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+    if content.trim().is_empty() {
+        // 空文件通常是被强杀后的残留：等同「没有基线」。
+        return Ok(StateFile::default());
+    }
+    serde_json::from_str(&content).map_err(|e| format!("解析 {} 失败: {e}", path.display()))
+}
+
+/// 在临界区内读最新基线、应用修改、原子写回。
+pub fn update<F>(mutate: F) -> std::io::Result<()>
+where
+    F: FnOnce(&mut StateFile),
+{
+    let _guard = state_guard();
+    let mut state = load();
+    mutate(&mut state);
+    save_unlocked(&state)
+}
+
 pub fn save(state: &StateFile) -> std::io::Result<()> {
+    let _guard = state_guard();
+    save_unlocked(state)
+}
+
+fn save_unlocked(state: &StateFile) -> std::io::Result<()> {
     let path = paths::state_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(state)?;
-    let tmp = path.with_extension("json.tmp");
+    // 临时名带 pid：并发进程不会共用同一个 .tmp。
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::write(&tmp, json)?;
     match std::fs::rename(&tmp, &path) {
         Ok(()) => Ok(()),

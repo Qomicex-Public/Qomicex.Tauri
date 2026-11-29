@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::provider::{self as provider_registry, SyncProvider};
-use super::tracker::{StartSync, SyncTaskManager};
+use super::tracker::SyncTaskManager;
 use super::{config, secrets, SyncConfig, SyncProviderConfig};
 
 /// 同步子系统门面。
@@ -31,9 +31,45 @@ pub struct SyncService {
     write_lock: tokio::sync::Mutex<()>,
     /// 自动同步任务上一次运行的时间戳（毫秒），用于间隔判定。
     last_auto_run: std::sync::Mutex<Option<std::time::Instant>>,
+    /// 写入许可：同步任务与直接恢复都必须先原子取得它。
+    ///
+    /// 只有任务表的 `Running` 状态是不够的：`task_running()` 返回 false 之后、
+    /// 真正 `start` 之前有窗口，调度器与手动同步会同时进来；而直接恢复
+    /// （`POST /sync/restore`）根本不经过任务表，能和任务同时写同一份 journal。
+    /// 这里用同一个原子标志统一这三种写入者。
+    write_busy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// 写入许可。`Drop` 时自动释放；忘不掉也漏不了。
+pub struct WritePermit {
+    busy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for WritePermit {
+    fn drop(&mut self) {
+        self.busy.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl SyncService {
+    /// 尝试取得写入许可；已被占用时返回 `None`。
+    ///
+    /// 拒绝而不是排队：同步动辄几分钟，让 HTTP 请求挂几分钟等锁，前端 15s
+    /// 就超时了，用户只会看到「卡住」。直接回 `SYNC_BUSY` 更清楚。
+    pub fn try_acquire_write(&self) -> Option<WritePermit> {
+        self.write_busy
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .ok()
+            .map(|_| WritePermit {
+                busy: self.write_busy.clone(),
+            })
+    }
+
     pub fn new(user_agent: &str, proxy_url: Option<&str>, no_proxy: bool) -> Self {
         let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
@@ -54,6 +90,7 @@ impl SyncService {
             client,
             write_lock: tokio::sync::Mutex::new(()),
             last_auto_run: std::sync::Mutex::new(None),
+            write_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -97,9 +134,36 @@ impl SyncService {
             .map_err(|e| super::runner::describe_error(kind, &e))
     }
 
-    /// 启动一次同步任务。
-    pub fn start_task(&self, input: StartSync<'_>) -> String {
-        self.tasks.start(input)
+    /// 按顺序执行一批目标（手动同步与自动同步共用，保证同一时刻只有一个写入者）。
+    ///
+    /// `permit` 由调用方先 `try_acquire_write()` 取得；拿不到就该直接拒绝请求。
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_sequence(
+        &self,
+        queue: Vec<super::tracker::QueuedTarget>,
+        cfg: SyncConfig,
+        direction: super::config::Direction,
+        include_saves: bool,
+        only_when_changed: bool,
+        resolutions: Vec<super::runner::Resolution>,
+        auto: bool,
+        instances: &Arc<crate::services::instance::InstanceService>,
+        running_instance_ids: Vec<String>,
+        permit: WritePermit,
+    ) -> Vec<String> {
+        self.tasks.start_sequence(
+            queue,
+            cfg,
+            direction,
+            include_saves,
+            only_when_changed,
+            resolutions,
+            auto,
+            instances,
+            running_instance_ids,
+            false,
+            permit,
+        )
     }
 
     pub fn task(&self, task_id: &str) -> Option<super::tracker::TaskSnapshot> {
@@ -186,37 +250,51 @@ pub async fn scheduler_loop(
                 if due.is_empty() {
                     continue;
                 }
-                // 一次只跑一个目标：并发上传同一份存档既浪费带宽也容易互相踩。
-                let Some(target) = due.first() else { continue };
                 if sync.task_running() {
                     continue;
                 }
+                // 逐个构造；单个目标构造失败只跳过它，不影响其余目标。
+                // 以前只取 `due.first()`，第一个目标一直排在最前就永远轮不到
+                // 后面的目标（第一个坏掉时更是永远卡住）。
                 let running = state.launch_tracker.running_states();
                 let running_ids: Vec<String> = running.into_iter().map(|(id, _)| id).collect();
-                let provider = match sync.build_provider(target) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        tracing::warn!(provider = %target.id, error = %e, "自动同步跳过：目标无法构造");
-                        continue;
+                let mut queue: Vec<super::tracker::QueuedTarget> = Vec::new();
+                for target in &due {
+                    match sync.build_provider(target) {
+                        Ok(p) => queue.push(super::tracker::QueuedTarget {
+                            provider_id: target.id.clone(),
+                            provider: Arc::from(p),
+                        }),
+                        Err(e) => {
+                            tracing::warn!(
+                                provider = %target.id,
+                                error = %e,
+                                "自动同步跳过：目标无法构造"
+                            );
+                        }
                     }
+                }
+                if queue.is_empty() {
+                    continue;
+                }
+                // 取许可失败说明已有写入者，跳过本轮即可（下个 tick 再来）。
+                let Some(permit) = sync.try_acquire_write() else {
+                    continue;
                 };
                 sync.mark_auto_run(std::time::Instant::now());
-                let input = StartSync {
-                    provider_id: target.id.clone(),
-                    provider: Arc::from(provider),
-                    cfg: cfg.clone(),
-                    direction: cfg.direction,
-                    include_saves: true,
-                    only_when_changed: cfg.schedule.only_when_changed,
-                    keep_snapshots: cfg.schedule.keep_snapshots,
-                    resolutions: Vec::new(),
-                    auto: true,
-                    dry_run: false,
-                    instances: &state.instance,
-                    running_instance_ids: running_ids,
-                };
-                let task_id = sync.start_task(input);
-                tracing::info!(provider = %target.id, task = %task_id, "已启动自动同步");
+                let ids = sync.start_sequence(
+                    queue,
+                    cfg.clone(),
+                    cfg.direction,
+                    true,
+                    cfg.schedule.only_when_changed,
+                    Vec::new(),
+                    true,
+                    &state.instance,
+                    running_ids,
+                    permit,
+                );
+                tracing::info!(count = ids.len(), "已启动自动同步");
             }
         }
     }
@@ -271,5 +349,15 @@ mod tests {
         let due = svc.due_providers(&cfg, now);
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].name, "A");
+    }
+
+    /// 写入许可必须是原子的：第二个持有者拿不到，释放后可再次取得。
+    #[test]
+    fn write_permit_is_exclusive_and_released_on_drop() {
+        let svc = SyncService::new("test-ua", None, false);
+        let permit = svc.try_acquire_write().expect("首次应能取得");
+        assert!(svc.try_acquire_write().is_none(), "已有写入者时不得再取");
+        drop(permit);
+        assert!(svc.try_acquire_write().is_some(), "释放后应可再次取得");
     }
 }

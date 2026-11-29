@@ -19,25 +19,61 @@ use super::provider::Secret;
 /// 磁盘格式：`{ providerId: Secret }`，整体加密成 Base64 文本。
 type Store = HashMap<String, Secret>;
 
-fn read_store() -> Store {
+/// 串行化「读-改-写」。没有它时两个并发 `set` 会读到同一份快照，
+/// 后完成的写入把前一次改动整份覆盖掉（凭据表现为「刚填的又没了」）。
+///
+/// 用 `std::sync::Mutex` 而不是 tokio 的：调用方都是同步路径（端点层里做的是
+/// 短小的文件 IO），锁内不做 await。
+static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store_guard() -> std::sync::MutexGuard<'static, ()> {
+    STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// 读失败的种类。区分「文件本来就不存在」与「存在但读/解不开」是关键：
+/// 后者若被当成空表，一次 `set` 就会把用户的全部凭据覆盖成只剩新的一条。
+enum ReadOutcome {
+    Missing,
+    Ok(Store),
+    Broken(&'static str),
+}
+
+fn read_store_checked() -> ReadOutcome {
     let path = paths::secrets_path();
     if !path.exists() {
-        return HashMap::new();
+        return ReadOutcome::Missing;
     }
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        tracing::warn!("同步凭据文件读取失败");
-        return HashMap::new();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(error = %e, "同步凭据文件读取失败");
+            return ReadOutcome::Broken("凭据文件读取失败");
+        }
     };
-    let Ok(plain) = crate::services::crypt::decrypt_from_base64(text.trim()) else {
-        // 换机/被篡改：机器码变了就解不开。不静默删文件（万一用户还能找回原机），
-        // 只在使用时表现为「凭据需要重填」。
-        tracing::warn!("同步凭据解密失败（换机或被篡改），该文件需要重新填写");
-        return HashMap::new();
+    let plain = match crate::services::crypt::decrypt_from_base64(text.trim()) {
+        Ok(p) => p,
+        Err(_) => {
+            // 换机/被篡改：机器码变了就解不开。不静默删文件（万一用户还能找回原机）。
+            tracing::warn!("同步凭据解密失败（换机或被篡改）");
+            return ReadOutcome::Broken("凭据无法解密（可能换了机器）");
+        }
     };
-    serde_json::from_slice::<Store>(&plain).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "同步凭据内容解析失败");
-        HashMap::new()
-    })
+    match serde_json::from_slice::<Store>(&plain) {
+        Ok(s) => ReadOutcome::Ok(s),
+        Err(e) => {
+            tracing::warn!(error = %e, "同步凭据内容解析失败");
+            ReadOutcome::Broken("凭据内容损坏")
+        }
+    }
+}
+
+fn read_store() -> Store {
+    match read_store_checked() {
+        ReadOutcome::Ok(s) => s,
+        ReadOutcome::Missing => HashMap::new(),
+        // 只读路径（掩码展示）把损坏当成「没有」即可，写入路径另行拒绝。
+        ReadOutcome::Broken(_) => HashMap::new(),
+    }
 }
 
 fn write_store(store: &Store) -> Result<(), String> {
@@ -48,12 +84,34 @@ fn write_store(store: &Store) -> Result<(), String> {
     let plain = serde_json::to_vec(store).map_err(|e| format!("序列化凭据失败: {e}"))?;
     let encrypted = crate::services::crypt::encrypt_to_base64(&plain)
         .map_err(|e| format!("加密凭据失败: {e}"))?;
-    let tmp = path.with_extension("dat.tmp");
+    // 临时名带 pid：并发进程（例如用户开了两个启动器）不会共用同一个 .tmp。
+    let tmp = path.with_extension(format!("dat.{}.tmp", std::process::id()));
     std::fs::write(&tmp, encrypted).map_err(|e| format!("写凭据失败: {e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("替换凭据文件失败: {e}")
     })
+}
+
+/// 读-改-写：在锁内读最新内容、应用 `mutate`、再落盘。
+///
+/// 读到的文件损坏时**拒绝写入**：否则会把用户的全部凭据覆盖掉。
+fn update_store<F>(mutate: F) -> Result<(), String>
+where
+    F: FnOnce(&mut Store),
+{
+    let _guard = store_guard();
+    let mut store = match read_store_checked() {
+        ReadOutcome::Ok(s) => s,
+        ReadOutcome::Missing => HashMap::new(),
+        ReadOutcome::Broken(reason) => {
+            return Err(format!(
+                "{reason}，为避免覆盖已有凭据已拒绝写入；请删除 data/sync-providers.dat 后重新填写"
+            ))
+        }
+    };
+    mutate(&mut store);
+    write_store(&store)
 }
 
 /// 读出某个 Provider 的明文凭据（仅内存内使用）。
@@ -63,21 +121,24 @@ pub fn get(provider_id: &str) -> Option<Secret> {
 
 /// 写入/替换某个 Provider 的凭据。`Secret::is_empty()` 时改为删除。
 pub fn set(provider_id: &str, secret: Secret) -> Result<(), String> {
-    let mut store = read_store();
-    if secret.is_empty() {
-        store.remove(provider_id);
-    } else {
-        store.insert(provider_id.to_string(), secret);
-    }
-    write_store(&store)
+    update_store(|store| {
+        if secret.is_empty() {
+            store.remove(provider_id);
+        } else {
+            store.insert(provider_id.to_string(), secret);
+        }
+    })
 }
 
 pub fn remove(provider_id: &str) -> Result<(), String> {
-    let mut store = read_store();
-    if store.remove(provider_id).is_none() {
+    // 删除也要走 update_store：读损坏时同样拒绝，否则会把整份凭据抹成空。
+    // 文件本来就不存在时无需写盘。
+    if !paths::secrets_path().exists() {
         return Ok(());
     }
-    write_store(&store)
+    update_store(|store| {
+        store.remove(provider_id);
+    })
 }
 
 /// 是否已配置凭据（不暴露内容）。

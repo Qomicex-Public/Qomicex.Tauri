@@ -126,21 +126,10 @@ pub struct SyncTaskManager {
     tasks: Mutex<HashMap<String, Arc<Mutex<Task>>>>,
 }
 
-/// 启动一次同步任务所需的全部输入。
-pub struct StartSync<'a> {
+/// 顺序队列里的一个目标：Provider 已经在启动前构造好（构造失败就不入队）。
+pub struct QueuedTarget {
     pub provider_id: String,
     pub provider: Arc<dyn SyncProvider>,
-    pub cfg: SyncConfig,
-    pub direction: config::Direction,
-    pub include_saves: bool,
-    pub only_when_changed: bool,
-    pub keep_snapshots: u32,
-    pub resolutions: Vec<Resolution>,
-    pub auto: bool,
-    /// 预检模式（只读）。
-    pub dry_run: bool,
-    pub instances: &'a Arc<InstanceService>,
-    pub running_instance_ids: Vec<String>,
 }
 
 impl SyncTaskManager {
@@ -148,144 +137,184 @@ impl SyncTaskManager {
         Self::default()
     }
 
-    /// 创建并启动任务，立即返回 taskId。
-    pub fn start(&self, input: StartSync<'_>) -> String {
-        let task_id = format!("{:x}", uuid::Uuid::new_v4());
-        let task = Arc::new(Mutex::new(Task {
-            task_id: task_id.clone(),
-            provider_id: input.provider_id.clone(),
-            status: TaskStatus::Running,
-            stage: "index".to_string(),
-            percent: 0.0,
-            current_file: None,
-            error: None,
-            pushed: None,
-            pulled: None,
-            unchanged: None,
-            warnings: Vec::new(),
-            conflicts: Vec::new(),
-            actions: Vec::new(),
-            created_at: Instant::now(),
-            cancel: Arc::new(AtomicBool::new(false)),
-        }));
-
-        {
-            let mut map = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
-            map.insert(task_id.clone(), task.clone());
-            trim(&mut map);
+    /// 按顺序执行一批目标，返回各自的 taskId。
+    ///
+    /// `permit`：写入许可，由调用方在启动前取得，随线程存活到期（线程结束时
+    /// 自动释放）。这样「取许可」与「登记任务」之间没有窗口。
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_sequence(
+        &self,
+        queue: Vec<QueuedTarget>,
+        cfg: SyncConfig,
+        direction: config::Direction,
+        include_saves: bool,
+        only_when_changed: bool,
+        resolutions: Vec<Resolution>,
+        auto: bool,
+        instances: &Arc<InstanceService>,
+        running_instance_ids: Vec<String>,
+        dry_run: bool,
+        permit: crate::services::sync::service::WritePermit,
+    ) -> Vec<String> {
+        let mut task_ids = Vec::with_capacity(queue.len());
+        let mut prepared: Vec<(String, Arc<Mutex<Task>>, QueuedTarget)> =
+            Vec::with_capacity(queue.len());
+        for target in queue {
+            let task_id = format!("{:x}", uuid::Uuid::new_v4());
+            let task = Arc::new(Mutex::new(Task {
+                task_id: task_id.clone(),
+                provider_id: target.provider_id.clone(),
+                // 排在后面的目标先登记为 Running 更直观（前端已拿到 id），
+                // 但只有轮到它时才写 stage。
+                status: TaskStatus::Running,
+                stage: "queued".to_string(),
+                percent: 0.0,
+                current_file: None,
+                error: None,
+                pushed: None,
+                pulled: None,
+                unchanged: None,
+                warnings: Vec::new(),
+                conflicts: Vec::new(),
+                actions: Vec::new(),
+                created_at: Instant::now(),
+                cancel: Arc::new(AtomicBool::new(false)),
+            }));
+            {
+                let mut map = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+                map.insert(task_id.clone(), task.clone());
+                trim(&mut map);
+            }
+            task_ids.push(task_id.clone());
+            prepared.push((task_id, task, target));
         }
 
-        let worker_task = task.clone();
-        let instances = input.instances.clone();
-        let work = crate::services::sync::work_dir(&task_id);
-        let task_id_c = task_id.clone();
+        let instances = instances.clone();
+        let keep_snapshots = cfg.schedule.keep_snapshots;
 
         std::thread::spawn(move || {
-            let cancel = worker_task
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .cancel
-                .clone();
-            let ctx = SyncContext {
-                instances: &instances,
-                running_instance_ids: &input.running_instance_ids,
-            };
-            let mut progress =
-                |stage: crate::services::sync::Stage, pct: f64, file: Option<String>| {
-                    let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
-                    t.stage = stage.as_str().to_string();
-                    t.percent = pct.clamp(0.0, 100.0);
-                    t.current_file = file;
+            // 许可随线程存活；线程结束（含 panic）时 `Drop` 释放。
+            let _permit = permit;
+            for (task_id, worker_task, target) in prepared {
+                let cancel = worker_task
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .cancel
+                    .clone();
+                let work = crate::services::sync::work_dir(&task_id);
+                let ctx = SyncContext {
+                    instances: &instances,
+                    running_instance_ids: &running_instance_ids,
                 };
-            let params = RunParams {
-                provider_id: &input.provider_id,
-                direction: input.direction,
-                include_saves: input.include_saves,
-                only_when_changed: input.only_when_changed,
-                keep_snapshots: input.keep_snapshots,
-                resolutions: input.resolutions,
-                auto: input.auto,
-                dry_run: input.dry_run,
-            };
+                let mut progress =
+                    |stage: crate::services::sync::Stage, pct: f64, file: Option<String>| {
+                        let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
+                        t.stage = stage.as_str().to_string();
+                        t.percent = pct.clamp(0.0, 100.0);
+                        t.current_file = file;
+                    };
+                let params = RunParams {
+                    provider_id: &target.provider_id,
+                    direction,
+                    include_saves,
+                    only_when_changed,
+                    keep_snapshots,
+                    resolutions: resolutions.clone(),
+                    auto,
+                    dry_run,
+                };
 
-            let result = runner::run(
-                input.provider.as_ref(),
-                &ctx,
-                &input.cfg,
-                params,
-                &work,
-                &cancel,
-                &mut progress,
-            );
+                // catch_unwind：`runner` 内部会自建 runtime，极端环境下 `expect`
+                // 会 panic。线程静默死掉会让任务永远停在 Running，之后所有
+                // 同步都被 `SYNC_BUSY` 挡死。
+                let provider = target.provider;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    runner::run(
+                        provider.as_ref(),
+                        &ctx,
+                        &cfg,
+                        params,
+                        &work,
+                        &cancel,
+                        &mut progress,
+                    )
+                }));
+                let result = match result {
+                    Ok(r) => r,
+                    Err(_) => Err("同步线程异常退出".to_string()),
+                };
 
-            let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
-            match result {
-                Ok(RunResult::Done(outcome)) => {
-                    t.status = TaskStatus::Completed;
-                    t.stage = "done".to_string();
-                    t.percent = 100.0;
-                    t.pushed = outcome.pushed;
-                    t.pulled = outcome.pulled;
-                    t.unchanged = Some(outcome.unchanged);
-                    t.warnings = outcome.warnings;
+                let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
+                match result {
+                    Ok(RunResult::Done(outcome)) => {
+                        t.status = TaskStatus::Completed;
+                        t.stage = "done".to_string();
+                        t.percent = 100.0;
+                        t.pushed = outcome.pushed;
+                        t.pulled = outcome.pulled;
+                        t.unchanged = Some(outcome.unchanged);
+                        t.warnings = outcome.warnings;
+                    }
+                    Ok(RunResult::Conflicts(items)) => {
+                        t.status = TaskStatus::Conflict;
+                        t.stage = "conflict".to_string();
+                        t.percent = 100.0;
+                        t.conflicts = items
+                            .into_iter()
+                            .map(|c| ConflictSummary {
+                                unit: c.path,
+                                kind: c.kind.to_string(),
+                                local_sha256: c.local_sha256,
+                                remote_sha256: c.remote_sha256,
+                            })
+                            .collect();
+                    }
+                    Ok(RunResult::Preview(report)) => {
+                        t.status = TaskStatus::Completed;
+                        t.stage = "preview".to_string();
+                        t.percent = 100.0;
+                        t.conflicts = report
+                            .conflicts
+                            .into_iter()
+                            .map(|c| ConflictSummary {
+                                unit: c.path,
+                                kind: c.kind.to_string(),
+                                local_sha256: c.local_sha256,
+                                remote_sha256: c.remote_sha256,
+                            })
+                            .collect();
+                        t.actions = report
+                            .actions
+                            .into_iter()
+                            .map(|(unit, d)| ActionSummary {
+                                unit,
+                                action: match d {
+                                    crate::services::sync::baseline::Decision::Push => "push",
+                                    crate::services::sync::baseline::Decision::Pull => "pull",
+                                    crate::services::sync::baseline::Decision::InSync => "inSync",
+                                    crate::services::sync::baseline::Decision::Conflict => {
+                                        "conflict"
+                                    }
+                                }
+                                .to_string(),
+                            })
+                            .collect();
+                    }
+                    Err(e) if e == crate::services::sync::CANCELLED => {
+                        t.status = TaskStatus::Cancelled;
+                        t.stage = "cancelled".to_string();
+                    }
+                    Err(e) => {
+                        t.status = TaskStatus::Failed;
+                        t.error = Some(e);
+                    }
                 }
-                Ok(RunResult::Conflicts(items)) => {
-                    t.status = TaskStatus::Conflict;
-                    t.stage = "conflict".to_string();
-                    t.percent = 100.0;
-                    t.conflicts = items
-                        .into_iter()
-                        .map(|c| ConflictSummary {
-                            unit: c.path,
-                            kind: c.kind.to_string(),
-                            local_sha256: c.local_sha256,
-                            remote_sha256: c.remote_sha256,
-                        })
-                        .collect();
-                }
-                Ok(RunResult::Preview(report)) => {
-                    t.status = TaskStatus::Completed;
-                    t.stage = "preview".to_string();
-                    t.percent = 100.0;
-                    t.conflicts = report
-                        .conflicts
-                        .into_iter()
-                        .map(|c| ConflictSummary {
-                            unit: c.path,
-                            kind: c.kind.to_string(),
-                            local_sha256: c.local_sha256,
-                            remote_sha256: c.remote_sha256,
-                        })
-                        .collect();
-                    t.actions = report
-                        .actions
-                        .into_iter()
-                        .map(|(unit, d)| ActionSummary {
-                            unit,
-                            action: match d {
-                                crate::services::sync::baseline::Decision::Push => "push",
-                                crate::services::sync::baseline::Decision::Pull => "pull",
-                                crate::services::sync::baseline::Decision::InSync => "inSync",
-                                crate::services::sync::baseline::Decision::Conflict => "conflict",
-                            }
-                            .to_string(),
-                        })
-                        .collect();
-                }
-                Err(e) if e == crate::services::sync::CANCELLED => {
-                    t.status = TaskStatus::Cancelled;
-                    t.stage = "cancelled".to_string();
-                }
-                Err(e) => {
-                    t.status = TaskStatus::Failed;
-                    t.error = Some(e);
-                }
+                drop(t);
+                crate::services::sync::cleanup_work_dir(&task_id);
             }
-            drop(t);
-            crate::services::sync::cleanup_work_dir(&task_id_c);
         });
 
-        task_id
+        task_ids
     }
 
     pub fn get(&self, task_id: &str) -> Option<TaskSnapshot> {

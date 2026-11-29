@@ -33,6 +33,12 @@ pub struct Resolution {
     /// 冲突单位（配置文件路径，或 `saves/<instanceId>`）。
     pub unit: String,
     pub choice: ResolutionChoice,
+    /// 用户做这个裁决时看到的远端版本指纹。
+    ///
+    /// 必填：用户看到的是「本机 L vs 远端 R1」，如果重跑之间另一台设备推了 R2，
+    /// 仅凭 `unit` 匹配就会把用户从没确认过的 R2 落地。指纹不一致时视为
+    /// 「冲突已变化」，重新报冲突而不是猜。
+    pub remote_sha256: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -103,7 +109,11 @@ pub fn run(
     let mut remote_dir: Option<PathBuf> = None;
     let mut pulled_snapshot: Option<String> = None;
 
-    if want_pull {
+    // 只要需要做三方比较就必须读远端清单。`PushOnly` 以前跳过下载，
+    // 于是用空 `remote_map` 参与比较，把所有已同步文件都判成「远端已删除」
+    // 而全部报冲突 —— 定时只推的任务因此永远推进不下去。
+    let need_remote_manifest = want_pull || want_push;
+    if need_remote_manifest {
         if let Some(meta) = latest.as_ref() {
             if super::is_cancelled(cancel) {
                 return Err(CANCELLED.to_string());
@@ -120,7 +130,9 @@ pub fn run(
             let unpacked = snapshot::unpack(&zip_path, &work.join("remote"))?;
             remote_manifest = Some(unpacked.manifest);
             remote_dir = Some(unpacked.dir);
-            pulled_snapshot = Some(meta.id.clone());
+            if want_pull {
+                pulled_snapshot = Some(meta.id.clone());
+            }
         }
     }
 
@@ -206,6 +218,15 @@ pub fn run(
                 // 有冲突没给裁决：仍然中止，不猜。
                 return Ok(RunResult::Conflicts(conflicts));
             };
+            // 裁决必须对应「用户当时看到的那个远端版本」。远端在此期间变了
+            // （另一台设备推了新快照）就重新报冲突，绝不套用旧决定。
+            if res.remote_sha256 != item.remote_sha256 {
+                tracing::info!(
+                    unit = %item.path,
+                    "冲突的远端版本已变化，重新请求裁决"
+                );
+                return Ok(RunResult::Conflicts(conflicts));
+            }
             match res.choice {
                 ResolutionChoice::Local => {
                     forced_local.insert(item.path.clone());
@@ -228,6 +249,9 @@ pub fn run(
 
     // --- 5. 拉取：只应用「该拉」的单位 ---
     let mut pulled = None;
+    // 本轮真正落地的存档单位；基线只认这些（跳过的不算同步过）。
+    let mut applied_units: BTreeSet<String> = BTreeSet::new();
+    let mut warnings: Vec<String> = Vec::new();
     if want_pull {
         if let (Some(dir), Some(manifest)) = (remote_dir.as_ref(), remote_manifest.as_ref()) {
             let mut apply_entries: Vec<String> = Vec::new();
@@ -268,10 +292,12 @@ pub fn run(
                     }
                 }
 
-                let warnings = super::restore::execute(ctx, dir, &apply_entries)?;
-                if !warnings.is_empty() {
-                    tracing::info!(warnings = ?warnings, "同步应用阶段的提示");
+                let applied = super::restore::execute(ctx, dir, &apply_entries)?;
+                if !applied.warnings.is_empty() {
+                    tracing::info!(warnings = ?applied.warnings, "同步应用阶段的提示");
                 }
+                warnings.extend(applied.warnings);
+                applied_units.extend(applied.applied_units);
                 pulled = pulled_snapshot.clone();
             }
         }
@@ -298,11 +324,19 @@ pub fn run(
         // 内容没变就跳过上传，只在「启用变化检测」且已有远端快照时生效。
         // 关掉变化检测（`only_when_changed = false`）是用户显式要求的「每次
         // 都留一份新快照」，此时即便字节完全一致也要上传。
+        //
+        // 判定必须比**最终要上传的清单**与**本轮实际读到的远端清单**：
+        // 只比「本机 vs 旧基线」会漏掉「用户选 Local 把远端删掉的文件恢复
+        // 回去」这种情形（本机没变、但远端缺了，必须上传）。
         let manifest_ref = local_manifest
             .as_ref()
             .ok_or_else(|| "内部错误：缺少本地清单".to_string())?;
-        let same_as_baseline = super::baseline_matches(&provider_baseline, &local_map);
-        let skip_upload = params.only_when_changed && latest.is_some() && same_as_baseline;
+        let local_now = fingerprints(manifest_ref);
+        let same_as_remote = remote_manifest
+            .as_ref()
+            .map(|m| fingerprints(m) == local_now)
+            .unwrap_or(false);
+        let skip_upload = params.only_when_changed && same_as_remote;
 
         if skip_upload {
             unchanged = true;
@@ -325,44 +359,65 @@ pub fn run(
                     auto: params.auto,
                 },
             );
-            // 淘汰最老的自动快照（手动快照不动）
+            // 先提交「已去掉淘汰项」的索引，再删对象。
+            // 反过来的话：删成功而索引写失败时，索引会指向已经不存在的快照，
+            // 用户既恢复不了那条，新上传的包也没有索引条目。
             let evictions = catalog::select_evictions(&index, params.keep_snapshots);
-            for evict in &evictions {
-                if let Err(e) = block_on(provider.delete(&catalog::snapshot_key(evict))) {
-                    tracing::warn!(snapshot = %evict, error = %e, "删除过期快照失败");
-                }
-            }
             index.snapshots.retain(|s| !evictions.contains(&s.id));
             block_on(catalog::save_index(provider, &index)).map_err(|e| e.to_string())?;
+            // 索引已发布，对象清理失败只影响体积，不影响正确性。
+            for evict in &evictions {
+                if let Err(e) = block_on(provider.delete(&catalog::snapshot_key(evict))) {
+                    tracing::warn!(snapshot = %evict, error = %e, "删除过期快照失败，索引已不再引用它");
+                }
+            }
             pushed = Some(id);
         }
     }
 
     // --- 7. 更新基线 ---
+    //
+    // 基线只记「这一轮确认过的内容」。跳过（如实例运行中）的存档单位不能写进去，
+    // 否则下次同步会把它当成「本机未变、远端变」，把用户当时的选择反转。
     let new_baseline_map = if want_push {
         local_manifest
             .as_ref()
             .map(fingerprints)
             .unwrap_or_default()
     } else {
-        remote_map
+        remote_map.clone()
     };
-    let mut state = baseline::load();
-    state.set_provider(
-        params.provider_id,
-        ProviderBaseline {
-            entries: new_baseline_map,
-            synced_at: Some(chrono::Local::now().to_rfc3339()),
-        },
-    );
-    baseline::save(&state).map_err(|e| format!("保存同步基线失败: {e}"))?;
+    // 只保留「有结论」的存档单位：本轮应用过的，或本轮完全没参与的（未勾选存档）。
+    let new_baseline_map: std::collections::BTreeMap<String, baseline::BaselineEntry> =
+        new_baseline_map
+            .into_iter()
+            .filter(|(path, _)| {
+                let unit = super::sync_unit(path);
+                if !unit.starts_with(snapshot::P_SAVES_PREFIX) {
+                    return true;
+                }
+                applied_units.contains(&unit) || !unit_decisions.contains_key(&unit)
+            })
+            .collect();
+
+    let provider = params.provider_id.to_string();
+    baseline::update(|state| {
+        state.set_provider(
+            &provider,
+            ProviderBaseline {
+                entries: new_baseline_map,
+                synced_at: Some(chrono::Local::now().to_rfc3339()),
+            },
+        );
+    })
+    .map_err(|e| format!("保存同步基线失败: {e}"))?;
 
     let nothing_moved = pushed.is_none() && pulled.is_none();
     Ok(RunResult::Done(RunOutcome {
         pushed,
         pulled,
         unchanged: unchanged || nothing_moved,
-        warnings: Vec::new(),
+        warnings,
     }))
 }
 

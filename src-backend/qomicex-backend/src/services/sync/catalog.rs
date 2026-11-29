@@ -91,9 +91,26 @@ impl Index {
     }
 
     fn sort(&mut self) {
-        self.snapshots
-            .sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        // 按**解析后的时间点**排序，不能比字符串：两台机器时区不同时
+        // `2026-11-29T13:00:00+08:00` 与 `2026-11-29T06:00:00+00:00` 是同一时刻，
+        // 但字符串比较会把后者排在前面，"最新快照"就会选错。
+        self.snapshots.sort_by(|a, b| {
+            let ta = parse_time(&a.created_at);
+            let tb = parse_time(&b.created_at);
+            match (ta, tb) {
+                (Some(ta), Some(tb)) => tb.cmp(&ta),
+                // 解析不出来的排后面，至少不干扰正常值。
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => b.created_at.cmp(&a.created_at),
+            }
+        });
     }
+}
+
+/// 解析 RFC3339 时间；失败返回 `None`。
+fn parse_time(raw: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(raw).ok()
 }
 
 /// 读远端索引。不存在 → 空索引（首次同步是正常路径，不是错误）。
@@ -213,5 +230,20 @@ mod tests {
     #[test]
     fn snapshot_key_format() {
         assert_eq!(snapshot_key("abc"), "snapshot-abc.zip");
+    }
+
+    #[test]
+    fn sort_compares_instants_not_strings() {
+        let mut index = Index::default();
+        // 同一时刻的两种写法：字符串比较会把 `+00:00` 那份排在前面，
+        // 但它其实是更早的（06:00Z = 14:00+08:00 > 13:00+08:00）。
+        index
+            .snapshots
+            .push(meta("older", "2026-11-29T13:00:00+08:00", true));
+        index
+            .snapshots
+            .push(meta("newer", "2026-11-29T06:00:00+00:00", true));
+        index.sort();
+        assert_eq!(index.snapshots[0].id, "newer", "应选真正更晚的时刻");
     }
 }

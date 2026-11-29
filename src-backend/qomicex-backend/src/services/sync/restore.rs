@@ -24,6 +24,20 @@ use super::snapshot::{
 };
 use super::SyncContext;
 
+/// 恢复结果。
+#[derive(Debug, Clone, Default)]
+pub struct AppliedRestore {
+    /// 非致命提示（跳过的实例、未知条目等）。
+    pub warnings: Vec<String>,
+    /// 真正落地的存档单位（`saves/<instanceId>`）。
+    ///
+    /// 调用方只应把**这些**写进基线：运行中被跳过的存档不能记为已同步，
+    /// 否则下次同步会把它判成「本机没变、远端变了」，把用户的选择反转。
+    pub applied_units: Vec<String>,
+    /// 实际请求处理的条目路径。
+    pub restored_entries: Vec<String>,
+}
+
 /// 执行恢复。
 ///
 /// `unpacked_dir`：解包暂存目录；`entries`：要应用的条目路径（按用户裁决裁剪后）。
@@ -31,7 +45,7 @@ pub fn execute(
     ctx: &SyncContext<'_>,
     unpacked_dir: &Path,
     entries: &[String],
-) -> Result<Vec<String>, String> {
+) -> Result<AppliedRestore, String> {
     let base = crate::settings::resolve_base_dir();
     let mut batch = WriteBatch::default();
     let mut notes: Vec<String> = Vec::new();
@@ -140,6 +154,7 @@ pub fn execute(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
+    let mut applied_saves: Vec<String> = Vec::new();
     for id in save_ids {
         let Some(inst) = ctx.instances.get_by_id(&id) else {
             notes.push(format!("实例 {id} 不在本机，跳过存档"));
@@ -158,6 +173,7 @@ pub fn execute(
             continue;
         }
         batch.dir_replaces.push((target, staged));
+        applied_saves.push(id);
     }
 
     // 目标根：允许写本机数据目录与各实例游戏目录
@@ -174,7 +190,15 @@ pub fn execute(
 
     let mut warnings = super::journal::apply(batch, &base, &game_roots)?;
     warnings.extend(notes);
-    Ok(warnings)
+    Ok(AppliedRestore {
+        warnings,
+        applied_units: applied_saves
+            .into_iter()
+            .map(|id| format!("{P_SAVES_PREFIX}{id}"))
+            .collect(),
+        // 配置类条目总是整体落地，直接按传入清单登记。
+        restored_entries: entries.to_vec(),
+    })
 }
 
 #[cfg(test)]
@@ -193,10 +217,11 @@ mod tests {
         };
         // 包里只有未知条目：不应产生任何写入，也不应报错。
         let result = execute(&ctx, &dir, &["mystery/thing.json".to_string()]);
-        let warnings = result.expect("未知条目不应让整次恢复失败");
+        let applied = result.expect("未知条目不应让整次恢复失败");
         assert!(
-            warnings.iter().any(|w| w.contains("未知条目")),
-            "应给出未知条目提示，实际：{warnings:?}"
+            applied.warnings.iter().any(|w| w.contains("未知条目")),
+            "应给出未知条目提示，实际：{:?}",
+            applied.warnings
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

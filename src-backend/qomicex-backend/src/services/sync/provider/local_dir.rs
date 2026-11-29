@@ -21,10 +21,13 @@ pub struct LocalDirProvider {
 impl LocalDirProvider {
     /// 用户选定目录。目录不存在时创建；路径是文件或无法创建则报配置错。
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, SyncError> {
-        let root = root.into();
-        if root.as_os_str().is_empty() {
+        let raw = root.into();
+        if raw.as_os_str().is_empty() {
             return Err(SyncError::Config("未选择备份目录".to_string()));
         }
+        // 先规范化再判根：`D:\`、`D:/`、`D:\foo\..` 都是「盘符根」的不同写法，
+        // 只看 `parent().is_none()` 会漏掉后两者，而键会直接落到盘符根下。
+        let root = normalize_absolute(&raw);
         if root.parent().is_none() {
             return Err(SyncError::Config(
                 "备份目录不能是文件系统根目录".to_string(),
@@ -55,8 +58,27 @@ impl LocalDirProvider {
     }
 }
 
-fn guard_missing(path: &Path) -> bool {
-    !path.exists()
+/// 词法规范化：消掉 `..` / `.` / 重复分隔符，但不解析符号链接、不要求路径存在。
+///
+/// `canonicalize` 用不了：目标目录可能还没建出来。这里只需要「判根」用的规范化视图。
+fn normalize_absolute(raw: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in raw.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // 已到根时 `..` 仍是根（与文件系统语义一致）。
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        raw.to_path_buf()
+    } else {
+        out
+    }
 }
 
 impl SyncProvider for LocalDirProvider {
@@ -83,13 +105,12 @@ impl SyncProvider for LocalDirProvider {
     fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, SyncError>> {
         Box::pin(async move {
             let path = self.resolve(key)?;
-            if guard_missing(&path) {
-                return Ok(None);
-            }
             match std::fs::read(&path) {
                 Ok(data) => Ok(Some(data)),
-                // 存在但读不到（权限、损坏）：这是真错误，不能当成「远端没有」
-                // ——否则下一次推送会拿本地覆盖掉一份也许还能救的远端快照。
+                // 只有 NotFound 才代表「这个键不存在」。权限、IO 错误必须冒泡：
+                // 把读失败当「远端没有」，下一次推送就会拿本机内容覆盖掉一份
+                // 也许还能救的远端快照。
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(SyncError::Io(format!("读取 {} 失败: {e}", path.display()))),
             }
         })
@@ -110,10 +131,30 @@ impl SyncProvider for LocalDirProvider {
         Box::pin(async move {
             // 真写一次再删：只 is_dir() 判断会漏掉「目录在但无写权限」的情况，
             // 而那种情况要到真正同步时才暴露，用户体验很差。
-            let probe = self.root.join(".qomicex-sync-probe");
-            std::fs::write(&probe, b"probe").map_err(|e| {
+            //
+            // 探测文件名带随机后缀并用 create_new 独占创建：固定名会被并发探测
+            // 互相干扰（A 建、B 删、A 报「不可删」），也会误删用户恰好同名的文件。
+            let probe = self
+                .root
+                .join(format!(".qomicex-sync-probe-{}", uuid::Uuid::new_v4()));
+            let created = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe);
+            let mut file = match created {
+                Ok(f) => f,
+                Err(e) => {
+                    return Err(SyncError::Config(format!(
+                        "备份目录不可写 {}: {e}",
+                        self.root.display()
+                    )))
+                }
+            };
+            use std::io::Write;
+            file.write_all(b"probe").map_err(|e| {
                 SyncError::Config(format!("备份目录不可写 {}: {e}", self.root.display()))
             })?;
+            drop(file);
             std::fs::remove_file(&probe).map_err(|e| {
                 SyncError::Config(format!("备份目录不可删 {}: {e}", self.root.display()))
             })?;
