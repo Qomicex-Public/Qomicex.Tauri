@@ -7,7 +7,7 @@
  * 只做「看 + 恢复」。恢复走 `POST /sync/restore`，后端会先备份本机再落地，
  * 失败自动回滚；这里只负责二次确认与结果提示。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { History as HistoryData, RotateCw as RotateCwData } from 'lucide'
 import { Button, Skeleton, Tooltip, useMessageBox } from './ui'
 import { MorphActionIcon } from './MorphActionIcon.tsx'
@@ -45,24 +45,36 @@ export function SyncSnapshotList({ providerId, providerName }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [restoring, setRestoring] = useState<string | null>(null)
+  /** 当前列表属于哪个目标；切换目标期间用它丢弃旧目标的响应。 */
+  const loadedForRef = useRef<string | null>(null)
+  const requestRef = useRef(0)
 
   const refresh = useCallback(async () => {
+    const seq = ++requestRef.current
     setLoading(true)
     setError(null)
     try {
       const res = await listSnapshots(providerId)
+      // 快速切换目标时，先前那次请求可能后到；写进 state 会让用户看到
+      // A 的快照却以为是 B 的（还可能对 B 点「恢复」）。
+      if (seq !== requestRef.current) return
       setSnapshots(res.snapshots)
+      loadedForRef.current = providerId
     } catch (e) {
+      if (seq !== requestRef.current) return
       setSnapshots(null)
       setError(
         e instanceof ApiError ? e.displayMessage : e instanceof Error ? e.message : String(e),
       )
     } finally {
-      setLoading(false)
+      if (seq === requestRef.current) setLoading(false)
     }
   }, [providerId])
 
   useEffect(() => {
+    // 切目标时先清空：否则新目标的数据到位前会短暂显示上一个目标的快照。
+    setSnapshots(null)
+    loadedForRef.current = null
     void refresh()
   }, [refresh])
 

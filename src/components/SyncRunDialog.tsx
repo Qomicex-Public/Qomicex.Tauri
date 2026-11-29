@@ -67,6 +67,8 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
   const [resolutions, setResolutions] = useState<Record<string, ResolutionChoice>>({})
   const timerRef = useRef<number | null>(null)
   const cancelledRef = useRef(false)
+  /** 会话标识：每次发起同步自增，用于丢弃旧响应。 */
+  const sessionRef = useRef(0)
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -76,11 +78,13 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
   }, [])
 
   const poll = useCallback(
-    (taskId: string) => {
+    (taskId: string, session: number) => {
       const tick = async () => {
-        if (cancelledRef.current) return
+        if (cancelledRef.current || session !== sessionRef.current) return
         try {
           const next = await getSyncTask(taskId)
+          // 同上：过期会话的轮询结果一律丢弃。
+          if (cancelledRef.current || session !== sessionRef.current) return
           setTask(next)
           if (TERMINAL.has(next.status)) {
             clearTimer()
@@ -88,6 +92,7 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
           }
           timerRef.current = window.setTimeout(() => void tick(), POLL_MS)
         } catch (e) {
+          if (session !== sessionRef.current) return
           clearTimer()
           setError(
             e instanceof ApiError ? e.displayMessage : e instanceof Error ? e.message : String(e),
@@ -103,26 +108,35 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
     async (input?: { resolutions?: SyncResolution[] }) => {
       setStarting(true)
       setError(null)
+      // 重新发起时清掉上一轮的冲突状态：否则在首个状态返回之前，
+      // 界面仍显示旧冲突列表，用户会以为冲突没被处理。
+      setTask(null)
+      setResolutions({})
       cancelledRef.current = false
+      const session = ++sessionRef.current
       try {
         const { taskIds } = await startSyncRun({
           providerIds,
           includeSaves,
           resolutions: input?.resolutions,
         })
+        // 响应回来时会话可能已经变了（对话框被关闭又重新打开，或用户改了
+        // 目标又点了一次同步）。旧响应不该写进新会话的状态。
+        if (session !== sessionRef.current) return
         const first = taskIds[0]
         if (!first) {
           setError(t('settings.sync.run.noTask'))
           return
         }
-        // 多目标时只跟踪第一个：后端逐个跑，前端逐轮展示会让人误以为卡住。
-        poll(first)
+        // 多目标时只跟踪第一个：后端按顺序逐个跑，前端逐轮展示会让人误以为卡住。
+        poll(first, session)
       } catch (e) {
+        if (session !== sessionRef.current) return
         setError(
           e instanceof ApiError ? e.displayMessage : e instanceof Error ? e.message : String(e),
         )
       } finally {
-        setStarting(false)
+        if (session === sessionRef.current) setStarting(false)
       }
     },
     [providerIds, includeSaves, poll, t],
@@ -158,10 +172,19 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
   }
 
   /** 冲突裁决：所有条目都选了才能继续。 */
+  /** 还没裁决的冲突单位。 */
+  const undecided = (task?.conflicts ?? []).filter((c) => !resolutions[c.unit]).map((c) => c.unit)
+
   function applyResolutions() {
+    // 不允许把「没选」当成某个默认值提交：那等于替用户做了决定，
+    // 而这些都是「两边都改过」的单位，选错就是丢数据。
+    if (undecided.length > 0) return
     const items: SyncResolution[] = (task?.conflicts ?? []).map((c: SyncConflict) => ({
       unit: c.unit,
-      choice: resolutions[c.unit] ?? 'local',
+      choice: resolutions[c.unit],
+      // 带上用户此刻看到并确认的远端版本指纹；远端在此期间变了，
+      // 后端会重新报冲突而不是套用这个决定。
+      remoteSha256: c.remoteSha256 ?? '',
     }))
     void run({ resolutions: items })
   }
@@ -271,10 +294,11 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
                         </p>
                       </div>
                       <Select
-                        value={resolutions[c.unit] ?? 'local'}
+                        value={resolutions[c.unit] ?? ''}
                         onChange={(v) =>
                           setResolutions((prev) => ({ ...prev, [c.unit]: v as ResolutionChoice }))
                         }
+                        placeholder={t('settings.sync.run.choose')}
                         className="w-40 shrink-0"
                       >
                         <SelectOption value="local">
@@ -303,8 +327,10 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
             <Button variant="ghost" onClick={onClose}>
               {t('settings.sync.run.later')}
             </Button>
-            <Button onClick={applyResolutions} disabled={starting}>
-              {t('settings.sync.run.applyAndSync')}
+            <Button onClick={applyResolutions} disabled={starting || undecided.length > 0}>
+              {undecided.length > 0
+                ? t('settings.sync.run.chooseAll', { count: undecided.length })
+                : t('settings.sync.run.applyAndSync')}
             </Button>
           </>
         ) : (

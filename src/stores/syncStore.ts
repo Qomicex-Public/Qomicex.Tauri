@@ -53,11 +53,26 @@ function patch(partial: Partial<SyncState>) {
   useSyncStore.setState(partial)
 }
 
+/**
+ * 配置写入世代。
+ *
+ * 读取（`loadSyncConfig`）与写入（保存计划/勾选）是独立请求：读取可能在
+ * 写入之后才返回，把刚保存的新值覆盖回旧值。写入成功时自增该世代，
+ * 读取在发出前记下世代，回来时若已变化就丢弃这份响应。
+ */
+let writeEpoch = 0
+
 /** 拉取 Provider 列表 + 配置 + 历史（进设置页/同步页时调一次）。 */
 export async function loadSyncConfig(): Promise<void> {
+  const startEpoch = writeEpoch
   patch({ loading: true, error: null })
   try {
     const [cfg, history] = await Promise.all([getSyncConfig(), getSyncHistory()])
+    if (startEpoch !== writeEpoch) {
+      // 期间有写入落盘：这份读结果是旧的，丢弃。
+      patch({ loading: false })
+      return
+    }
     patch({
       providers: cfg.providers,
       config: cfg,
@@ -112,15 +127,29 @@ export async function testSyncProvider(id: string): Promise<string | null> {
   }
 }
 
-/** 改计划 / 方向 / 每实例存档开关 / 顺序。 */
-export async function updateSyncSettings(input: {
+/**
+ * 改计划 / 方向 / 每实例存档开关 / 顺序。
+ *
+ * 串行执行：后端 `PUT /sync/config` 是「整份替换」语义，两个并发请求各自
+ * 基于旧配置计算，后完成的一方会把前一次的修改整体覆盖掉（表现是
+ * 「刚勾的实例又变回未勾」）。这里用一条 promise 链把写入排队。
+ */
+let writeChain: Promise<unknown> = Promise.resolve()
+
+export function updateSyncSettings(input: {
   schedule?: SyncSchedule
   instances?: InstanceSyncConfig[]
   direction?: SyncDirection
   order?: { id: string; order: number }[]
 }): Promise<void> {
-  const cfg = await saveSyncConfig(input)
-  patch({ config: cfg, providers: cfg.providers })
+  const next = writeChain.then(async () => {
+    const cfg = await saveSyncConfig(input)
+    writeEpoch += 1
+    patch({ config: cfg, providers: cfg.providers })
+  })
+  // 链上保留一个永不 reject 的尾节点，否则一次失败会让后续写入全部挂住。
+  writeChain = next.catch(() => {})
+  return next
 }
 
 /** 该实例是否参与存档同步（默认 false = 用户没勾）。 */
