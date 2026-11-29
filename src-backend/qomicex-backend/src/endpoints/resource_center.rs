@@ -1955,8 +1955,6 @@ async fn detail(
     Err(ApiError::not_found("NOT_FOUND", "Resource not found"))
 }
 
-/// FTB 整合包版本 → 资源版本 DTO。
-///
 /// FTB 的 `versions` 按 id 升序下发（旧→新），且 beta/snapshot 版本可能不带
 /// `released`（缺省 0），按 id 倒序才能稳定得到新→旧（#404）。
 fn ftb_versions_response(
@@ -2842,10 +2840,7 @@ async fn cf_versions_raw(
 
     if let Some(cached) = fetch_service.get_cached(&key) {
         if !cached.is_empty() {
-            let mut dtos: Vec<ResourceVersionDto> =
-                cached.iter().map(cf_file_to_version_dto).collect();
-            apply_cf_filters(&mut dtos, game_version, loader);
-            return dtos;
+            return cf_dtos_from_raw(&cached, game_version, loader);
         }
     }
 
@@ -2913,8 +2908,21 @@ async fn cf_versions_raw(
         fetch_service.set_cached(key, all_items.clone());
     }
 
-    let mut dtos: Vec<ResourceVersionDto> = all_items.iter().map(cf_file_to_version_dto).collect();
+    cf_dtos_from_raw(&all_items, game_version, loader)
+}
 
+/// CF 原始 file 对象 → 版本 DTO：映射、按发布日期新→旧、再按请求过滤。
+///
+/// 缓存可能由后台并发分页填充（页序不定），排序放在这里，刷新与命中缓存
+/// 两条路径都不会依赖插入顺序（#404）。
+fn cf_dtos_from_raw(
+    items: &[Value],
+    game_version: Option<&str>,
+    loader: Option<&str>,
+) -> Vec<ResourceVersionDto> {
+    let mut dtos: Vec<ResourceVersionDto> = items.iter().map(cf_file_to_version_dto).collect();
+    // fileDate 固定为 UTC RFC3339，字符串排序即时间排序；缺失的排最后。
+    dtos.sort_by(|a, b| b.date_published.cmp(&a.date_published));
     apply_cf_filters(&mut dtos, game_version, loader);
     dtos
 }
@@ -4566,5 +4574,27 @@ mod favorites_tests {
             "缺 released 时不能下发 1970：更新检查会拿它当发布时间兜底"
         );
         assert!(out[1].date_published.is_some());
+    }
+
+    /// CF 后台并发分页写入缓存时页序不定；返回前必须按发布日期重新排序，
+    /// 否则前端不再按 datePublished 重排后，第二页以后的版本会乱序（#404）。
+    /// 走端点同一条映射路径（`cf_dtos_from_raw`），排序被删掉时测试必然失败。
+    #[test]
+    fn cf_versions_sorted_newest_first() {
+        let raw: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+                {"id": 2, "displayName": "page2", "fileName": "2.jar", "fileDate": "2024-01-01T00:00:00Z", "gameVersions": ["1.20.1"]},
+                {"id": 3, "displayName": "no-date", "fileName": "3.jar", "gameVersions": ["1.20.1"]},
+                {"id": 1, "displayName": "page1", "fileName": "1.jar", "fileDate": "2025-06-01T00:00:00Z", "gameVersions": ["1.20.1"]}
+            ]"#,
+        )
+        .unwrap();
+
+        let out = cf_dtos_from_raw(&raw, None, None);
+        assert_eq!(
+            out.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            vec!["1", "2", "3"],
+            "缺 fileDate 的版本排最后，其余按日期新→旧"
+        );
     }
 }
