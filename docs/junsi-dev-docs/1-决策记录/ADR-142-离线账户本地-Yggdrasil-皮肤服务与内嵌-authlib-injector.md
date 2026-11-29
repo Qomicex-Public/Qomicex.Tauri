@@ -27,10 +27,11 @@ jar，也没有任何 `-javaagent`。也就是说 Yggdrasil 账户进外置登�
   - `GET /`：metadata，`skinDomains: ["localhost","127.0.0.1"]`，`signaturePublickey` 为
     进程内一次性生成的 RSA-2048 公钥 PEM。
   - `GET /sessionserver/session/minecraft/profile/{uuid}`：有本地皮肤才返回 `textures`
-    属性（`url = http://localhost:{port}/textures/{uuid}?v={sha1}`，slim 带
+    属性（`url = http://localhost:{port}/textures/{uuid}/{sha1}.png`，slim 带
     `metadata.model`），签名对象是 base64 后的 `value` 字符串。
   - `POST /sessionserver/session/minecraft/join`：204。
-  - `GET /textures/{uuid}`：返回本地 PNG。
+  - `GET /textures/{uuid}/{file}`：返回本地 PNG；`file` 必须与当前皮肤内容的 SHA-1
+    一致，否则返回不可缓存的 404。
 - 账户 UUID 存的是带连字符形式，游戏请求无连字符，两种都查；皮肤文件本来就按无连字符
   命名（`skin_path`）。
 - 离线启动时 core 会把 `--uuid` 覆盖成 `OfflinePlayer:{name}` 的 v3 UUID

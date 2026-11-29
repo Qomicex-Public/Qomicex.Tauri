@@ -25,7 +25,7 @@ use base64::Engine as _;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::{EncodePublicKey, LineEnding};
 use rsa::signature::{SignatureEncoding, Signer};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
@@ -38,7 +38,7 @@ const JAR_VERSION: &str = "1.2.8";
 const JAR_BYTES: &[u8] = include_bytes!("../../Resources/authlib-injector.jar");
 
 static PORT: OnceLock<u16> = OnceLock::new();
-static SIGNING_KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
+static SIGNING_KEY: OnceLock<PrivateKey> = OnceLock::new();
 
 /// 本服务的动态端口（`spawn` 成功后才有值）。
 pub fn port() -> Option<u16> {
@@ -49,9 +49,9 @@ fn base_url() -> Option<String> {
     port().map(|port| format!("http://localhost:{port}"))
 }
 
-fn signing_key() -> &'static RsaPrivateKey {
+fn signing_key() -> &'static PrivateKey {
     SIGNING_KEY.get_or_init(|| {
-        RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).expect("generate local yggdrasil key")
+        PrivateKey::new(&mut getrandom4::SysRng, 2048).expect("generate local yggdrasil key")
     })
 }
 
@@ -137,7 +137,7 @@ async fn metadata() -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
-fn metadata_json(key: &RsaPrivateKey) -> Value {
+fn metadata_json(key: &PrivateKey) -> Value {
     json!({
         "meta": {
             "serverName": "Qomicex Launcher (Offline)",
@@ -150,13 +150,13 @@ fn metadata_json(key: &RsaPrivateKey) -> Value {
     })
 }
 
-fn public_key_pem(key: &RsaPrivateKey) -> String {
+fn public_key_pem(key: &PrivateKey) -> String {
     key.to_public_key()
         .to_public_key_pem(LineEnding::LF)
         .expect("encode local yggdrasil public key")
 }
 
-fn sign_value(key: &RsaPrivateKey, value: &str) -> String {
+fn sign_value(key: &PrivateKey, value: &str) -> String {
     let signing_key = SigningKey::<Sha1>::new(key.clone());
     STANDARD.encode(signing_key.sign(value.as_bytes()).to_vec())
 }
@@ -239,7 +239,7 @@ async fn profile(
 }
 
 fn profile_json(
-    key: &RsaPrivateKey,
+    key: &PrivateKey,
     base_url: &str,
     compact: &str,
     name: &str,
@@ -249,10 +249,7 @@ fn profile_json(
     let Some(skin) = skin else {
         return json!({ "id": compact, "name": name });
     };
-    let hash: String = Sha1::digest(skin)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hash = skin_hash(skin);
     let mut texture = json!({ "url": format!("{base_url}/textures/{compact}/{hash}.png") });
     if model == "slim" {
         texture["metadata"] = json!({ "model": "slim" });
@@ -278,7 +275,7 @@ async fn join() -> StatusCode {
 
 async fn texture(
     State(state): State<SharedState>,
-    AxumPath((uuid, _file)): AxumPath<(String, String)>,
+    AxumPath((uuid, file)): AxumPath<(String, String)>,
 ) -> Response {
     let Some(compact) = compact_uuid(&uuid) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -290,6 +287,12 @@ async fn texture(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // URL 里的哈希是内容寻址的一部分：皮肤已更新时不返回新内容，避免旧 URL 在
+    // 客户端/代理上缓存 30 天后仍显示旧皮肤。缓存未命中由客户端重新拉 profile 解决。
+    let requested = file.strip_suffix(".png").unwrap_or(file.as_str());
+    if requested != skin_hash(&bytes) {
+        return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response();
+    }
     (
         [
             (header::CONTENT_TYPE, "image/png"),
@@ -298,6 +301,13 @@ async fn texture(
         bytes,
     )
         .into_response()
+}
+
+fn skin_hash(bytes: &[u8]) -> String {
+    Sha1::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn now_millis() -> u64 {
@@ -313,8 +323,8 @@ mod tests {
     use rsa::pkcs1v15::{Signature, VerifyingKey};
     use rsa::signature::Verifier;
 
-    fn test_key() -> RsaPrivateKey {
-        RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap()
+    fn test_key() -> PrivateKey {
+        PrivateKey::new(&mut getrandom4::SysRng, 2048).unwrap()
     }
 
     #[test]
