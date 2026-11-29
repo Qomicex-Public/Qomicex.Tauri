@@ -312,8 +312,7 @@ fn map_and_filter(
     loader: Option<&str>,
 ) -> Vec<serde_json::Value> {
     let loader_norm = loader.map(|l| l.trim().to_lowercase());
-    let mut out: Vec<serde_json::Value> = raw
-        .iter()
+    raw.iter()
         .map(cf_file_to_version_dto)
         .filter(|dto| {
             if let Some(gv) = game_version {
@@ -342,17 +341,7 @@ fn map_and_filter(
             }
             true
         })
-        .collect();
-    // 并发分页按完成顺序追加，页序不定；按时间戳降序（字符串比较在小数位
-    // 精度不同时会错序），缺失日期的排最后。
-    out.sort_by_cached_key(|dto| {
-        std::cmp::Reverse(
-            dto.get("datePublished")
-                .and_then(|v| v.as_str())
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()),
-        )
-    });
-    out
+        .collect()
 }
 
 /// 分页拉取全部 file 对象，返回上游**原始** JSON。过程中持续更新任务进度。
@@ -635,35 +624,6 @@ mod tests {
         let out = map_and_filter(&items, Some("1.20.1"), None);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["name"], "new");
-    }
-
-    /// 异步分页完成顺序不定，`map_and_filter` 必须按发布时间新→旧返回，
-    /// 否则资源详情（走 fetch-result 路径）会乱序。
-    #[test]
-    fn map_and_filter_sorts_by_publish_date_desc() {
-        let mut old = raw(9, "old", &["1.20.1"], None);
-        old["fileDate"] = serde_json::json!("2024-01-01T00:00:00Z");
-        let mut newer = raw(5, "new", &["1.20.1"], None);
-        newer["fileDate"] = serde_json::json!("2025-06-01T00:00:10Z");
-        let mut later_in_same_second = raw(7, "later", &["1.20.1"], None);
-        later_in_same_second["fileDate"] = serde_json::json!("2025-06-01T00:00:10.500Z");
-        // 纳秒级差异：按毫秒截断会并列，必须用完整精度比较。
-        let mut ns_early = raw(6, "ns-early", &["1.20.1"], None);
-        ns_early["fileDate"] = serde_json::json!("2025-06-01T00:00:10.500000001Z");
-        let mut ns_late = raw(8, "ns-late", &["1.20.1"], None);
-        ns_late["fileDate"] = serde_json::json!("2025-06-01T00:00:10.500000002Z");
-        let no_date = raw(1, "none", &["1.20.1"], None);
-
-        let out = map_and_filter(
-            &[old, no_date, newer, later_in_same_second, ns_early, ns_late],
-            None,
-            None,
-        );
-        let names: Vec<&str> = out.iter().map(|v| v["name"].as_str().unwrap()).collect();
-        assert_eq!(
-            names,
-            vec!["ns-late", "ns-early", "later", "new", "old", "none"]
-        );
     }
 
     #[test]

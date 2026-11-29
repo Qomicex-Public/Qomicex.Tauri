@@ -1018,8 +1018,7 @@ export interface ResourceVersion {
   loaders: string[]
   downloads: ResourceFile[]
   dependencies: ModrinthDependency[]
-  /** 缺失时不下发（如 FTB beta 无 released），使用方需容忍 undefined */
-  datePublished?: string
+  datePublished: string
 }
 
 export interface ModrinthDependency {

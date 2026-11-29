@@ -2026,14 +2026,11 @@ fn ftb_versions_response(
                 loaders,
                 downloads: vec![],
                 dependencies: None,
-                // released 缺省 0 时不下发：写成 1970 会被更新检查当成「发布时间」兜底，
-                // 已安装的 beta 版本会被判成比所有版本都旧，反复提示更新。
-                date_published: if v.released > 0 {
+                date_published: Some(
                     chrono::DateTime::from_timestamp_secs(v.released)
                         .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
-                } else {
-                    None
-                },
+                        .unwrap_or_default(),
+                ),
             }
         })
         .collect()
@@ -2840,7 +2837,10 @@ async fn cf_versions_raw(
 
     if let Some(cached) = fetch_service.get_cached(&key) {
         if !cached.is_empty() {
-            return cf_dtos_from_raw(&cached, game_version, loader);
+            let mut dtos: Vec<ResourceVersionDto> =
+                cached.iter().map(cf_file_to_version_dto).collect();
+            apply_cf_filters(&mut dtos, game_version, loader);
+            return dtos;
         }
     }
 
@@ -2908,27 +2908,8 @@ async fn cf_versions_raw(
         fetch_service.set_cached(key, all_items.clone());
     }
 
-    cf_dtos_from_raw(&all_items, game_version, loader)
-}
+    let mut dtos: Vec<ResourceVersionDto> = all_items.iter().map(cf_file_to_version_dto).collect();
 
-/// CF 原始 file 对象 → 版本 DTO：映射、按发布日期新→旧、再按请求过滤。
-///
-/// 缓存可能由后台并发分页填充（页序不定），排序放在这里，刷新与命中缓存
-/// 两条路径都不会依赖插入顺序（#404）。
-fn cf_dtos_from_raw(
-    items: &[Value],
-    game_version: Option<&str>,
-    loader: Option<&str>,
-) -> Vec<ResourceVersionDto> {
-    let mut dtos: Vec<ResourceVersionDto> = items.iter().map(cf_file_to_version_dto).collect();
-    // 按解析后的时间点排序（含纳秒精度）：字符串比较在小数位精度不同时会错序。
-    dtos.sort_by_cached_key(|d| {
-        std::cmp::Reverse(
-            d.date_published
-                .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()),
-        )
-    });
     apply_cf_filters(&mut dtos, game_version, loader);
     dtos
 }
@@ -4573,37 +4554,6 @@ mod favorites_tests {
             out.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
             vec!["145", "42", "2"],
             "缺 released 的新版本不能排到旧版本后面"
-        );
-        assert_eq!(
-            out[0].date_published, None,
-            "缺 released 时不能下发 1970：更新检查会拿它当发布时间兜底"
-        );
-        assert!(out[1].date_published.is_some());
-    }
-
-    /// CF 后台并发分页写入缓存时页序不定；返回前必须按发布日期重新排序，
-    /// 否则前端不再按 datePublished 重排后，第二页以后的版本会乱序（#404）。
-    #[test]
-    fn cf_versions_sorted_newest_first() {
-        // id 升序与日期顺序故意不一致（1 → 5 → 6 → 7 → 8 → 9），确保只认日期；
-        // 6/8 的差异在纳秒级，毫秒时间戳会并列。
-        let raw: Vec<serde_json::Value> = serde_json::from_str(
-            r#"[
-                {"id": 9, "displayName": "page2", "fileName": "9.jar", "fileDate": "2024-01-01T00:00:00Z", "gameVersions": ["1.20.1"]},
-                {"id": 1, "displayName": "no-date", "fileName": "1.jar", "gameVersions": ["1.20.1"]},
-                {"id": 5, "displayName": "page1", "fileName": "5.jar", "fileDate": "2025-06-01T00:00:10Z", "gameVersions": ["1.20.1"]},
-                {"id": 7, "displayName": "page1-later", "fileName": "7.jar", "fileDate": "2025-06-01T00:00:10.500Z", "gameVersions": ["1.20.1"]},
-                {"id": 6, "displayName": "ns-early", "fileName": "6.jar", "fileDate": "2025-06-01T00:00:10.500000001Z", "gameVersions": ["1.20.1"]},
-                {"id": 8, "displayName": "ns-late", "fileName": "8.jar", "fileDate": "2025-06-01T00:00:10.500000002Z", "gameVersions": ["1.20.1"]}
-            ]"#,
-        )
-        .unwrap();
-
-        let out = cf_dtos_from_raw(&raw, None, None);
-        assert_eq!(
-            out.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
-            vec!["8", "6", "7", "5", "9", "1"],
-            "缺 fileDate 的排最后；同秒按解析后的完整精度排序，不能按字符串或毫秒截断"
         );
     }
 }
