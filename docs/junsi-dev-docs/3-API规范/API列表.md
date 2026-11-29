@@ -3360,3 +3360,54 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 
 皮肤库按贴图内容哈希（sha256 前 16 字节）去重，**去重键不包含手臂模型**：同一 PNG 以 `classic` / `slim` 重复导入会复用已有条目，已有条目的模型保持不变，新请求的模型被忽略。需要改模型请调用 `PUT /api/skin/library/{id}`。
 
+
+
+### 2026-11-29 新增
+### 配置与存档云同步 `/api/sync/*`（issue #403）
+
+设计见 ADR-143。首期只提供 `local` 与 `webdav` 两类同步目标，可并存多个，顺序由用户配置。
+凭据机器绑定加密后单独落盘（`data/sync-providers.dat`），**响应里永远没有明文**。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/sync/providers` | 目标列表（凭据只给掩码 + `hasSecret`）；同时返回支持的 `kinds` |
+| POST | `/sync/providers` | 新建。`kind` 决定需要 `path`（local）还是 `url`（webdav） |
+| PUT | `/sync/providers/{id}` | 修改。**类型不可变更**（`SYNC_KIND_IMMUTABLE`），需换类型请重建 |
+| DELETE | `/sync/providers/{id}` | 删除目标，同时清掉其凭据与同步基线（云端快照不删） |
+| POST | `/sync/providers/{id}/test` | 连通性（local 做真实读写探测；webdav 用 `PROPFIND Depth: 0`） |
+| GET | `/sync/config` | 目标 + 计划 + 每实例存档开关 + 方向 |
+| PUT | `/sync/config` | 改 `schedule` / `instances` / `direction` / 目标 `order` |
+| POST | `/sync/run` | 启动同步，返回 `taskIds[]`（多目标逐个跑；已有任务在跑返回 409 `SYNC_BUSY`） |
+| GET | `/sync/run/{taskId}` | 任务快照：`stage` / `percent` / `currentFile` / `conflicts` / `actions` |
+| POST | `/sync/run/{taskId}/cancel` | 取消 |
+| GET | `/sync/snapshots?providerId=` | 该目标的历史快照（来自远端 `index.json`） |
+| POST | `/sync/conflicts` | **预检**：只读到比较完成就返回，不写本机也不上传 |
+| POST | `/sync/restore` | 按快照恢复；写入前自动备份、失败回滚 |
+| GET | `/sync/history` | 各目标最近一次成功同步时间与条目数 |
+
+`POST /sync/run` 请求体：
+
+```json
+{
+  "providerIds": ["..."],        // 省略 = 全部已启用目标
+  "direction": "twoWay",         // twoWay | pushOnly | pullOnly
+  "includeSaves": true,          // 还要受每实例开关约束
+  "onlyWhenChanged": true,       // 默认 true：内容没变就跳过上传
+  "resolutions": [               // 有冲突时必需，否则任务以 conflict 结束
+    { "unit": "saves/<instanceId>", "choice": "local" }
+  ],
+  "auto": false                  // true = 自动快照（参与保留轮转）
+}
+```
+
+任务 `status`：`running` / `completed` / `conflict` / `cancelled` / `failed`。
+
+冲突单位（`unit`）的粒度：配置文件 = 该文件路径；存档 = `saves/<instanceId>`
+（一个实例的整份存档必须整体裁决，混搭会产出打不开的世界）。`choice` 取值
+`local` / `remote` / `both`（`both` 仅存档，云端版本落到旁边的
+`saves (云端 <时间戳>)` 目录，不覆盖本机）。
+
+**同步包里不含**：本机绝对路径（`gameDir` / `defaultJavaPath` / `customJavaRuntimes` /
+`directories` / `backgroundImage` / `fontFamily`）、本机网络与凭据
+（`proxyHost` / `ignoreSslCert` / `bingApiKey`）、安装态标记
+（`initialized` / `downloadTimeoutMigrated`）、实例账号令牌与图标 base64。
