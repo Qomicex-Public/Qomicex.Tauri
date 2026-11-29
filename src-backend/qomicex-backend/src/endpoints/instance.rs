@@ -795,6 +795,7 @@ async fn launch_instance(
         account,
     )
     .await?;
+    let authlib_jvm_args = crate::endpoints::local_yggdrasil::launch_args(account.as_ref());
     let auth_options = resolve_auth_options(account);
 
     // issue #319：auto 模式在每次启动前按实际模组数重算，并落盘供设置页展示。
@@ -1112,15 +1113,23 @@ async fn launch_instance(
                 java_options: Some(JavaOptions {
                     java_path: selected_java_path,
                     max_memory_mb: max_memory,
-                    extra_jvm_args: jvm_args
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|s| {
-                            s.split(' ')
-                                .filter(|t| !t.is_empty())
-                                .map(String::from)
-                                .collect()
-                        }),
+                    extra_jvm_args: {
+                        let mut args: Vec<String> = jvm_args
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| {
+                                s.split(' ')
+                                    .filter(|t| !t.is_empty())
+                                    .map(String::from)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        // 用户已自带 javaagent（如整合包内置 authlib-injector）时不重复注入。
+                        if !args.iter().any(|arg| arg.starts_with("-javaagent")) {
+                            args.extend(authlib_jvm_args.iter().cloned());
+                        }
+                        (!args.is_empty()).then_some(args)
+                    },
                 }),
                 auth_options: Some(auth_options),
                 game_root: Some(game_dir.clone()),
@@ -2111,11 +2120,10 @@ pub(crate) fn resolve_auth_options(
             Some(account.refresh_token)
         },
         server_url: server_url.clone(),
-        authlib_injector_param: if mode == AuthMode::Yggdrasil {
-            server_url.map(|u| format!("--authlibInjector={u}"))
-        } else {
-            None
-        },
+        // 旧 C# 用 `--authlibInjector={url}` 填版本 JSON 的占位符；这个值会被
+        // legacy 版本当成 JVM 参数（`Unrecognized option`），而且现在由
+        // `local_yggdrasil::launch_args` 直接注入 `-javaagent`，占位符不再需要。
+        authlib_injector_param: None,
     }
 }
 
@@ -2681,6 +2689,21 @@ mod refresh_tests {
             .await
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn yggdrasil_auth_options_do_not_emit_legacy_injector_arg() {
+        let mut acc = ms_account();
+        acc.login_method = "Yggdrasil".into();
+        acc.server_url = Some("https://example.com/api/yggdrasil".into());
+        let options = resolve_auth_options(Some(acc));
+        // legacy 版本 JSON 会把该字段当 JVM 参数，传 `--authlibInjector=` 会直接
+        // 让 JVM 报 Unrecognized option；现由 local_yggdrasil 注入 -javaagent。
+        assert!(options.authlib_injector_param.is_none());
+        assert_eq!(
+            options.server_url.as_deref(),
+            Some("https://example.com/api/yggdrasil")
+        );
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@
 
 | 属性 | 内容 |
 |---|---|
-| 状态 | 已采纳 |
+| 状态 | 部分撤销（§1、§2 已于 2026-11-29 关闭，见 v1.3） |
 | 日期 | 2026-10-20 |
 | 决策者 | AI Agent |
 
@@ -127,3 +127,4 @@ Mojang 官方源及其公开镜像、本软件不托管游戏本体、与 Mojang
 | 2026-10-20 | v1.0 | 初版创建 | AI Agent |
 | 2026-10-20 | v1.1 | `RESTRICT_OFFLINE_LOGIN_IN_CN` 改为 `true`（风口期先收紧，口径松动后改回）；`/api/system/region` 增加 `offlineLoginRestricted`，前端据此置灰离线入口 | AI Agent |
 | 2026-10-21 | v1.2 | 开关改名为 `OFFLINE_DISABLED_IN_CN`，语义改为「境内是否套用境外规则」：`true` 境内同境外，`false` 境内离线始终可新增；移除硬封禁错误码 `OFFLINE_DISABLED_IN_CN` 与前端置灰逻辑 | AI Agent |
+| 2026-11-29 | v1.3 | 风险期已过，§1/§2 的「新增账户须先有 Microsoft 账户」门禁关闭：`services/account.rs` 增加 `REQUIRE_OFFICIAL_ACCOUNT = false` 并在 `guard_account_creation` 前置短路（离线 / Yggdrasil / 统一通行证一并放开）；`Accounts.tsx` 移除页签置灰与提示条。判定函数 `account_creation_blocked` 与既有测试保留，改回 `true` 即恢复收紧 | AI Agent |

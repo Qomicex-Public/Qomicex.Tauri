@@ -220,12 +220,19 @@ async fn main() {
 
     // 外部管理器已拉起后端时（如 Tauri 开发期附加），可跳过自建监听逻辑的校验提示。
     startup.stage("router");
-    let app = app::build_router(std::sync::Arc::new(state));
+    let state = std::sync::Arc::new(state);
+    let app = app::build_router(state.clone());
 
     // 共享 shutdown：TCP 的 graceful shutdown 与 qipc accept loop 同时退出，
     // 避免双开场景下 tcp_task 结束后 pipe_task 永久挂起（进程无法退出）。
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let shutdown_for_pipe = shutdown_rx.clone();
+
+    // 离线账户皮肤服务：独立监听 127.0.0.1 动态端口，不依赖主 TCP 监听
+    // （release 用 QOMICEX_NO_TCP=1 关掉主监听）。失败只影响皮肤，不阻断启动。
+    if let Err(error) = endpoints::local_yggdrasil::spawn(state, shutdown_rx.clone()).await {
+        tracing::warn!(%error, "本地 Yggdrasil 服务启动失败，离线账户自定义皮肤不可用");
+    }
 
     // 父进程看护：启动器崩溃 / 被任务管理器结束 / 更新器替换进程时，它来不及执行
     // RunEvent::Exit 里的 kill，后端必须自己退出。否则每遇到一次就留一个僵尸后端，

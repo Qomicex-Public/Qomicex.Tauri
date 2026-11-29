@@ -69,8 +69,8 @@ impl SkinService {
     }
 
     /// Local skin bytes for a uuid, if one was uploaded (source: GetLocalSkin).
-    fn get_local_skin(&self, uuid: &str) -> Option<Vec<u8>> {
-        let path = skin_path(uuid);
+    pub(crate) fn get_local_skin(&self, uuid: &str) -> Option<Vec<u8>> {
+        let path = skin_path(uuid)?;
         if path.is_file() {
             std::fs::read(&path).ok()
         } else {
@@ -80,21 +80,20 @@ impl SkinService {
 
     /// Persist an uploaded skin (source: SaveSkin).
     fn save_skin(&self, uuid: &str, data: &[u8]) -> std::io::Result<()> {
+        let path = skin_path(uuid).ok_or_else(invalid_uuid_error)?;
         std::fs::create_dir_all(skin_dir())?;
-        std::fs::write(skin_path(uuid), data)
+        std::fs::write(path, data)
     }
 
     /// 记录本地皮肤的粗/细手臂模型（Offline 账户没有远端档案可查）。
     fn save_skin_model(&self, uuid: &str, is_slim: bool) -> std::io::Result<()> {
+        let path = skin_model_path(uuid).ok_or_else(invalid_uuid_error)?;
         std::fs::create_dir_all(skin_dir())?;
-        std::fs::write(
-            skin_model_path(uuid),
-            if is_slim { "slim" } else { "classic" },
-        )
+        std::fs::write(path, if is_slim { "slim" } else { "classic" })
     }
 
-    fn local_skin_model(&self, uuid: &str) -> Option<String> {
-        let raw = std::fs::read_to_string(skin_model_path(uuid)).ok()?;
+    pub(crate) fn local_skin_model(&self, uuid: &str) -> Option<String> {
+        let raw = std::fs::read_to_string(skin_model_path(uuid)?).ok()?;
         Some(if raw.trim() == "slim" {
             "slim".to_string()
         } else {
@@ -104,7 +103,10 @@ impl SkinService {
 
     /// Remove a locally uploaded skin (source: DeleteSkin).
     fn delete_skin(&self, uuid: &str) {
-        for path in [skin_path(uuid), skin_model_path(uuid)] {
+        for path in [skin_path(uuid), skin_model_path(uuid)]
+            .into_iter()
+            .flatten()
+        {
             if path.exists() {
                 let _ = std::fs::remove_file(path);
             }
@@ -958,13 +960,27 @@ fn skin_dir() -> std::path::PathBuf {
 }
 
 /// `{SkinDir}/{uuid-no-dashes}.png` (source: SkinService.SkinPath).
-fn skin_path(uuid: &str) -> std::path::PathBuf {
-    skin_dir().join(format!("{}.png", uuid.replace('-', "")))
+///
+/// UUID 来自账号库（可被 `POST /account` 写入任意字符串），构造路径前必须校验，
+/// 否则 `../` 之类会让本地 Yggdrasil 读到 skins 目录以外的文件。
+fn skin_path(uuid: &str) -> Option<std::path::PathBuf> {
+    let compact = normalized_uuid(uuid).ok()?;
+    Some(skin_dir().join(format!("{compact}.png")))
+}
+
+/// 本地皮肤是否存在（启动参数决定是否注入 authlib-injector 时用，不读文件内容）。
+pub(crate) fn local_skin_exists(uuid: &str) -> bool {
+    skin_path(uuid).is_some_and(|path| path.is_file())
+}
+
+fn invalid_uuid_error() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid account uuid")
 }
 
 /// `{SkinDir}/{uuid-no-dashes}.model` — 本地皮肤的粗/细手臂模型。
-fn skin_model_path(uuid: &str) -> std::path::PathBuf {
-    skin_dir().join(format!("{}.model", uuid.replace('-', "")))
+fn skin_model_path(uuid: &str) -> Option<std::path::PathBuf> {
+    let compact = normalized_uuid(uuid).ok()?;
+    Some(skin_dir().join(format!("{compact}.model")))
 }
 
 /// Minimal multipart form extractor.
@@ -2545,6 +2561,18 @@ mod skin_library_tests {
         bytes.extend_from_slice(b"IEND");
         bytes.extend_from_slice(&0u32.to_be_bytes());
         bytes
+    }
+
+    #[test]
+    fn skin_paths_reject_non_uuid_account_ids() {
+        // 账户 UUID 可被 `POST /account` 写入任意字符串；构造文件路径前必须校验。
+        assert!(skin_path("../private").is_none());
+        assert!(skin_path("..\\private").is_none());
+        assert!(skin_model_path("../private").is_none());
+
+        let dashed = "83e638e6-7ae3-c54c-a7e1-82aaec2e41d2";
+        assert!(skin_path(dashed).is_some());
+        assert!(skin_model_path(&dashed.replace('-', "")).is_some());
     }
 
     #[test]

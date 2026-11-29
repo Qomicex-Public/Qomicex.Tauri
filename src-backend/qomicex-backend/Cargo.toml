@@ -71,8 +71,13 @@ lz4_flex = "0.14"
 md-5 = "0.10"
 http-body = "1"
 
+# --- 离线账户本地 Yggdrasil 皮肤服务（纹理属性 SHA1withRSA 签名）---
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+# rsa 0.10 用 rand_core 0.10（已移除 OsRng），密钥生成改用 getrandom::SysRng。
+getrandom4 = { package = "getrandom", version = "0.4", features = ["sys_rng"] }
+
 # --- 整合包导出（CurseForge fingerprint = MurmurHash2-32；Modrinth sha1 反查）---
-sha1 = "0.10"
+sha1 = { version = "0.11", features = ["oid"] }
 http-body-util = "0.1"
 
 # --- 世界预览：存档地图瓦片 PNG 编码 ---
