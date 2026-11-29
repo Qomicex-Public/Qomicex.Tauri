@@ -2120,11 +2120,10 @@ pub(crate) fn resolve_auth_options(
             Some(account.refresh_token)
         },
         server_url: server_url.clone(),
-        authlib_injector_param: if mode == AuthMode::Yggdrasil {
-            server_url.map(|u| format!("--authlibInjector={u}"))
-        } else {
-            None
-        },
+        // 旧 C# 用 `--authlibInjector={url}` 填版本 JSON 的占位符；这个值会被
+        // legacy 版本当成 JVM 参数（`Unrecognized option`），而且现在由
+        // `local_yggdrasil::launch_args` 直接注入 `-javaagent`，占位符不再需要。
+        authlib_injector_param: None,
     }
 }
 
@@ -2690,6 +2689,21 @@ mod refresh_tests {
             .await
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn yggdrasil_auth_options_do_not_emit_legacy_injector_arg() {
+        let mut acc = ms_account();
+        acc.login_method = "Yggdrasil".into();
+        acc.server_url = Some("https://example.com/api/yggdrasil".into());
+        let options = resolve_auth_options(Some(acc));
+        // legacy 版本 JSON 会把该字段当 JVM 参数，传 `--authlibInjector=` 会直接
+        // 让 JVM 报 Unrecognized option；现由 local_yggdrasil 注入 -javaagent。
+        assert!(options.authlib_injector_param.is_none());
+        assert_eq!(
+            options.server_url.as_deref(),
+            Some("https://example.com/api/yggdrasil")
+        );
     }
 
     #[tokio::test]

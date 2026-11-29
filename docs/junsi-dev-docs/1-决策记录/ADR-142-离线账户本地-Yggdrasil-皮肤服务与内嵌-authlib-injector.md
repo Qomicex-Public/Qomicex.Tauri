@@ -66,6 +66,14 @@ GUID 的小端重排让 UUID 与游戏启动时 core 生成的 v3 UUID 完全不
 `AccountDetail` 对离线账户开放「上传皮肤 / 选择手臂模型 / 重置皮肤」（与 Microsoft 同一套
 按钮和 i18n key），内置皮肤库本来就走 `POST /api/skin/upload`，离线分支落本地。
 
+### 附带修正：`--authlibInjector` 遗留参数
+
+旧 `resolve_auth_options` 把 `authlib_injector_param` 设为 `--authlibInjector={url}`，只对
+含 `${authlib_injector_param}` 的版本 JSON 有意义。1.12.2 这类没有 `arguments.jvm`
+的 legacy JSON 会把它当 JVM 参数传给 java，直接 `Unrecognized option` 退出（统一通行证
+账户实测）。现改为始终 `None`，统一由 `-javaagent` 注入；空占位符经
+`split_command_line` 自然丢弃。
+
 ## 备选方案
 
 ### 用 CustomSkinLoader / 资源包
