@@ -1955,6 +1955,14 @@ async fn detail(
     Err(ApiError::not_found("NOT_FOUND", "Resource not found"))
 }
 
+/// FTB API 的 `versions` 按 id 升序下发（旧→新，且多数版本不带 `released`），
+/// 资源详情需要新→旧（#404）。version id 全局自增，可直接当发布时间序。
+fn sort_ftb_versions_newest_first(
+    versions: &mut [qomicex_core::models::expansion::ftb::VersionInfo],
+) {
+    versions.sort_by_key(|v| std::cmp::Reverse(v.id));
+}
+
 fn ftb_square_art(p: &qomicex_core::models::expansion::ftb::ModpackInfo) -> String {
     p.art
         .as_ref()
@@ -2063,10 +2071,11 @@ async fn versions(
             Ok(Some(p)) => p,
             _ => return Ok(Json(vec![])),
         };
-        let versions = match pack.versions {
+        let mut versions = match pack.versions {
             Some(v) => v,
             None => return Ok(Json(vec![])),
         };
+        sort_ftb_versions_newest_first(&mut versions);
 
         let filtered = versions.into_iter().filter(|v| {
             let targets = v.targets.as_ref();
@@ -4516,6 +4525,31 @@ mod favorites_tests {
         assert_eq!(
             fetch_size, MAX_AGGREGATE_FETCH,
             "深页码的单源取回量应封顶，且该封顶即 total 的上界"
+        );
+    }
+
+    /// FTB 版本列表默认新→旧（#404）。实测多数包的 `versions` 按 id 升序且不带
+    /// `released`（FTB Revelation 37/79/100 均如此），只能按 id 倒序。
+    #[test]
+    fn ftb_versions_sorted_newest_first() {
+        use qomicex_core::models::expansion::ftb::VersionInfo;
+        let mk = |id: i32, released: Option<i64>| VersionInfo {
+            id,
+            name: format!("{id}"),
+            r#type: "release".to_string(),
+            updated: 0,
+            released: released.unwrap_or(0),
+            private: false,
+            specs: None,
+            targets: None,
+        };
+
+        let mut versions = vec![mk(2, Some(100)), mk(145, None), mk(42, Some(200))];
+        sort_ftb_versions_newest_first(&mut versions);
+        assert_eq!(
+            versions.iter().map(|v| v.id).collect::<Vec<_>>(),
+            vec![145, 42, 2],
+            "缺 released 的新版本不能排到旧版本后面"
         );
     }
 }
