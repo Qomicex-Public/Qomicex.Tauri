@@ -2921,8 +2921,16 @@ fn cf_dtos_from_raw(
     loader: Option<&str>,
 ) -> Vec<ResourceVersionDto> {
     let mut dtos: Vec<ResourceVersionDto> = items.iter().map(cf_file_to_version_dto).collect();
-    // fileDate 固定为 UTC RFC3339，字符串排序即时间排序；缺失的排最后。
-    dtos.sort_by(|a, b| b.date_published.cmp(&a.date_published));
+    // 解析时间戳再比较：fileDate 的小数位精度不一致时字符串比较会错序。
+    dtos.sort_by_key(|d| {
+        std::cmp::Reverse(
+            d.date_published
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp_millis())
+                .unwrap_or(i64::MIN),
+        )
+    });
     apply_cf_filters(&mut dtos, game_version, loader);
     dtos
 }
@@ -4581,11 +4589,13 @@ mod favorites_tests {
     /// 走端点同一条映射路径（`cf_dtos_from_raw`），排序被删掉时测试必然失败。
     #[test]
     fn cf_versions_sorted_newest_first() {
+        // id 升序与日期顺序故意不一致（1 → 5 → 7 → 9），确保测试只认日期。
         let raw: Vec<serde_json::Value> = serde_json::from_str(
             r#"[
-                {"id": 2, "displayName": "page2", "fileName": "2.jar", "fileDate": "2024-01-01T00:00:00Z", "gameVersions": ["1.20.1"]},
-                {"id": 3, "displayName": "no-date", "fileName": "3.jar", "gameVersions": ["1.20.1"]},
-                {"id": 1, "displayName": "page1", "fileName": "1.jar", "fileDate": "2025-06-01T00:00:00Z", "gameVersions": ["1.20.1"]}
+                {"id": 9, "displayName": "page2", "fileName": "9.jar", "fileDate": "2024-01-01T00:00:00Z", "gameVersions": ["1.20.1"]},
+                {"id": 1, "displayName": "no-date", "fileName": "1.jar", "gameVersions": ["1.20.1"]},
+                {"id": 5, "displayName": "page1", "fileName": "5.jar", "fileDate": "2025-06-01T00:00:10Z", "gameVersions": ["1.20.1"]},
+                {"id": 7, "displayName": "page1-later", "fileName": "7.jar", "fileDate": "2025-06-01T00:00:10.500Z", "gameVersions": ["1.20.1"]}
             ]"#,
         )
         .unwrap();
@@ -4593,8 +4603,8 @@ mod favorites_tests {
         let out = cf_dtos_from_raw(&raw, None, None);
         assert_eq!(
             out.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
-            vec!["1", "2", "3"],
-            "缺 fileDate 的版本排最后，其余按日期新→旧"
+            vec!["7", "5", "9", "1"],
+            "缺 fileDate 的排最后；同一秒内小数位更晚的在前（不能按字符串比）"
         );
     }
 }
