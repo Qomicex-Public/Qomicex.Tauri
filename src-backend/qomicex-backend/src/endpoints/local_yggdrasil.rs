@@ -63,7 +63,7 @@ pub fn router() -> Router<SharedState> {
             get(profile),
         )
         .route("/sessionserver/session/minecraft/join", post(join))
-        .route("/textures/{uuid}", get(texture))
+        .route("/textures/{uuid}/{file}", get(texture))
 }
 
 /// 解包内嵌的 authlib-injector，返回可传给 `-javaagent:` 的路径。
@@ -253,7 +253,7 @@ fn profile_json(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let mut texture = json!({ "url": format!("{base_url}/textures/{compact}?v={hash}") });
+    let mut texture = json!({ "url": format!("{base_url}/textures/{compact}/{hash}.png") });
     if model == "slim" {
         texture["metadata"] = json!({ "model": "slim" });
     }
@@ -278,8 +278,7 @@ async fn join() -> StatusCode {
 
 async fn texture(
     State(state): State<SharedState>,
-    AxumPath(uuid): AxumPath<String>,
-    Query(_query): Query<std::collections::HashMap<String, String>>,
+    AxumPath((uuid, _file)): AxumPath<(String, String)>,
 ) -> Response {
     let Some(compact) = compact_uuid(&uuid) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -366,10 +365,11 @@ mod tests {
         let payload = STANDARD.decode(value).unwrap();
         let decoded: Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(decoded["textures"]["SKIN"]["metadata"]["model"], "slim");
-        assert!(decoded["textures"]["SKIN"]["url"]
-            .as_str()
-            .unwrap()
-            .starts_with("http://localhost:1234/textures/"));
+        let url = decoded["textures"]["SKIN"]["url"].as_str().unwrap();
+        assert!(url.starts_with("http://localhost:1234/textures/0123456789abcdef0123456789abcdef/"));
+        // 1.12.2 会把 URL 最后一段当缓存文件名，`?query` 在 Windows 上非法。
+        assert!(!url.contains('?'));
+        assert!(url.ends_with(".png"));
     }
 
     #[test]

@@ -74,6 +74,13 @@ GUID 的小端重排让 UUID 与游戏启动时 core 生成的 v3 UUID 完全不
 账户实测）。现改为始终 `None`，统一由 `-javaagent` 注入；空占位符经
 `split_command_line` 自然丢弃。
 
+### 附带修正：贴图 URL 不能带 query
+
+1.12.2 的 `ThreadDownloadImageData` 会把 URL 最后一段直接当缓存文件名写到
+`assets/skins/<前两位>/`；`/textures/{uuid}?v={sha1}` 里的 `?` 在 Windows 上是非法
+文件名字符，写入抛 `FileNotFoundException`，皮肤回退默认。现改为
+`/textures/{uuid}/{sha1}.png`：内容哈希仍在 URL 里负责缓存失效，但整段是合法文件名。
+
 ## 备选方案
 
 ### 用 CustomSkinLoader / 资源包
