@@ -218,7 +218,7 @@ async fn offline(
 
 /// Offline UUID: MD5("OfflinePlayer:{name}"), version-nibble 3, 32-hex no dash.
 /// Matches the core OfflineAuthProvider.generate_uuid output.
-fn offline_uuid(name: &str) -> String {
+pub(crate) fn offline_uuid(name: &str) -> String {
     use md5::{Digest, Md5};
     let mut hasher = Md5::new();
     hasher.update(format!("OfflinePlayer:{name}"));

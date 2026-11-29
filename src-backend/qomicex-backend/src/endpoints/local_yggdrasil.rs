@@ -183,6 +183,11 @@ fn dashed_uuid(compact: &str) -> String {
 }
 
 /// 账户存的是带连字符的 UUID，游戏请求的是无连字符形式；两种都试。
+///
+/// 离线启动时 core 会把 `--uuid` 覆盖成 `OfflinePlayer:{name}` 的 v3 UUID
+/// （`jvm_args.rs` 的 legacy 分支），而账户 UUID 可能是随机值或用户手填，两者不一定
+/// 相等。因此直接查找失败后，再按「名称派生的离线 UUID」匹配离线账户，否则游戏请求
+/// profile 会 404、回退默认皮肤。
 async fn find_offline_account(state: &SharedState, compact: &str) -> Option<StoredAccount> {
     for candidate in [compact.to_string(), dashed_uuid(compact)] {
         if let Ok(Some(account)) = state.account.get_account(&candidate).await {
@@ -192,7 +197,17 @@ async fn find_offline_account(state: &SharedState, compact: &str) -> Option<Stor
             return None;
         }
     }
-    None
+    let accounts = state.account.get_accounts().await.ok()?;
+    let matched = accounts.into_iter().find(|account| {
+        account.login_method.eq_ignore_ascii_case("Offline")
+            && crate::endpoints::auth::offline_uuid(&account.name) == compact
+    })?;
+    state
+        .account
+        .get_account(&matched.uuid)
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn profile(
@@ -366,5 +381,15 @@ mod tests {
             "01234567-89ab-cdef-0123-456789abcdef"
         );
         assert!(compact_uuid("not-a-uuid").is_none());
+    }
+
+    #[test]
+    fn legacy_uuid_is_derived_from_name() {
+        // 1.12.2 实测：离线启动的 --uuid 是 OfflinePlayer:JunSi 的 v3 UUID，
+        // 与账户里存的随机 UUID 不同，服务端必须按名称回退匹配。
+        assert_eq!(
+            crate::endpoints::auth::offline_uuid("JunSi"),
+            "1bf9be648d293add8df5869d7277b77a"
+        );
     }
 }

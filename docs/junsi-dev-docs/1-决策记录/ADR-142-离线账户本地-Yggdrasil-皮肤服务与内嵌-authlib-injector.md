@@ -33,6 +33,10 @@ jar，也没有任何 `-javaagent`。也就是说 Yggdrasil 账户进外置登�
   - `GET /textures/{uuid}`：返回本地 PNG。
 - 账户 UUID 存的是带连字符形式，游戏请求无连字符，两种都查；皮肤文件本来就按无连字符
   命名（`skin_path`）。
+- 离线启动时 core 会把 `--uuid` 覆盖成 `OfflinePlayer:{name}` 的 v3 UUID
+  （`jvm_args.rs` legacy 分支），与账户里可能存在的随机/手填 UUID 不一致。服务端直接
+  查不到时，按「名称派生的离线 UUID」回退匹配离线账户，再返回该账户的本地皮肤；
+  否则游戏请求 profile 会 404 并回退默认皮肤（1.12.2 实测）。
 - 绑定/解包失败只记 warn，不阻断启动器启动；此时离线账户回退默认皮肤。
 
 ### 2. 内嵌 authlib-injector
