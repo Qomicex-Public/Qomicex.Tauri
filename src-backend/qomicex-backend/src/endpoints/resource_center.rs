@@ -1955,6 +1955,87 @@ async fn detail(
     Err(ApiError::not_found("NOT_FOUND", "Resource not found"))
 }
 
+/// FTB 的 `versions` 按 id 升序下发（旧→新），且 beta/snapshot 版本可能不带
+/// `released`（缺省 0），按 id 倒序才能稳定得到新→旧（#404）。
+fn ftb_versions_response(
+    pack: qomicex_core::models::expansion::ftb::ModpackInfo,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+) -> Vec<ResourceVersionDto> {
+    let mut versions = match pack.versions {
+        Some(v) => v,
+        None => return Vec::new(),
+    };
+    versions.sort_by_key(|v| std::cmp::Reverse(v.id));
+
+    versions
+        .into_iter()
+        .filter(|v| {
+            let targets = v.targets.as_ref();
+            let gv_ok = game_version
+                .map(|g| {
+                    targets
+                        .map(|t| t.iter().any(|x| x.version.as_deref() == Some(g)))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(true);
+            let l_ok = loader
+                .map(|l| {
+                    targets
+                        .map(|t| {
+                            t.iter().any(|x| {
+                                x.name
+                                    .as_deref()
+                                    .map(|v| v.eq_ignore_ascii_case(l))
+                                    .unwrap_or(false)
+                            })
+                        })
+                        .unwrap_or(false)
+                })
+                .unwrap_or(true);
+            gv_ok && l_ok
+        })
+        .map(|v| {
+            let targets = v.targets.clone().unwrap_or_default();
+            let mc = targets
+                .iter()
+                .find(|t| {
+                    t.r#type.as_deref() == Some("game") || t.name.as_deref() == Some("minecraft")
+                })
+                .and_then(|t| t.version.clone());
+            let mut game_versions = Vec::new();
+            if let Some(m) = mc {
+                game_versions.push(m);
+            }
+            let loaders = targets
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        t.r#type.as_deref(),
+                        Some("modloader") | Some("forge") | Some("fabric") | Some("neoforge")
+                    )
+                })
+                .filter_map(|t| t.name.clone().or_else(|| t.version.clone()))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            ResourceVersionDto {
+                id: v.id.to_string(),
+                name: v.name.clone(),
+                version_number: v.name.clone(),
+                game_versions,
+                loaders,
+                downloads: vec![],
+                dependencies: None,
+                date_published: Some(
+                    chrono::DateTime::from_timestamp_secs(v.released)
+                        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+                        .unwrap_or_default(),
+                ),
+            }
+        })
+        .collect()
+}
+
 fn ftb_square_art(p: &qomicex_core::models::expansion::ftb::ModpackInfo) -> String {
     p.art
         .as_ref()
@@ -2063,82 +2144,12 @@ async fn versions(
             Ok(Some(p)) => p,
             _ => return Ok(Json(vec![])),
         };
-        let versions = match pack.versions {
-            Some(v) => v,
-            None => return Ok(Json(vec![])),
-        };
 
-        let filtered = versions.into_iter().filter(|v| {
-            let targets = v.targets.as_ref();
-            let gv_ok = game_version
-                .as_ref()
-                .map(|g| {
-                    targets
-                        .map(|t| t.iter().any(|x| x.version.as_deref() == Some(g.as_str())))
-                        .unwrap_or(false)
-                })
-                .unwrap_or(true);
-            let l_ok = loader
-                .as_ref()
-                .map(|l| {
-                    targets
-                        .map(|t| {
-                            t.iter().any(|x| {
-                                x.name
-                                    .as_deref()
-                                    .map(|v| v.eq_ignore_ascii_case(l))
-                                    .unwrap_or(false)
-                            })
-                        })
-                        .unwrap_or(false)
-                })
-                .unwrap_or(true);
-            gv_ok && l_ok
-        });
-
-        let dtos = filtered
-            .map(|v| {
-                let targets = v.targets.clone().unwrap_or_default();
-                let mc = targets
-                    .iter()
-                    .find(|t| {
-                        t.r#type.as_deref() == Some("game")
-                            || t.name.as_deref() == Some("minecraft")
-                    })
-                    .and_then(|t| t.version.clone());
-                let mut game_versions = Vec::new();
-                if let Some(m) = mc {
-                    game_versions.push(m);
-                }
-                let loaders = targets
-                    .iter()
-                    .filter(|t| {
-                        matches!(
-                            t.r#type.as_deref(),
-                            Some("modloader") | Some("forge") | Some("fabric") | Some("neoforge")
-                        )
-                    })
-                    .filter_map(|t| t.name.clone().or_else(|| t.version.clone()))
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>();
-                ResourceVersionDto {
-                    id: v.id.to_string(),
-                    name: v.name.clone(),
-                    version_number: v.name.clone(),
-                    game_versions,
-                    loaders,
-                    downloads: vec![],
-                    dependencies: None,
-                    date_published: Some(
-                        chrono::DateTime::from_timestamp_secs(v.released)
-                            .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
-                            .unwrap_or_default(),
-                    ),
-                }
-            })
-            .collect();
-
-        return Ok(Json(dtos));
+        return Ok(Json(ftb_versions_response(
+            pack,
+            game_version.as_deref(),
+            loader.as_deref(),
+        )));
     }
 
     if src.eq_ignore_ascii_case("technic") {
@@ -4516,6 +4527,33 @@ mod favorites_tests {
         assert_eq!(
             fetch_size, MAX_AGGREGATE_FETCH,
             "深页码的单源取回量应封顶，且该封顶即 total 的上界"
+        );
+    }
+
+    /// FTB 版本列表默认新→旧（#404）。
+    ///
+    /// 上游 `versions` 按 id 升序；`released` 在 beta/snapshot 上缺省为 0，
+    /// 按 id 倒序才能稳定新→旧。
+    #[test]
+    fn ftb_versions_response_sorted_newest_first() {
+        let pack: qomicex_core::models::expansion::ftb::ModpackInfo = serde_json::from_str(
+            r#"{
+                "id": 404, "name": "demo pack", "plays": 0, "installs": 0,
+                "plays_14d": 0, "updated": 0, "released": 0, "private": false,
+                "versions": [
+                    {"id": 2, "name": "1.1.0", "type": "release", "updated": 100, "released": 100, "private": false},
+                    {"id": 145, "name": "1.3.0", "type": "beta", "updated": 300, "private": false},
+                    {"id": 42, "name": "1.2.0", "type": "release", "updated": 200, "released": 200, "private": false}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let out = ftb_versions_response(pack, None, None);
+        assert_eq!(
+            out.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            vec!["145", "42", "2"],
+            "缺 released 的新版本不能排到旧版本后面"
         );
     }
 }
