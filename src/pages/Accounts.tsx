@@ -331,7 +331,15 @@ export default function Accounts() {
     if (!/^[a-zA-Z0-9_]{3,16}$/.test(offlineName.trim()) && !(await msgConfirm(t('accounts.offline.idFormatWarning')))) return
     let uuid = offlineUuid.trim()
     if (!uuid) {
-      try { const r = await accountApi.getOfflineUuid(offlineName.trim()); uuid = r.uuid } catch { uuid = crypto.randomUUID() }
+      // 留空时由后端按离线 UUID 规范生成；生成失败就中止，不能落一个随机 UUID，
+      // 否则账户 UUID 与游戏启动用的离线 UUID 不一致。
+      try {
+        const r = await accountApi.getOfflineUuid(offlineName.trim())
+        uuid = r.uuid
+      } catch (e: unknown) {
+        await msgError(fmtErr(e))
+        return
+      }
     }
     const acc: Account = {
       name: offlineName.trim(),

@@ -37,6 +37,15 @@ jar，也没有任何 `-javaagent`。也就是说 Yggdrasil 账户进外置登�
   （`jvm_args.rs` legacy 分支），与账户里可能存在的随机/手填 UUID 不一致。服务端直接
   查不到时，按「名称派生的离线 UUID」回退匹配离线账户，再返回该账户的本地皮肤；
   否则游戏请求 profile 会 404 并回退默认皮肤（1.12.2 实测）。
+
+### 附带修正：`GET /api/account/offline-uuid`
+
+新增账户时前端用该接口预填 UUID。原实现照搬 C# legacy 控制器
+（`hash[6] |= 0x40` + `new Guid(hash).ToString("D")`）：版本位写成 4，且 `.NET`
+GUID 的小端重排让 UUID 与游戏启动时 core 生成的 v3 UUID 完全不同。现改为复用
+`auth::offline_uuid`（MD5 + version 3 + RFC 4122 variant，标准字节序），与
+`qomicex_core::util::platform::generate_uuid`、Java `UUID.nameUUIDFromBytes` 一致。
+存量自定义 UUID 的账户不改写，靠上面的名称回退继续工作。
 - 绑定/解包失败只记 warn，不阻断启动器启动；此时离线账户回退默认皮肤。
 
 ### 2. 内嵌 authlib-injector
