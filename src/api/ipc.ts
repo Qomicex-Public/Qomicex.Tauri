@@ -291,14 +291,10 @@ export async function uploadFile(path: string, file: File, fieldName = 'file'): 
           const idx = h.indexOf(':')
           if (idx > 0) respHeaders[h.slice(0, idx).trim().toLowerCase()] = h.slice(idx + 1).trim()
         }
-        if (status < 200 || status >= 300) {
-          dead = true
-          invoke('ipc_stream_abort', { id }).catch(() => {})
-          // 收集错误响应 body 后返回（与浏览器 fetch 语义一致），供调用方读 code/message
-          // （不能直接 reject：上传签名失败需读取错误 body 决定是否弹确认框）
-        }
+        // 非 2xx 也要读完再由 end 正常完成 Promise（与浏览器 fetch 语义一致），
+        // 供调用方读 code/message。这里 abort/置 dead 会吞掉 end，Promise 永远不结束。
       } else if (e.t === 'chunk') {
-        if (!dead) chunks.push(e.d ?? '')
+        if (!dead && chunks.length < 256) chunks.push(e.d ?? '')
       } else if (e.t === 'error') {
         dead = true
         reject(new Error(e.d || 'stream failed'))

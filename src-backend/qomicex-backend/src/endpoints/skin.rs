@@ -18,12 +18,15 @@
 //! across processes is not kept in memory; only the result DTO is returned.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{header, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -87,11 +90,30 @@ impl SkinService {
         }
     }
 
+    /// 记录本地皮肤的粗/细手臂模型（Offline 账户没有远端档案可查）。
+    fn save_skin_model(&self, uuid: &str, is_slim: bool) {
+        let _ = std::fs::create_dir_all(skin_dir());
+        let _ = std::fs::write(
+            skin_model_path(uuid),
+            if is_slim { "slim" } else { "classic" },
+        );
+    }
+
+    fn local_skin_model(&self, uuid: &str) -> Option<String> {
+        let raw = std::fs::read_to_string(skin_model_path(uuid)).ok()?;
+        Some(if raw.trim() == "slim" {
+            "slim".to_string()
+        } else {
+            "classic".to_string()
+        })
+    }
+
     /// Remove a locally uploaded skin (source: DeleteSkin).
     fn delete_skin(&self, uuid: &str) {
-        let path = skin_path(uuid);
-        if path.exists() {
-            let _ = std::fs::remove_file(path);
+        for path in [skin_path(uuid), skin_model_path(uuid)] {
+            if path.exists() {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 
@@ -507,7 +529,12 @@ pub fn router() -> Router<SharedState> {
             put(equip_cape).delete(unequip_cape),
         )
         .route("/skin/save-to", post(save_to))
-        .route("/skin/library", get(library_list).post(library_create))
+        .route(
+            "/skin/library",
+            get(library_list)
+                .post(library_create)
+                .route_layer(DefaultBodyLimit::max(MAX_LIBRARY_IMAGE_BYTES + 512 * 1024)),
+        )
         .route("/skin/library/import", post(library_import))
         .route("/skin/library/from-player", post(library_from_player))
         .route("/skin/lookup", get(player_lookup))
@@ -520,6 +547,8 @@ pub fn router() -> Router<SharedState> {
         .route("/skin/library/{id}/texture", get(library_texture))
         .route("/skin/catalog", get(catalog))
         .route("/skin/catalog/texture", get(catalog_texture))
+        .route("/skin/player-texture/{uuid}", get(player_texture))
+        .layer(middleware::from_fn(guard_mutating_origin))
 }
 
 // ---------------------------------------------------------------------------
@@ -543,6 +572,9 @@ async fn profile(
         .ok_or_else(|| ApiError::not_found("PROFILE_NOT_FOUND", "profile not found"))?;
     if svc.get_local_skin(&uuid).is_some() {
         profile.skin_source = "local".to_string();
+        if let Some(model) = svc.local_skin_model(&uuid) {
+            profile.model = model;
+        }
     }
     Ok(Json(profile))
 }
@@ -639,6 +671,7 @@ async fn upload(
         }
         _ => {
             svc.save_skin(&uuid, &data);
+            svc.save_skin_model(&uuid, is_slim);
         }
     }
     Ok(Json(MessageResponse {
@@ -916,6 +949,11 @@ fn skin_path(uuid: &str) -> std::path::PathBuf {
     skin_dir().join(format!("{}.png", uuid.replace('-', "")))
 }
 
+/// `{SkinDir}/{uuid-no-dashes}.model` — 本地皮肤的粗/细手臂模型。
+fn skin_model_path(uuid: &str) -> std::path::PathBuf {
+    skin_dir().join(format!("{}.model", uuid.replace('-', "")))
+}
+
 /// Minimal multipart form extractor.
 ///
 /// The axum `multipart` feature is not enabled in this crate, so the raw body
@@ -1037,9 +1075,27 @@ fn base64_decode(encoded: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-// ---------------------------------------------------------------------------
-// Skin library (issue #407)
-// ---------------------------------------------------------------------------
+/// 跨站请求可以不带 Origin 直接打本地端口；写操作必须来自本机/Tauri 来源。
+async fn guard_mutating_origin(request: Request, next: Next) -> Result<Response, ApiError> {
+    if !matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) {
+        if let Some(origin) = request
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+        {
+            if !crate::util::origin::is_local_origin(origin) {
+                return Err(ApiError::forbidden(
+                    "ORIGIN_REJECTED",
+                    "cross-origin request rejected",
+                ));
+            }
+        }
+    }
+    Ok(next.run(request).await)
+}
 
 const MAX_LIBRARY_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CATALOG_HTML_BYTES: usize = 4 * 1024 * 1024;
@@ -1140,6 +1196,154 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// 同一时间只允许一个写者做「查重 -> 分配 id -> 落盘」，避免并发保存互相覆盖。
+static LIBRARY_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn library_write_lock() -> &'static Mutex<()> {
+    LIBRARY_WRITE_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// 先写 `*.tmp` 再 rename，读取方永远只会看到完整文件。
+fn atomic_write(path: &Path, bytes: &[u8]) -> ApiResult<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| ApiError::internal("invalid library file path"))?;
+    let tmp = path.with_file_name(format!("{file_name}.tmp"));
+    std::fs::write(&tmp, bytes)
+        .map_err(|e| ApiError::internal(format!("write {file_name}: {e}")))?;
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ApiError::internal(format!("replace {file_name}: {error}")));
+    }
+    Ok(())
+}
+
+/// 逐块读取，超过上限立即停，避免压缩炸弹/无长度响应把整个 body 缓冲进内存。
+async fn read_body_limited(
+    mut resp: reqwest::Response,
+    limit: usize,
+    what: &str,
+) -> ApiResult<Vec<u8>> {
+    if let Some(len) = resp.content_length() {
+        if len as usize > limit {
+            return Err(ApiError::bad_request(
+                "RESPONSE_TOO_LARGE",
+                format!("{what} response exceeds limit"),
+            ));
+        }
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ApiError::upstream(format!("{what} body read failed: {e}")))?
+    {
+        if body.len() + chunk.len() > limit {
+            return Err(ApiError::bad_request(
+                "RESPONSE_TOO_LARGE",
+                format!("{what} response exceeds limit"),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [first, second, ..] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                // 100.64.0.0/10 (CGNAT)
+                || (first == 100 && (64..=127).contains(&second))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_private_ip(IpAddr::V4(v4));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+static IMPORT_CLIENT: OnceLock<Client> = OnceLock::new();
+
+/// 用户提供 URL 专用：不自动跟随重定向，每一跳都重新校验。
+fn import_client() -> &'static Client {
+    IMPORT_CLIENT.get_or_init(|| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .user_agent(concat!("QomicexLauncher/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    })
+}
+
+/// 解析主机名并拒绝私网/回环地址（含 IPv4-mapped 与 IPv6 link-local）。
+async fn validate_remote_url(raw: &str) -> ApiResult<reqwest::Url> {
+    let url = validate_image_url(raw)?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| ApiError::bad_request("INVALID_URL", "image url has no host"))?;
+    if host.parse::<IpAddr>().is_err() {
+        let port = url.port_or_known_default().unwrap_or(443);
+        let addresses: Vec<_> = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| ApiError::bad_request("INVALID_URL", "image host cannot be resolved"))?
+            .collect();
+        if addresses.is_empty() || addresses.iter().any(|addr| is_private_ip(addr.ip())) {
+            return Err(ApiError::bad_request(
+                "INVALID_URL",
+                "private or loopback host is not allowed",
+            ));
+        }
+    }
+    Ok(url)
+}
+
+async fn fetch_remote_image(raw_url: &str) -> ApiResult<Vec<u8>> {
+    let mut current = validate_remote_url(raw_url).await?;
+    for _ in 0..4 {
+        let resp = import_client()
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(|e| ApiError::upstream(format!("image request failed: {e}")))?;
+        let status = resp.status();
+        if status.is_redirection() {
+            let location = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| ApiError::upstream("redirect without location"))?;
+            let next = current
+                .join(location)
+                .map_err(|_| ApiError::bad_request("INVALID_URL", "invalid redirect target"))?;
+            current = validate_remote_url(next.as_str()).await?;
+            continue;
+        }
+        if !status.is_success() {
+            return Err(ApiError::upstream(format!(
+                "image request returned {status}"
+            )));
+        }
+        return read_body_limited(resp, MAX_LIBRARY_IMAGE_BYTES, "image").await;
+    }
+    Err(ApiError::bad_request(
+        "TOO_MANY_REDIRECTS",
+        "too many redirects",
+    ))
+}
+
 fn library_dir() -> std::path::PathBuf {
     skin_dir().join("library")
 }
@@ -1206,6 +1410,32 @@ fn validate_skin_png(data: &[u8]) -> ApiResult<()> {
             "unsupported skin size (expected 64x64, 64x32, 128x128 or 128x64)",
         ));
     }
+    // 只校验签名 + IHDR 会让截断文件通过；走完 chunk 链并要求 IEND。
+    let mut pos = 8usize;
+    let mut saw_iend = false;
+    while pos + 12 <= data.len() {
+        let length =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        let kind = &data[pos + 4..pos + 8];
+        let next = pos + 12 + length;
+        if next > data.len() {
+            return Err(ApiError::bad_request(
+                "SKIN_INVALID_IMAGE",
+                "truncated PNG chunk",
+            ));
+        }
+        if kind == b"IEND".as_slice() {
+            saw_iend = true;
+            break;
+        }
+        pos = next;
+    }
+    if !saw_iend {
+        return Err(ApiError::bad_request(
+            "SKIN_INVALID_IMAGE",
+            "PNG is missing IEND",
+        ));
+    }
     Ok(())
 }
 
@@ -1237,7 +1467,7 @@ fn write_library_meta(item: &LibrarySkin) -> ApiResult<()> {
     let (_, meta) = library_paths(&item.id);
     let body = serde_json::to_vec(item)
         .map_err(|e| ApiError::internal(format!("serialize skin metadata: {e}")))?;
-    std::fs::write(&meta, body).map_err(|e| ApiError::internal(format!("write skin metadata: {e}")))
+    atomic_write(&meta, &body)
 }
 
 /// Persist a validated PNG as a new library item. Items are stored as
@@ -1250,7 +1480,10 @@ fn write_library_item(
 ) -> ApiResult<LibrarySkin> {
     validate_skin_png(bytes)?;
     let hash = skin_hash(bytes);
-    if let Some(existing) = read_library_items()
+    let _guard = library_write_lock()
+        .lock()
+        .map_err(|_| ApiError::internal("skin library lock poisoned"))?;
+    if let Some(existing) = read_library_items()?
         .into_iter()
         .find(|item| item.hash.as_deref() == Some(hash.as_str()))
     {
@@ -1277,9 +1510,12 @@ fn write_library_item(
             created_at,
             hash: Some(hash),
         };
-        std::fs::write(&png, bytes)
-            .map_err(|e| ApiError::internal(format!("write skin png: {e}")))?;
-        write_library_meta(&item)?;
+        atomic_write(&png, bytes)?;
+        if let Err(error) = write_library_meta(&item) {
+            // 元数据写失败时不要留下孤儿 PNG（本次请求自己创建的文件才删）。
+            let _ = std::fs::remove_file(&png);
+            return Err(error);
+        }
         return Ok(item);
     }
 }
@@ -1303,10 +1539,16 @@ fn read_library_item(id: &str) -> ApiResult<LibrarySkin> {
     Ok(item)
 }
 
-fn read_library_items() -> Vec<LibrarySkin> {
+fn read_library_items() -> ApiResult<Vec<LibrarySkin>> {
     let dir = library_dir();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(ApiError::internal(format!(
+                "read skin library dir: {error}"
+            )))
+        }
     };
     let mut items = Vec::new();
     for entry in entries.flatten() {
@@ -1328,7 +1570,7 @@ fn read_library_items() -> Vec<LibrarySkin> {
         }
     }
     items.sort_by_key(|item| std::cmp::Reverse(item.created_at));
-    items
+    Ok(items)
 }
 
 async fn fetch_image_bytes(client: &Client, url: &str) -> ApiResult<Vec<u8>> {
@@ -1343,25 +1585,7 @@ async fn fetch_image_bytes(client: &Client, url: &str) -> ApiResult<Vec<u8>> {
             "image request returned {status}"
         )));
     }
-    if let Some(len) = resp.content_length() {
-        if len as usize > MAX_LIBRARY_IMAGE_BYTES {
-            return Err(ApiError::bad_request(
-                "SKIN_IMAGE_TOO_LARGE",
-                "image exceeds 2 MiB",
-            ));
-        }
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| ApiError::upstream(format!("image body read failed: {e}")))?;
-    if bytes.len() > MAX_LIBRARY_IMAGE_BYTES {
-        return Err(ApiError::bad_request(
-            "SKIN_IMAGE_TOO_LARGE",
-            "image exceeds 2 MiB",
-        ));
-    }
-    Ok(bytes.to_vec())
+    read_body_limited(resp, MAX_LIBRARY_IMAGE_BYTES, "image").await
 }
 
 fn is_private_host(host: &str) -> bool {
@@ -1372,13 +1596,8 @@ fn is_private_host(host: &str) -> bool {
     if host == "localhost" || host.ends_with(".localhost") {
         return true;
     }
-    match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => {
-            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
-        }
-        Ok(std::net::IpAddr::V6(v6)) => {
-            v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xfe00) == 0xfc00
-        }
+    match host.parse::<IpAddr>() {
+        Ok(ip) => is_private_ip(ip),
         Err(_) => false,
     }
 }
@@ -1418,7 +1637,7 @@ fn is_dashed_uuid(value: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 async fn library_list() -> ApiResult<Json<Vec<LibrarySkin>>> {
-    Ok(Json(read_library_items()))
+    Ok(Json(read_library_items()?))
 }
 
 async fn library_create(
@@ -1439,11 +1658,10 @@ async fn library_create(
 }
 
 async fn library_import(
-    State(state): State<SharedState>,
+    State(_state): State<SharedState>,
     Json(req): Json<LibraryImportRequest>,
 ) -> ApiResult<Json<LibrarySkin>> {
-    let url = validate_image_url(&req.url)?;
-    let bytes = fetch_image_bytes(&state.http_client, url.as_str()).await?;
+    let bytes = fetch_remote_image(&req.url).await?;
     let item = write_library_item(
         &bytes,
         req.name.as_deref().unwrap_or("Skin"),
@@ -1484,9 +1702,8 @@ async fn resolve_player_uuid(client: &Client, query: &str) -> ApiResult<(String,
             "player lookup returned {status}"
         )));
     }
-    let json: Value = resp
-        .json()
-        .await
+    let body = read_body_limited(resp, 1024 * 1024, "player lookup").await?;
+    let json: Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::upstream(format!("player lookup parse failed: {e}")))?;
     let id = json
         .get("id")
@@ -1528,6 +1745,32 @@ async fn player_lookup(
     }))
 }
 
+/// GET /api/skin/player-texture/{uuid} — 官方档案纹理，不读本地覆盖。
+///
+/// `/skin/texture` 会优先返回本地覆盖，玩家查询预览会因此显示成本机皮肤。
+async fn player_texture(
+    State(state): State<SharedState>,
+    AxumPath(uuid): AxumPath<String>,
+) -> ApiResult<Response> {
+    let uuid = uuid.replace('-', "").to_ascii_lowercase();
+    if uuid.len() != 32 || !uuid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ApiError::bad_request("INVALID_UUID", "invalid player uuid"));
+    }
+    let svc = SkinService::new(state.http_client.clone());
+    let profile = svc
+        .fetch_mojang_profile(&uuid)
+        .await
+        .ok_or_else(|| ApiError::not_found("PROFILE_NOT_FOUND", "profile not found"))?;
+    if profile.skin_url.is_empty() {
+        return Err(ApiError::not_found("SKIN_NOT_FOUND", "player has no skin"));
+    }
+    let bytes = svc
+        .download_skin(&profile.skin_url)
+        .await
+        .ok_or_else(|| ApiError::upstream("failed to download player skin"))?;
+    Ok(png_response(bytes))
+}
+
 async fn library_from_player(
     State(state): State<SharedState>,
     Json(req): Json<LibraryPlayerRequest>,
@@ -1561,6 +1804,9 @@ async fn library_update(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<LibraryUpdateRequest>,
 ) -> ApiResult<Json<LibrarySkin>> {
+    let _guard = library_write_lock()
+        .lock()
+        .map_err(|_| ApiError::internal("skin library lock poisoned"))?;
     let mut item = read_library_item(&id)?;
     if let Some(name) = req.name.as_deref() {
         item.name = normalize_skin_name(name);
@@ -1576,6 +1822,9 @@ async fn library_delete(AxumPath(id): AxumPath<String>) -> ApiResult<Json<Messag
     if !valid_library_id(&id) {
         return Err(ApiError::bad_request("INVALID_SKIN_ID", "invalid skin id"));
     }
+    let _guard = library_write_lock()
+        .lock()
+        .map_err(|_| ApiError::internal("skin library lock poisoned"))?;
     let (png, meta) = library_paths(&id);
     if !png.exists() && !meta.exists() {
         return Err(ApiError::not_found(
@@ -1583,8 +1832,13 @@ async fn library_delete(AxumPath(id): AxumPath<String>) -> ApiResult<Json<Messag
             "skin not found in library",
         ));
     }
-    let _ = std::fs::remove_file(&png);
-    let _ = std::fs::remove_file(&meta);
+    for path in [&png, &meta] {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ApiError::internal(format!("remove library file: {error}"))),
+        }
+    }
     Ok(Json(MessageResponse {
         message: "Skin removed from library".to_string(),
     }))
@@ -1728,9 +1982,8 @@ async fn fetch_littleskin_page(
     if !status.is_success() {
         return Err(ApiError::upstream(format!("littleskin returned {status}")));
     }
-    let json: Value = resp
-        .json()
-        .await
+    let body = read_body_limited(resp, 2 * 1024 * 1024, "littleskin").await?;
+    let json: Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::upstream(format!("littleskin parse failed: {e}")))?;
     Ok(parse_littleskin_list(&json, page))
 }
@@ -1760,9 +2013,8 @@ async fn fetch_mczwlt_page(
     if !status.is_success() {
         return Err(ApiError::upstream(format!("mczwlt returned {status}")));
     }
-    let json: Value = resp
-        .json()
-        .await
+    let body = read_body_limited(resp, 2 * 1024 * 1024, "mczwlt").await?;
+    let json: Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::upstream(format!("mczwlt parse failed: {e}")))?;
     Ok(parse_mczwlt_list(&json, page))
 }
@@ -1945,13 +2197,9 @@ async fn fetch_skinmc_html(client: &Client, url: &str) -> ApiResult<String> {
             return Err(ApiError::upstream("skinmc response too large"));
         }
     }
-    let html = resp
-        .text()
-        .await
-        .map_err(|e| ApiError::upstream(format!("skinmc body read failed: {e}")))?;
-    if html.len() > MAX_CATALOG_HTML_BYTES {
-        return Err(ApiError::upstream("skinmc response too large"));
-    }
+    let body = read_body_limited(resp, MAX_CATALOG_HTML_BYTES, "skinmc").await?;
+    let html = String::from_utf8(body)
+        .map_err(|e| ApiError::upstream(format!("skinmc body decode failed: {e}")))?;
     if let Ok(mut cache) = catalog_cache().lock() {
         if cache.len() >= 64 {
             cache.clear();
@@ -1966,10 +2214,13 @@ async fn fetch_skinmc_page(
     sort: &str,
     tag: Option<&str>,
     page: u32,
-) -> ApiResult<Vec<CatalogItem>> {
+) -> ApiResult<(Vec<CatalogItem>, bool)> {
     let url = skinmc_list_url(sort, tag, page);
     let html = fetch_skinmc_html(client, &url).await?;
-    Ok(parse_skinmc_list(&html))
+    let items = parse_skinmc_list(&html);
+    // 末页没有下一跳链接；比“本页非空就 +1”可靠。
+    let has_next = html.contains("rel=\"next\"");
+    Ok((items, has_next))
 }
 
 async fn fetch_mineskin_page(
@@ -1996,9 +2247,8 @@ async fn fetch_mineskin_page(
     if !status.is_success() {
         return Err(ApiError::upstream(format!("mineskin returned {status}")));
     }
-    let json: Value = resp
-        .json()
-        .await
+    let body = read_body_limited(resp, 2 * 1024 * 1024, "mineskin").await?;
+    let json: Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::upstream(format!("mineskin parse failed: {e}")))?;
     let items = json
         .get("skins")
@@ -2093,8 +2343,8 @@ async fn catalog(
                 }
             }
             match fetch_skinmc_page(&state.http_client, sort, query.tag.as_deref(), page).await {
-                Ok(items) => {
-                    let next = if items.is_empty() {
+                Ok((items, has_next)) => {
+                    let next = if items.is_empty() || !has_next || page >= 500 {
                         None
                     } else {
                         Some((page + 1).to_string())
@@ -2165,18 +2415,21 @@ struct SyncAccountsResponse {
     items: Vec<LibrarySkin>,
 }
 
-/// Import the skins currently used by every stored account into the library
-/// (issue #407). Deduplicated by texture hash, so repeated calls never create
-/// duplicates; one failing account does not abort the whole sync.
+/// Import the skins currently used by every stored account into the library.
+/// Deduplicated by texture hash, so repeated calls never create duplicates;
+/// one failing account does not abort the whole sync.
 async fn library_sync_accounts(
     State(state): State<SharedState>,
 ) -> ApiResult<Json<SyncAccountsResponse>> {
     let accounts = state.account.get_accounts().await?;
     let svc = SkinService::new(state.http_client.clone());
-    let mut seen: std::collections::HashSet<String> = read_library_items()
-        .into_iter()
-        .filter_map(|item| item.hash)
+    let existing = read_library_items()?;
+    let mut seen: std::collections::HashSet<String> = existing
+        .iter()
+        .filter_map(|item| item.hash.clone())
         .collect();
+    let mut existing_ids: std::collections::HashSet<String> =
+        existing.into_iter().map(|item| item.id).collect();
     let mut added: Vec<LibrarySkin> = Vec::new();
     for account in accounts {
         let login = if account.login_method.is_empty() {
@@ -2185,7 +2438,10 @@ async fn library_sync_accounts(
             account.login_method.as_str()
         };
         let (bytes, model) = if let Some(local) = svc.get_local_skin(&account.uuid) {
-            (Some(local), "classic".to_string())
+            let model = svc
+                .local_skin_model(&account.uuid)
+                .unwrap_or_else(|| "classic".to_string());
+            (Some(local), model)
         } else if login == "Offline" {
             (None, String::new())
         } else if let Some(profile) = svc
@@ -2218,7 +2474,7 @@ async fn library_sync_accounts(
         ) else {
             continue;
         };
-        if seen.insert(hash) && !added.iter().any(|existing| existing.id == item.id) {
+        if seen.insert(hash) && existing_ids.insert(item.id.clone()) {
             added.push(item);
         }
     }
@@ -2241,18 +2497,34 @@ mod skin_library_tests {
         bytes
     }
 
+    /// 结构完整的最小 PNG（IHDR + IEND）；CRC 不参与校验。
+    fn png_file(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = png_header(width, height);
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(b"IEND");
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes
+    }
+
     #[test]
     fn accepts_standard_skin_sizes() {
-        assert!(validate_skin_png(&png_header(64, 64)).is_ok());
-        assert!(validate_skin_png(&png_header(64, 32)).is_ok());
-        assert!(validate_skin_png(&png_header(128, 128)).is_ok());
+        assert!(validate_skin_png(&png_file(64, 64)).is_ok());
+        assert!(validate_skin_png(&png_file(64, 32)).is_ok());
+        assert!(validate_skin_png(&png_file(128, 128)).is_ok());
     }
 
     #[test]
     fn rejects_non_png_and_odd_sizes() {
         assert!(validate_skin_png(b"<html>blocked</html>").is_err());
-        assert!(validate_skin_png(&png_header(32, 32)).is_err());
-        assert!(validate_skin_png(&png_header(64, 64)[..20]).is_err());
+        assert!(validate_skin_png(&png_file(32, 32)).is_err());
+        assert!(validate_skin_png(&png_file(64, 64)[..30]).is_err());
+    }
+
+    #[test]
+    fn rejects_png_without_iend() {
+        assert!(validate_skin_png(&png_header(64, 64)).is_err());
     }
 
     #[test]
@@ -2274,6 +2546,18 @@ mod skin_library_tests {
         assert!(validate_image_url("http://10.0.0.5/a.png").is_err());
         assert!(validate_image_url("ftp://example.com/a.png").is_err());
         assert!(validate_image_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn private_ip_detection_covers_mapped_and_link_local() {
+        assert!(is_private_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_private_ip("10.0.0.1".parse().unwrap()));
+        assert!(is_private_ip("100.64.0.1".parse().unwrap()));
+        assert!(is_private_ip("::1".parse().unwrap()));
+        assert!(is_private_ip("fe80::1".parse().unwrap()));
+        assert!(is_private_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_private_ip("1.1.1.1".parse().unwrap()));
+        assert!(!is_private_ip("2606:4700::1111".parse().unwrap()));
     }
 
     #[test]

@@ -3329,7 +3329,7 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 
 | source | 列表 / 搜索上游 | 贴图解析 |
 |:--|:--|:--|
-| `littleskin` | `https://littleskin.cn/skinlib/list?filter=skin&sort={time|likes}&keyword={kw}&page={n}` | `/texture/{tid}` 取 `hash` → `/textures/{hash}` |
+| `littleskin` | `https://littleskin.cn/skinlib/list?filter=skin&sort={time\|likes}&keyword={kw}&page={n}` | `/texture/{tid}` 取 `hash` → `/textures/{hash}` |
 | `mczwlt` | `https://www.mczwlt.net/api/hub/search/resource?limit=20&page={n}&type=67890843334c577af0ad3e08&query={kw}` | `/api/hub/skin/{id}/download`（302 → PNG） |
 
 - `keyword`：最长 60 字符，仅 `littleskin` / `mczwlt` 生效；后端用 reqwest 的 query 构建请求，关键词自动百分号编码（中文同理）。

@@ -1306,7 +1306,10 @@ export interface LibrarySkin {
   hash?: string
 }
 
-/** 在线目录条目（GET /skin/catalog）。id 为 SkinMC UUID 或 MineSkin 纹理哈希。 */
+/**
+ * 在线目录条目（GET /skin/catalog）。`id` 的格式由 `source` 决定：
+ * SkinMC UUID / MineSkin 64 位纹理哈希 / LittleSkin 数字 tid / 红石中继站 24 位十六进制资源 id。
+ */
 export interface CatalogSkin {
   source: string
   id: string

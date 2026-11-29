@@ -52,10 +52,12 @@ export function skinThumbnailDataUrl(textureUrl: string, model: string): Promise
   if (inFlight) return inFlight
 
   const task = () =>
-    new Promise<string>((resolve, reject) => {
+    new Promise<string>((resolve) => {
       const active = getViewer()
       if (!active) {
-        reject(new Error('skin thumbnail renderer unavailable'))
+        // 没有 WebGL：直接用原始纹理兜底，别让卡片一直停在占位骨架。
+        remember(key, textureUrl)
+        resolve(textureUrl)
         return
       }
       const loading = active.loadSkin(textureUrl, { model: model === 'slim' ? 'slim' : 'default' })
@@ -86,6 +88,8 @@ export function useSkinThumbnail(textureUrl: string, model: string): string | nu
   const [url, setUrl] = useState<string | null>(() => cache.get(key) ?? null)
   useEffect(() => {
     let cancelled = false
+    // 卡片换了贴图时先清空，别继续显示上一张。
+    setUrl(cache.get(key) ?? null)
     skinThumbnailDataUrl(textureUrl, model)
       .then((value) => {
         if (!cancelled) setUrl(value)
@@ -94,6 +98,6 @@ export function useSkinThumbnail(textureUrl: string, model: string): string | nu
     return () => {
       cancelled = true
     }
-  }, [textureUrl, model])
+  }, [key, textureUrl, model])
   return url
 }

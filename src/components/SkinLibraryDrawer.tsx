@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import {
   Button,
+  cn,
   Dialog,
   DialogHeader,
   DialogTitle,
@@ -33,7 +34,7 @@ import {
   catalogSkinTextureUrl,
   deleteLibrarySkin,
   getCatalog,
-  getSkinTextureUrl,
+  getPlayerTextureUrl,
   importLibrarySkin,
   librarySkinTextureUrl,
   listLibrarySkins,
@@ -76,6 +77,11 @@ function asModel(value: string): SkinModel {
   return value === 'slim' ? 'slim' : 'classic'
 }
 
+/** 按 id 去重后前插，后端去重返回已有条目时不会出现重复卡片。 */
+function prependItem(list: LibrarySkin[], item: LibrarySkin): LibrarySkin[] {
+  return [item, ...list.filter((entry) => entry.id !== item.id)]
+}
+
 export function SkinLibraryDrawer({
   open,
   onClose,
@@ -115,6 +121,8 @@ export function SkinLibraryDrawer({
   // 后端降级后会自动把 source 改成 mineskin；这次 effect 重跑直接跳过，
   // 复用降级响应，避免重复请求，也避免把 fallback 提示覆盖掉。
   const skipNextCatalogLoad = useRef(false)
+  // 来源/排序/标签/关键词每变一次 +1；分页响应回来时若不是当前版本就丢弃。
+  const catalogQueryVersion = useRef(0)
 
   const [playerQuery, setPlayerQuery] = useState('')
   const [playerLoading, setPlayerLoading] = useState(false)
@@ -132,7 +140,11 @@ export function SkinLibraryDrawer({
     listLibrarySkins()
       .then((list) => {
         if (cancelled) return
-        setItems(list)
+        // 初始化期间可能已保存了新皮肤；按 id 合并，别用旧列表覆盖。
+        setItems((prev) => {
+          const known = new Set(list.map((item) => item.id))
+          return [...prev.filter((item) => !known.has(item.id)), ...list]
+        })
         // 账户列表里正在使用的皮肤自动入库；失败不影响本地库展示。
         syncLibrarySkinsFromAccounts()
           .then((res) => {
@@ -165,6 +177,7 @@ export function SkinLibraryDrawer({
       skipNextCatalogLoad.current = false
       return
     }
+    catalogQueryVersion.current += 1
     let cancelled = false
     setCatalogLoading(true)
     setCatalogError(false)
@@ -257,7 +270,7 @@ export function SkinLibraryDrawer({
               applyModel,
             )
           : await importLibrarySkin(selection.rawUrl, selection.name, applyModel)
-      setItems((prev) => [saved, ...prev])
+      setItems((prev) => prependItem(prev, saved))
       notify(t('dialogs.skinLibrary.saved'), 'success')
     } catch {
       notify(t('dialogs.skinLibrary.saveFailed'), 'error')
@@ -271,7 +284,7 @@ export function SkinLibraryDrawer({
     try {
       const name = file.name.replace(/\.png$/i, '').trim() || t('dialogs.skinLibrary.untitled')
       const saved = await saveLibrarySkin(file, name, applyModel)
-      setItems((prev) => [saved, ...prev])
+      setItems((prev) => prependItem(prev, saved))
       notify(t('dialogs.skinLibrary.saved'), 'success')
     } catch {
       notify(t('dialogs.skinLibrary.saveFailed'), 'error')
@@ -289,7 +302,7 @@ export function SkinLibraryDrawer({
       const blob = await resp.blob()
       const file = new File([blob], 'skin.png', { type: 'image/png' })
       const saved = await saveLibrarySkin(file, account.name, currentModel)
-      setItems((prev) => [saved, ...prev])
+      setItems((prev) => prependItem(prev, saved))
       notify(t('dialogs.skinLibrary.saved'), 'success')
     } catch {
       notify(t('dialogs.skinLibrary.saveFailed'), 'error')
@@ -333,6 +346,7 @@ export function SkinLibraryDrawer({
       setItems((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
       if (selection?.kind === 'library' && selection.id === updated.id) {
         setSelection({ ...selection, name: updated.name, model: updated.model })
+        setApplyModel(asModel(updated.model))
       }
       setRenameTarget(null)
     } catch {
@@ -343,7 +357,8 @@ export function SkinLibraryDrawer({
   }
 
   async function handleMore() {
-    if (!catalogNext) return
+    if (!catalogNext || catalogLoading) return
+    const version = catalogQueryVersion.current
     setCatalogLoading(true)
     setCatalogError(false)
     try {
@@ -357,18 +372,30 @@ export function SkinLibraryDrawer({
               keyword: supportsKeyword(source) ? keyword.trim() || undefined : undefined,
               page: Number(catalogNext),
             })
+      if (version !== catalogQueryVersion.current) return
+      if (res.fallback) {
+        // 分页时 SkinMC 失败：整体切到 fallback 结果，别把 MineSkin 首页追加到 SkinMC 列表后面。
+        setFallback(true)
+        setCatalog(res.items)
+        setCatalogNext(res.next)
+        setPage(1)
+        skipNextCatalogLoad.current = true
+        setSource('mineskin')
+        return
+      }
       setCatalog((prev) => [...prev, ...res.items])
       setCatalogNext(res.next)
       if (source !== 'mineskin') setPage(Number(catalogNext))
     } catch {
-      setCatalogError(true)
+      if (version === catalogQueryVersion.current) setCatalogError(true)
     } finally {
-      setCatalogLoading(false)
+      if (version === catalogQueryVersion.current) setCatalogLoading(false)
     }
   }
 
   async function handlePrevPage() {
-    if (source === 'mineskin' || page <= 1) return
+    if (source === 'mineskin' || page <= 1 || catalogLoading) return
+    const version = catalogQueryVersion.current
     setCatalogLoading(true)
     setCatalogError(false)
     try {
@@ -380,13 +407,14 @@ export function SkinLibraryDrawer({
         keyword: supportsKeyword(source) ? keyword.trim() || undefined : undefined,
         page: target,
       })
+      if (version !== catalogQueryVersion.current) return
       setCatalog(res.items)
       setCatalogNext(res.next)
       setPage(target)
     } catch {
-      setCatalogError(true)
+      if (version === catalogQueryVersion.current) setCatalogError(true)
     } finally {
-      setCatalogLoading(false)
+      if (version === catalogQueryVersion.current) setCatalogLoading(false)
     }
   }
 
@@ -402,7 +430,7 @@ export function SkinLibraryDrawer({
         kind: 'player',
         name: found.name,
         model: found.model,
-        textureUrl: getSkinTextureUrl(found.uuid, 'Microsoft'),
+        textureUrl: getPlayerTextureUrl(found.uuid),
         rawUrl: found.skinUrl,
       })
     } catch {
@@ -556,7 +584,12 @@ export function SkinLibraryDrawer({
                       setTag(tag === slug ? null : slug)
                       setSelection(null)
                     }}
-                    className={`shrink-0 rounded-full border px-2.5 py-1 text-xs transition-colors ${tag === slug ? 'border-primary bg-primary/10 text-primary' : 'border-input text-muted-foreground hover:border-primary/50'}`}
+                    className={cn(
+                      'shrink-0 rounded-full border px-2.5 py-1 text-xs transition-colors',
+                      tag === slug
+                        ? 'border-primary bg-primary/10 text-primary'
+                        : 'border-input text-muted-foreground hover:border-primary/50',
+                    )}
                   >
                     #{slug}
                   </button>
@@ -673,7 +706,12 @@ export function SkinLibraryDrawer({
                   <button
                     key={model}
                     onClick={() => setApplyModel(model)}
-                    className={`rounded px-2 py-0.5 text-xs transition-colors ${applyModel === model ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'}`}
+                    className={cn(
+                      'rounded px-2 py-0.5 text-xs transition-colors',
+                      applyModel === model
+                        ? 'bg-primary/10 text-primary'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
                   >
                     {t(model === 'classic' ? 'accountDetail.classicArm' : 'accountDetail.slimArm')}
                   </button>
@@ -725,7 +763,12 @@ export function SkinLibraryDrawer({
               <button
                 key={model}
                 onClick={() => setRenameModel(model)}
-                className={`rounded px-2.5 py-1 text-xs transition-colors ${renameModel === model ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'}`}
+                className={cn(
+                  'rounded px-2.5 py-1 text-xs transition-colors',
+                  renameModel === model
+                    ? 'bg-primary/10 text-primary'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
               >
                 {t(model === 'classic' ? 'accountDetail.classicArm' : 'accountDetail.slimArm')}
               </button>
@@ -780,7 +823,10 @@ function SkinCard({
   return (
     <button
       onClick={onClick}
-      className={`group relative flex flex-col overflow-hidden rounded-xl border bg-muted/40 transition-colors ${selected ? 'border-primary ring-2 ring-primary/40' : 'border-input hover:border-primary/50'}`}
+      className={cn(
+        'group relative flex flex-col overflow-hidden rounded-xl border bg-muted/40 transition-colors',
+        selected ? 'border-primary ring-2 ring-primary/40' : 'border-input hover:border-primary/50',
+      )}
     >
       <div className="flex aspect-square items-center justify-center p-1">
         {thumbnail ? (

@@ -4,9 +4,13 @@
 import * as React from "react"
 import { createPortal } from "react-dom"
 import { cn } from "../lib/cn.js"
+import { Tooltip } from "./Tooltip.js"
 import gsap from "gsap"
 import { readAnimConfig, EASE_IN, EASE_OUT, withGpu } from "../lib/anim.js"
 import { DRAG_REGION_ATTR, isDragRegionsInstalled } from "../lib/dragRegions.js"
+
+// 打开中的 Dialog 栈：Escape 只关闭最上层，避免嵌套弹窗一起关。
+const dialogStack: symbol[] = []
 
 interface DialogProps {
   open: boolean
@@ -30,13 +34,25 @@ function Dialog({ open, onClose, children, className, closeOnBackdrop = true, cl
   onCloseRef.current = onClose
   const closeTimerRef = React.useRef<gsap.core.Tween | null>(null)
 
+  const stackIdRef = React.useRef<symbol | null>(null)
+  if (!stackIdRef.current) stackIdRef.current = Symbol("dialog")
+
   React.useEffect(() => {
     if (!open || !closeOnEsc) return
+    const id = stackIdRef.current
+    if (!id) return
+    dialogStack.push(id)
     function handler(e: KeyboardEvent) {
-      if (e.key === "Escape") onCloseRef.current()
+      if (e.key !== "Escape") return
+      if (dialogStack[dialogStack.length - 1] !== id) return
+      onCloseRef.current()
     }
     document.addEventListener("keydown", handler)
-    return () => document.removeEventListener("keydown", handler)
+    return () => {
+      document.removeEventListener("keydown", handler)
+      const index = dialogStack.lastIndexOf(id)
+      if (index >= 0) dialogStack.splice(index, 1)
+    }
   }, [open, closeOnEsc])
 
   // 挂载/卸载编排：open 翻 true → 挂载；open 翻 false → 先播退出动画再卸载
@@ -186,9 +202,11 @@ function DialogHeader({ children, className, onClose }: DialogHeaderProps) {
     <div {...dragProps} className={cn("flex items-center justify-between border-b border-border px-6 py-4", className)}>
       <div className="flex-1">{children}</div>
       {onClose && (
-        <button onClick={onClose} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
-          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-        </button>
+        <Tooltip content="Close">
+          <button onClick={onClose} aria-label="Close" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </Tooltip>
       )}
     </div>
   )

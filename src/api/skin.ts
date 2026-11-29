@@ -136,7 +136,7 @@ export async function unequipMcCape(uuid: string, capeId: string): Promise<void>
   if (!resp.ok) throw new Error(`卸下失败 (${resp.status})`)
 }
 
-// ---------- 皮肤库（issue #407） ----------
+// ---------- 皮肤库 ----------
 
 export function listLibrarySkins(): Promise<LibrarySkin[]> {
   return get<LibrarySkin[]>('/skin/library')
@@ -179,6 +179,11 @@ export function deleteLibrarySkin(id: string): Promise<void> {
 
 export function librarySkinTextureUrl(id: string): string {
   return `${API_BASE}/skin/library/${encodeURIComponent(id)}/texture`
+}
+
+/** 正版玩家官方纹理；不读本地覆盖，避免预览成自己上传的皮肤。 */
+export function getPlayerTextureUrl(uuid: string): string {
+  return `${API_BASE}/skin/player-texture/${encodeURIComponent(uuid)}`
 }
 
 export function getCatalog(query: { source: string; sort?: string; tag?: string; keyword?: string; page?: number; after?: string }): Promise<CatalogPage> {
