@@ -173,6 +173,8 @@ interface DialogHeaderProps {
   children: React.ReactNode
   className?: string
   onClose?: () => void
+  /** Close tooltip / accessible name; caller supplies a localized value. */
+  closeLabel?: string
 }
 
 /**
@@ -187,7 +189,7 @@ interface DialogHeaderProps {
  * 不能无条件同时输出两个属性：那会让启动器内的对话框标题重新变成"按下即拖窗"
  * （Tauri 内置 drag.js 没有任何位移阈值，且对话框位于窗口中部，一按窗口就跳）。
  */
-function DialogHeader({ children, className, onClose }: DialogHeaderProps) {
+function DialogHeader({ children, className, onClose, closeLabel = "Close" }: DialogHeaderProps) {
   // 挂载后同步一次：覆盖"先渲染 Dialog、后调用 installDragRegions()"的顺序
   const [tauriFallback, setTauriFallback] = React.useState(() => !isDragRegionsInstalled())
   React.useEffect(() => {
@@ -202,8 +204,8 @@ function DialogHeader({ children, className, onClose }: DialogHeaderProps) {
     <div {...dragProps} className={cn("flex items-center justify-between border-b border-border px-6 py-4", className)}>
       <div className="flex-1">{children}</div>
       {onClose && (
-        <Tooltip content="Close">
-          <button onClick={onClose} aria-label="Close" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
+        <Tooltip content={closeLabel}>
+          <button onClick={onClose} aria-label={closeLabel} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
             <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
           </button>
         </Tooltip>

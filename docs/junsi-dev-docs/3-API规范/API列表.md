@@ -3268,9 +3268,15 @@ multipart 上传 PNG（字段名 `file`）入库。**响应体：** `LibrarySkin
 { "uuid": "069a79f444e94726a5befca90e38aaf5", "name": "Notch", "model": "classic", "skinUrl": "http://textures.minecraft.net/texture/<hash>" }
 ```
 
-#### GET `/api/skin/catalog?source={skinmc|mineskin}&sort={latest|popular|random|today}&tag={slug}&page={n}&after={cursor}`
+#### GET `/api/skin/catalog?source={skinmc|mineskin|littleskin|mczwlt}&sort={latest|popular|random|today}&tag={slug}&keyword={kw}&page={n}&after={cursor}`
 
-在线皮肤目录。`source` 默认 `skinmc`；`sort`/`tag`/`page` 仅 SkinMC 生效，`after` 为 MineSkin 游标。`tag` 仅允许 `[a-z0-9-]`（≤40 字符），`page` 范围 1–500。
+在线皮肤目录。`source` 默认 `skinmc`。
+
+- `page`：`skinmc` / `littleskin` / `mczwlt` 生效，范围 1–500；`mineskin` 用 `after` 游标。
+- `sort`：`skinmc` 支持 `latest|popular|random|today`；`littleskin` 仅 `latest`（映射 `time`）与 `popular`（映射 `likes`），其余回落 `time`；`mineskin` / `mczwlt` 忽略。
+- `tag`：仅 `skinmc`，仅允许 `[a-z0-9-]`（≤40 字符）。
+- `keyword`：仅 `littleskin` / `mczwlt`，≤60 字符，后端负责 URL 编码。
+- `after`：仅 `mineskin` 游标。
 
 **响应体：**
 

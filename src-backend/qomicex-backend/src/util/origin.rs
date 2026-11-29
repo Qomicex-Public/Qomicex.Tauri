@@ -10,13 +10,24 @@
 /// 浏览器同源来源白名单。
 pub fn is_local_origin(origin: &str) -> bool {
     let o = origin.trim().to_ascii_lowercase();
-    o == "http://localhost"
-        || o.starts_with("http://localhost:")
-        || o == "http://127.0.0.1"
-        || o.starts_with("http://127.0.0.1:")
-        || o.starts_with("tauri://")
-        || o.starts_with("http://tauri.localhost")
-        || o.starts_with("https://tauri.localhost")
+    matches_origin(&o, "http", "localhost")
+        || matches_origin(&o, "http", "127.0.0.1")
+        || matches_origin(&o, "http", "tauri.localhost")
+        || matches_origin(&o, "https", "tauri.localhost")
+        || matches_origin(&o, "tauri", "localhost")
+}
+
+/// scheme + 完整主机名 + 可选数字端口；前缀相似域名（`tauri.localhost.evil`）不能通过。
+fn matches_origin(origin: &str, scheme: &str, host: &str) -> bool {
+    let base = format!("{scheme}://{host}");
+    match origin.strip_prefix(&base) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix(':')
+            .map(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or(false),
+        None => false,
+    }
 }
 
 #[cfg(test)]
@@ -42,6 +53,8 @@ mod tests {
             "https://evil.example",
             "http://localhost.evil.example",
             "http://127.0.0.1.evil.example",
+            "http://tauri.localhost.evil.example",
+            "http://localhost:evil",
             "null",
         ] {
             assert!(!is_local_origin(bad), "{bad} 应拒绝");

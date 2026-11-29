@@ -123,6 +123,13 @@ export function SkinLibraryDrawer({
   const skipNextCatalogLoad = useRef(false)
   // 来源/排序/标签/关键词每变一次 +1；分页响应回来时若不是当前版本就丢弃。
   const catalogQueryVersion = useRef(0)
+  // 本次打开期间删掉的条目：初始化列表返回旧快照时不能把它们加回来。
+  const deletedIdsRef = useRef<Set<string>>(new Set())
+  // 异步完成时读取最新选择，避免把用户后来选中的条目切回去。
+  const selectionRef = useRef<Selection | null>(selection)
+  selectionRef.current = selection
+  // 玩家查询也带版本号，切走标签后旧结果不再覆盖选择。
+  const playerQueryVersion = useRef(0)
 
   const [playerQuery, setPlayerQuery] = useState('')
   const [playerLoading, setPlayerLoading] = useState(false)
@@ -133,7 +140,10 @@ export function SkinLibraryDrawer({
   const [renameModel, setRenameModel] = useState<SkinModel>('classic')
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      playerQueryVersion.current += 1
+      return
+    }
     let cancelled = false
     setLibraryLoading(true)
     setLibraryError(false)
@@ -143,7 +153,12 @@ export function SkinLibraryDrawer({
         // 初始化期间可能已保存了新皮肤；按 id 合并，别用旧列表覆盖。
         setItems((prev) => {
           const known = new Set(list.map((item) => item.id))
-          return [...prev.filter((item) => !known.has(item.id)), ...list]
+          return [
+            ...prev.filter(
+              (item) => !known.has(item.id) && !deletedIdsRef.current.has(item.id),
+            ),
+            ...list.filter((item) => !deletedIdsRef.current.has(item.id)),
+          ]
         })
         // 账户列表里正在使用的皮肤自动入库；失败不影响本地库展示。
         syncLibrarySkinsFromAccounts()
@@ -151,7 +166,12 @@ export function SkinLibraryDrawer({
             if (cancelled || res.added === 0) return
             setItems((prev) => {
               const known = new Set(prev.map((item) => item.id))
-              return [...res.items.filter((item) => !known.has(item.id)), ...prev]
+              return [
+                ...res.items.filter(
+                  (item) => !known.has(item.id) && !deletedIdsRef.current.has(item.id),
+                ),
+                ...prev,
+              ]
             })
             notifyRef.current(
               tRef.current('dialogs.skinLibrary.syncedFromAccounts', { count: res.added }),
@@ -270,6 +290,7 @@ export function SkinLibraryDrawer({
               applyModel,
             )
           : await importLibrarySkin(selection.rawUrl, selection.name, applyModel)
+      deletedIdsRef.current.delete(saved.id)
       setItems((prev) => prependItem(prev, saved))
       notify(t('dialogs.skinLibrary.saved'), 'success')
     } catch {
@@ -284,6 +305,7 @@ export function SkinLibraryDrawer({
     try {
       const name = file.name.replace(/\.png$/i, '').trim() || t('dialogs.skinLibrary.untitled')
       const saved = await saveLibrarySkin(file, name, applyModel)
+      deletedIdsRef.current.delete(saved.id)
       setItems((prev) => prependItem(prev, saved))
       notify(t('dialogs.skinLibrary.saved'), 'success')
     } catch {
@@ -302,6 +324,7 @@ export function SkinLibraryDrawer({
       const blob = await resp.blob()
       const file = new File([blob], 'skin.png', { type: 'image/png' })
       const saved = await saveLibrarySkin(file, account.name, currentModel)
+      deletedIdsRef.current.delete(saved.id)
       setItems((prev) => prependItem(prev, saved))
       notify(t('dialogs.skinLibrary.saved'), 'success')
     } catch {
@@ -317,6 +340,7 @@ export function SkinLibraryDrawer({
     setBusy(true)
     try {
       await deleteLibrarySkin(selection.id)
+      deletedIdsRef.current.add(selection.id)
       setItems((prev) => prev.filter((item) => item.id !== selection.id))
       setSelection(null)
     } catch {
@@ -344,8 +368,14 @@ export function SkinLibraryDrawer({
         model: renameModel,
       })
       setItems((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
-      if (selection?.kind === 'library' && selection.id === updated.id) {
-        setSelection({ ...selection, name: updated.name, model: updated.model })
+      // 完成时以最新选择为准：用户可能已改选别的条目。
+      setSelection((prev) =>
+        prev && prev.kind === 'library' && prev.id === updated.id
+          ? { ...prev, name: updated.name, model: updated.model }
+          : prev,
+      )
+      const current = selectionRef.current
+      if (current && current.kind === 'library' && current.id === updated.id) {
         setApplyModel(asModel(updated.model))
       }
       setRenameTarget(null)
@@ -408,6 +438,15 @@ export function SkinLibraryDrawer({
         page: target,
       })
       if (version !== catalogQueryVersion.current) return
+      if (res.fallback) {
+        setFallback(true)
+        setCatalog(res.items)
+        setCatalogNext(res.next)
+        setPage(1)
+        skipNextCatalogLoad.current = true
+        setSource('mineskin')
+        return
+      }
       setCatalog(res.items)
       setCatalogNext(res.next)
       setPage(target)
@@ -421,10 +460,12 @@ export function SkinLibraryDrawer({
   async function handlePlayerSearch() {
     const query = playerQuery.trim()
     if (!query) return
+    const version = ++playerQueryVersion.current
     setPlayerLoading(true)
     setPlayerError(false)
     try {
       const found = await lookupPlayer(query)
+      if (version !== playerQueryVersion.current) return
       setApplyModel(asModel(found.model))
       setSelection({
         kind: 'player',
@@ -434,9 +475,9 @@ export function SkinLibraryDrawer({
         rawUrl: found.skinUrl,
       })
     } catch {
-      setPlayerError(true)
+      if (version === playerQueryVersion.current) setPlayerError(true)
     } finally {
-      setPlayerLoading(false)
+      if (version === playerQueryVersion.current) setPlayerLoading(false)
     }
   }
 
@@ -448,7 +489,7 @@ export function SkinLibraryDrawer({
 
   return (
     <Dialog open={open} onClose={onClose} side="right">
-      <DialogHeader onClose={onClose}>
+      <DialogHeader onClose={onClose} closeLabel={t('common.close')}>
         <DialogTitle>{t('dialogs.skinLibrary.title')}</DialogTitle>
       </DialogHeader>
 
@@ -460,6 +501,7 @@ export function SkinLibraryDrawer({
             setTab(id as TabId)
             setSelection(null)
             setPlayerError(false)
+            playerQueryVersion.current += 1
           }}
         />
       </div>
@@ -749,7 +791,7 @@ export function SkinLibraryDrawer({
         onClose={() => setRenameTarget(null)}
         className="max-w-sm"
       >
-        <DialogHeader onClose={() => setRenameTarget(null)}>
+        <DialogHeader onClose={() => setRenameTarget(null)} closeLabel={t('common.close')}>
           <DialogTitle>{t('dialogs.skinLibrary.rename')}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3 px-6 py-4">

@@ -79,24 +79,18 @@ impl SkinService {
     }
 
     /// Persist an uploaded skin (source: SaveSkin).
-    fn save_skin(&self, uuid: &str, data: &[u8]) {
-        let dir = skin_dir();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            eprintln!("[SkinEndpoints] create skin dir failed: {e}");
-            return;
-        }
-        if let Err(e) = std::fs::write(skin_path(uuid), data) {
-            eprintln!("[SkinEndpoints] save skin failed: {e}");
-        }
+    fn save_skin(&self, uuid: &str, data: &[u8]) -> std::io::Result<()> {
+        std::fs::create_dir_all(skin_dir())?;
+        std::fs::write(skin_path(uuid), data)
     }
 
     /// 记录本地皮肤的粗/细手臂模型（Offline 账户没有远端档案可查）。
-    fn save_skin_model(&self, uuid: &str, is_slim: bool) {
-        let _ = std::fs::create_dir_all(skin_dir());
-        let _ = std::fs::write(
+    fn save_skin_model(&self, uuid: &str, is_slim: bool) -> std::io::Result<()> {
+        std::fs::create_dir_all(skin_dir())?;
+        std::fs::write(
             skin_model_path(uuid),
             if is_slim { "slim" } else { "classic" },
-        );
+        )
     }
 
     fn local_skin_model(&self, uuid: &str) -> Option<String> {
@@ -166,7 +160,8 @@ impl SkinService {
         if !resp.status().is_success() {
             return None;
         }
-        let json: Value = resp.json().await.ok()?;
+        let body = read_body_limited(resp, 1024 * 1024, "profile").await.ok()?;
+        let json: Value = serde_json::from_slice(&body).ok()?;
         Self::parse_profile(&json)
     }
 
@@ -222,7 +217,9 @@ impl SkinService {
         if !resp.status().is_success() {
             return None;
         }
-        resp.bytes().await.ok().map(|b| b.to_vec())
+        read_body_limited(resp, MAX_LIBRARY_IMAGE_BYTES, "skin")
+            .await
+            .ok()
     }
 
     /// Resolve the effective skin bytes: local override -> remote -> default.
@@ -520,7 +517,12 @@ pub fn router() -> Router<SharedState> {
     Router::new()
         .route("/skin/profile/{uuid}", get(profile))
         .route("/skin/texture/{uuid}", get(texture))
-        .route("/skin/upload/{uuid}", post(upload).delete(reset_upload))
+        .route(
+            "/skin/upload/{uuid}",
+            post(upload)
+                .delete(reset_upload)
+                .route_layer(DefaultBodyLimit::max(MAX_LIBRARY_IMAGE_BYTES + 512 * 1024)),
+        )
         .route("/skin/cape/{uuid}", get(cape))
         .route("/skin/mc-capes/{uuid}", get(mc_capes))
         .route("/skin/mc-cape/{uuid}/{capeId}", get(mc_cape))
@@ -561,6 +563,7 @@ async fn profile(
     AxumPath(uuid): AxumPath<String>,
     Query(query): Query<SkinQuery>,
 ) -> ApiResult<Json<SkinProfile>> {
+    normalized_uuid(&uuid)?;
     let svc = SkinService::new(state.http_client.clone());
     let login = query
         .r#type
@@ -588,6 +591,7 @@ async fn texture(
     AxumPath(uuid): AxumPath<String>,
     Query(query): Query<SkinQuery>,
 ) -> ApiResult<Response> {
+    normalized_uuid(&uuid)?;
     let svc = SkinService::new(state.http_client.clone());
     let download = query.download.as_deref() == Some("1");
     let login = query
@@ -612,6 +616,7 @@ async fn save_to(
     if req.path.trim().is_empty() {
         return Err(ApiError::bad_request("INVALID_PATH", "path is required"));
     }
+    normalized_uuid(&req.uuid)?;
     let svc = SkinService::new(state.http_client.clone());
     let login = req
         .r#type
@@ -640,6 +645,7 @@ async fn upload(
     Query(query): Query<SkinUploadQuery>,
     body: Bytes,
 ) -> ApiResult<Json<MessageResponse>> {
+    normalized_uuid(&uuid)?;
     let data = extract_file_field(&body, "file")
         .filter(|d| !d.is_empty())
         .ok_or_else(|| ApiError::bad_request("NO_FILE_UPLOADED", "No file uploaded"))?;
@@ -670,8 +676,14 @@ async fn upload(
             svc.delete_skin(&uuid);
         }
         _ => {
-            svc.save_skin(&uuid, &data);
-            svc.save_skin_model(&uuid, is_slim);
+            svc.save_skin(&uuid, &data).map_err(ApiError::from)?;
+            if let Err(error) = svc.save_skin_model(&uuid, is_slim) {
+                // 模型写失败时回滚本次 PNG，避免纹理与模型错配。
+                svc.delete_skin(&uuid);
+                return Err(ApiError::internal(format!(
+                    "save local skin model: {error}"
+                )));
+            }
         }
     }
     Ok(Json(MessageResponse {
@@ -685,6 +697,7 @@ async fn reset_upload(
     AxumPath(uuid): AxumPath<String>,
     Query(query): Query<SkinUploadQuery>,
 ) -> ApiResult<Json<MessageResponse>> {
+    normalized_uuid(&uuid)?;
     let login = query
         .r#type
         .clone()
@@ -961,7 +974,16 @@ fn skin_model_path(uuid: &str) -> std::path::PathBuf {
 /// payload bytes are returned. This mirrors `request.Form.Files.GetFile("file")`.
 fn extract_file_field(body: &[u8], field: &str) -> Option<Vec<u8>> {
     let marker = format!("name=\"{field}\"").into_bytes();
-    let idx = find_slice(body, &marker, 0)?;
+    // `filename="file"` 里也含 `name="file"`；跳过紧跟在 `file` 之后的那次匹配。
+    let mut from = 0;
+    let idx = loop {
+        let found = find_slice(body, &marker, from)?;
+        if found >= 4 && &body[found - 4..found] == b"file" {
+            from = found + marker.len();
+            continue;
+        }
+        break found;
+    };
 
     // The `name` marker sits inside the part header (e.g.
     // `Content-Disposition: form-data; name="file"; filename="x.png"`), and the
@@ -1458,8 +1480,8 @@ fn ensure_library_hash(item: &mut LibrarySkin) -> bool {
     let Ok(bytes) = std::fs::read(library_paths(&item.id).0) else {
         return false;
     };
+    // 只在内存补算；落盘会拿旧条目整体覆盖并发保存的改名/模型。
     item.hash = Some(skin_hash(&bytes));
-    let _ = write_library_meta(item);
     true
 }
 
@@ -1630,6 +1652,18 @@ fn is_uuid_like(value: &str) -> bool {
 
 fn is_dashed_uuid(value: &str) -> bool {
     value.len() == 36 && is_uuid_like(value)
+}
+
+/// 账户 UUID 只允许 32 位十六进制（可带连字符）；用它构造文件路径前必须先过这里。
+fn normalized_uuid(raw: &str) -> ApiResult<String> {
+    let compact = raw.replace('-', "").to_ascii_lowercase();
+    if compact.len() != 32 || !compact.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ApiError::bad_request(
+            "INVALID_UUID",
+            "invalid account uuid",
+        ));
+    }
+    Ok(compact)
 }
 
 // ---------------------------------------------------------------------------
@@ -1909,7 +1943,7 @@ fn parse_littleskin_list(json: &Value, page: u32) -> (Vec<CatalogItem>, Option<S
         .get("next_page_url")
         .map(|value| !value.is_null())
         .unwrap_or(false);
-    let next = if has_more && !items.is_empty() {
+    let next = if has_more && !items.is_empty() && page < 500 {
         Some((page + 1).to_string())
     } else {
         None
@@ -1949,7 +1983,7 @@ fn parse_mczwlt_list(json: &Value, page: u32) -> (Vec<CatalogItem>, Option<Strin
         })
         .unwrap_or_default();
     let count = json.get("count").and_then(Value::as_u64).unwrap_or(0);
-    let next = if !items.is_empty() && u64::from(page) * PAGE_SIZE < count {
+    let next = if !items.is_empty() && page < 500 && u64::from(page) * PAGE_SIZE < count {
         Some((page + 1).to_string())
     } else {
         None
@@ -2039,9 +2073,8 @@ async fn littleskin_texture_hash(client: &Client, tid: &str) -> ApiResult<String
             "littleskin texture returned {status}"
         )));
     }
-    let json: Value = resp
-        .json()
-        .await
+    let body = read_body_limited(resp, 64 * 1024, "littleskin texture").await?;
+    let json: Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::upstream(format!("littleskin texture parse failed: {e}")))?;
     let hash = json
         .get("hash")
@@ -2438,9 +2471,15 @@ async fn library_sync_accounts(
             account.login_method.as_str()
         };
         let (bytes, model) = if let Some(local) = svc.get_local_skin(&account.uuid) {
+            // 与 profile 的缺省一致：Offline 档案模型为 slim，其余按 classic。
+            let fallback_model = if login == "Offline" {
+                "slim"
+            } else {
+                "classic"
+            };
             let model = svc
                 .local_skin_model(&account.uuid)
-                .unwrap_or_else(|| "classic".to_string());
+                .unwrap_or_else(|| fallback_model.to_string());
             (Some(local), model)
         } else if login == "Offline" {
             (None, String::new())
@@ -2546,6 +2585,21 @@ mod skin_library_tests {
         assert!(validate_image_url("http://10.0.0.5/a.png").is_err());
         assert!(validate_image_url("ftp://example.com/a.png").is_err());
         assert!(validate_image_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn uuid_validation_rejects_path_like_values() {
+        assert!(normalized_uuid("069a79f444e94726a5befca90e38aaf5").is_ok());
+        assert!(normalized_uuid("069a79f4-44e9-4726-a5be-fca90e38aaf5").is_ok());
+        assert!(normalized_uuid("../../../etc/passwd").is_err());
+        assert!(normalized_uuid("xyz").is_err());
+        assert!(normalized_uuid("").is_err());
+    }
+
+    #[test]
+    fn multipart_picks_named_field_not_filename() {
+        let body = b"--b\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"file\"\r\n\r\nAAA\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x.png\"\r\n\r\nBBB\r\n--b--\r\n";
+        assert_eq!(extract_file_field(body, "file"), Some(b"BBB".to_vec()));
     }
 
     #[test]
