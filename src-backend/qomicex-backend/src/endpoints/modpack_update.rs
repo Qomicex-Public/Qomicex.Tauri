@@ -295,7 +295,10 @@ async fn update_check(
     }))
 }
 
-/// 解析 RFC3339 发布时间为 epoch 秒。非法/缺失 → None（不参与排序与判定）。
+/// 解析 RFC3339 发布时间为 epoch 秒。非法/缺失/1970 纪元 → None（不参与排序与判定）。
+///
+/// 1970 是旧版本写入 `modpackVersionPublishedAt` 的「无日期」占位值，不能当成真实
+/// 发布时间，否则更新检查会拿它兜底并报出并不存在的更新。
 fn parse_published(raw: Option<&str>) -> Option<i64> {
     let s = raw?.trim();
     if s.is_empty() {
@@ -304,6 +307,7 @@ fn parse_published(raw: Option<&str>) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s)
         .ok()
         .map(|dt| dt.timestamp())
+        .filter(|ts| *ts > 0)
 }
 
 fn ts_to_rfc3339(ts: i64) -> String {
@@ -1522,5 +1526,8 @@ mod tests {
         assert!(parse_published(Some("  ")).is_none());
         assert!(parse_published(Some("not-a-date")).is_none());
         assert!(parse_published(Some("2026-01-01T00:00:00Z")).is_some());
+        // 旧版本把「无日期」写成 1970：必须按未知处理，否则已安装的 beta 会被
+        // 判定成比所有版本都旧，持续提示更新。
+        assert!(parse_published(Some("1970-01-01T00:00:00Z")).is_none());
     }
 }

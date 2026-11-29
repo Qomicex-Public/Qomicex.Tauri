@@ -2921,14 +2921,12 @@ fn cf_dtos_from_raw(
     loader: Option<&str>,
 ) -> Vec<ResourceVersionDto> {
     let mut dtos: Vec<ResourceVersionDto> = items.iter().map(cf_file_to_version_dto).collect();
-    // 解析时间戳再比较：fileDate 的小数位精度不一致时字符串比较会错序。
-    dtos.sort_by_key(|d| {
+    // 按解析后的时间点排序（含纳秒精度）：字符串比较在小数位精度不同时会错序。
+    dtos.sort_by_cached_key(|d| {
         std::cmp::Reverse(
             d.date_published
                 .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.timestamp_millis())
-                .unwrap_or(i64::MIN),
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()),
         )
     });
     apply_cf_filters(&mut dtos, game_version, loader);
@@ -4551,11 +4549,10 @@ mod favorites_tests {
         );
     }
 
-    /// FTB 版本列表默认新→旧（#404），且排序在端点实际使用的转换函数内完成。
+    /// FTB 版本列表默认新→旧（#404）。
     ///
     /// 上游 `versions` 按 id 升序；`released` 在 beta/snapshot 上缺省为 0，
-    /// 按 id 倒序才能稳定新→旧。此测试走端点同一路径（`ftb_versions_response`），
-    /// 排序被删掉时必然失败。
+    /// 按 id 倒序才能稳定新→旧。
     #[test]
     fn ftb_versions_response_sorted_newest_first() {
         let pack: qomicex_core::models::expansion::ftb::ModpackInfo = serde_json::from_str(
@@ -4586,16 +4583,18 @@ mod favorites_tests {
 
     /// CF 后台并发分页写入缓存时页序不定；返回前必须按发布日期重新排序，
     /// 否则前端不再按 datePublished 重排后，第二页以后的版本会乱序（#404）。
-    /// 走端点同一条映射路径（`cf_dtos_from_raw`），排序被删掉时测试必然失败。
     #[test]
     fn cf_versions_sorted_newest_first() {
-        // id 升序与日期顺序故意不一致（1 → 5 → 7 → 9），确保测试只认日期。
+        // id 升序与日期顺序故意不一致（1 → 5 → 6 → 7 → 8 → 9），确保只认日期；
+        // 6/8 的差异在纳秒级，毫秒时间戳会并列。
         let raw: Vec<serde_json::Value> = serde_json::from_str(
             r#"[
                 {"id": 9, "displayName": "page2", "fileName": "9.jar", "fileDate": "2024-01-01T00:00:00Z", "gameVersions": ["1.20.1"]},
                 {"id": 1, "displayName": "no-date", "fileName": "1.jar", "gameVersions": ["1.20.1"]},
                 {"id": 5, "displayName": "page1", "fileName": "5.jar", "fileDate": "2025-06-01T00:00:10Z", "gameVersions": ["1.20.1"]},
-                {"id": 7, "displayName": "page1-later", "fileName": "7.jar", "fileDate": "2025-06-01T00:00:10.500Z", "gameVersions": ["1.20.1"]}
+                {"id": 7, "displayName": "page1-later", "fileName": "7.jar", "fileDate": "2025-06-01T00:00:10.500Z", "gameVersions": ["1.20.1"]},
+                {"id": 6, "displayName": "ns-early", "fileName": "6.jar", "fileDate": "2025-06-01T00:00:10.500000001Z", "gameVersions": ["1.20.1"]},
+                {"id": 8, "displayName": "ns-late", "fileName": "8.jar", "fileDate": "2025-06-01T00:00:10.500000002Z", "gameVersions": ["1.20.1"]}
             ]"#,
         )
         .unwrap();
@@ -4603,8 +4602,8 @@ mod favorites_tests {
         let out = cf_dtos_from_raw(&raw, None, None);
         assert_eq!(
             out.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
-            vec!["7", "5", "9", "1"],
-            "缺 fileDate 的排最后；同一秒内小数位更晚的在前（不能按字符串比）"
+            vec!["8", "6", "7", "5", "9", "1"],
+            "缺 fileDate 的排最后；同秒按解析后的完整精度排序，不能按字符串或毫秒截断"
         );
     }
 }

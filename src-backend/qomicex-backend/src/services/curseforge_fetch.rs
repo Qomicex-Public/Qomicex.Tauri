@@ -345,13 +345,11 @@ fn map_and_filter(
         .collect();
     // 并发分页按完成顺序追加，页序不定；按时间戳降序（字符串比较在小数位
     // 精度不同时会错序），缺失日期的排最后。
-    out.sort_by_key(|dto| {
+    out.sort_by_cached_key(|dto| {
         std::cmp::Reverse(
             dto.get("datePublished")
                 .and_then(|v| v.as_str())
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.timestamp_millis())
-                .unwrap_or(i64::MIN),
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()),
         )
     });
     out
@@ -649,11 +647,23 @@ mod tests {
         newer["fileDate"] = serde_json::json!("2025-06-01T00:00:10Z");
         let mut later_in_same_second = raw(7, "later", &["1.20.1"], None);
         later_in_same_second["fileDate"] = serde_json::json!("2025-06-01T00:00:10.500Z");
+        // 纳秒级差异：按毫秒截断会并列，必须用完整精度比较。
+        let mut ns_early = raw(6, "ns-early", &["1.20.1"], None);
+        ns_early["fileDate"] = serde_json::json!("2025-06-01T00:00:10.500000001Z");
+        let mut ns_late = raw(8, "ns-late", &["1.20.1"], None);
+        ns_late["fileDate"] = serde_json::json!("2025-06-01T00:00:10.500000002Z");
         let no_date = raw(1, "none", &["1.20.1"], None);
 
-        let out = map_and_filter(&[old, no_date, newer, later_in_same_second], None, None);
+        let out = map_and_filter(
+            &[old, no_date, newer, later_in_same_second, ns_early, ns_late],
+            None,
+            None,
+        );
         let names: Vec<&str> = out.iter().map(|v| v["name"].as_str().unwrap()).collect();
-        assert_eq!(names, vec!["later", "new", "old", "none"]);
+        assert_eq!(
+            names,
+            vec!["ns-late", "ns-early", "later", "new", "old", "none"]
+        );
     }
 
     #[test]
