@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState, useMemo, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Box, CheckCircle2, ChevronDown, Circle, Layers, RotateCw, Search } from 'lucide-react'
 import { Download as DownloadData, RotateCw as RotateCwData } from 'lucide'
@@ -142,9 +142,9 @@ export default function ResourceInstallDialog({
     return () => { cancelled = true }
   }, [selectedInstance, resourceId, source, notify, initialVersion])
 
-  const versionOptions = useMemo(() => {
-    return [...versions].sort((a, b) => new Date(b.datePublished).getTime() - new Date(a.datePublished).getTime())
-  }, [versions])
+  // 版本顺序以后端返回为准（各源均新→旧），不再按 datePublished 重排：
+  // FTB 的 beta/snapshot 可能没有 released，按日期排会把新版本沉到底部。
+  const versionOptions = versions
 
   // 本资源在该实例里的已安装文件：安装时作为旧版本清理掉（先下载成功再删）。
   // 只有模组有可靠的远程 id；其它类型拿不到身份时不做猜测。

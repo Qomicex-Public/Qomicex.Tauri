@@ -84,9 +84,9 @@ export default function ModpackQuickInstallDialog({
       try {
         const vlist = await getResourceVersions(projectId, source)
         if (cancelled) return
-        const sorted = [...vlist].sort((a, b) => new Date(b.datePublished).getTime() - new Date(a.datePublished).getTime())
-        setVersions(sorted)
-        if (sorted.length > 0) setSelectedVersion(sorted[0])
+        // 版本顺序以后端返回为准（各源均新→旧），不再按 datePublished 重排。
+        setVersions(vlist)
+        if (vlist.length > 0) setSelectedVersion(vlist[0])
       } catch {
         if (!cancelled) setError(t('dialogs.resourceInstall.versionsLoadFailed'))
       }

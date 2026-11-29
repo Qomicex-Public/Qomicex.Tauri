@@ -64,12 +64,9 @@ export function toFolderMember(f: ResourceFavorite): FavoriteFolderMember {
   return { source: f.source, id: f.id, title: f.title, category: f.category }
 }
 
-/** 按日期降序取最新版本（与 `ResourceInstallDialog` 的排序口径一致）。 */
+/** 取最新版本：后端各源均按新→旧返回，直接取首项。 */
 function latestVersion(versions: readonly ResourceVersion[]): ResourceVersion | null {
-  if (!versions || versions.length === 0) return null
-  return [...versions].sort(
-    (a, b) => new Date(b.datePublished).getTime() - new Date(a.datePublished).getTime(),
-  )[0]
+  return versions?.[0] ?? null
 }
 
 /** 固定并发的 map：保持结果顺序与输入一致。 */
