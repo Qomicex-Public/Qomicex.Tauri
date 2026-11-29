@@ -31,6 +31,7 @@ import {
   lookupPlayer,
   saveLibrarySkin,
   saveLibrarySkinFromCatalog,
+  syncLibrarySkinsFromAccounts,
   updateLibrarySkin,
 } from '../api/skin.ts'
 import type { Account, CatalogSkin, LibrarySkin } from '../types/index.ts'
@@ -77,6 +78,11 @@ export function SkinLibraryDrawer({
   const { t } = useI18n()
   const { confirm: msgConfirm, notify } = useMessageBox()
   const fileRef = useRef<HTMLInputElement>(null)
+  // 账户皮肤同步在打开抽屉时后台执行；用 ref 取最新文案，避免 effect 依赖抖动。
+  const notifyRef = useRef(notify)
+  notifyRef.current = notify
+  const tRef = useRef(t)
+  tRef.current = t
 
   const [tab, setTab] = useState<TabId>('library')
   const [items, setItems] = useState<LibrarySkin[]>([])
@@ -114,7 +120,22 @@ export function SkinLibraryDrawer({
     setLibraryError(false)
     listLibrarySkins()
       .then((list) => {
-        if (!cancelled) setItems(list)
+        if (cancelled) return
+        setItems(list)
+        // 账户列表里正在使用的皮肤自动入库；失败不影响本地库展示。
+        syncLibrarySkinsFromAccounts()
+          .then((res) => {
+            if (cancelled || res.added === 0) return
+            setItems((prev) => {
+              const known = new Set(prev.map((item) => item.id))
+              return [...res.items.filter((item) => !known.has(item.id)), ...prev]
+            })
+            notifyRef.current(
+              tRef.current('dialogs.skinLibrary.syncedFromAccounts', { count: res.added }),
+              'success',
+            )
+          })
+          .catch(() => {})
       })
       .catch(() => {
         if (!cancelled) setLibraryError(true)

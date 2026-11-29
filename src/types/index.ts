@@ -1302,6 +1302,8 @@ export interface LibrarySkin {
   model: string
   source: string
   createdAt: number
+  /** 贴图内容哈希（sha256 前 16 字节），用于去重；旧条目可能缺失。 */
+  hash?: string
 }
 
 /** 在线目录条目（GET /skin/catalog）。id 为 SkinMC UUID 或 MineSkin 纹理哈希。 */

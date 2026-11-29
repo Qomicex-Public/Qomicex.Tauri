@@ -160,6 +160,11 @@ export function saveLibrarySkinFromPlayer(query: string): Promise<LibrarySkin> {
   return post<LibrarySkin>('/skin/library/from-player', { query })
 }
 
+/** 把账户列表里正在使用的皮肤批量导入皮肤库（按内容哈希去重）。 */
+export function syncLibrarySkinsFromAccounts(): Promise<{ added: number; items: LibrarySkin[] }> {
+  return post<{ added: number; items: LibrarySkin[] }>('/skin/library/sync-accounts')
+}
+
 export function saveLibrarySkinFromCatalog(source: string, id: string, name?: string, model?: string): Promise<LibrarySkin> {
   return post<LibrarySkin>('/skin/library/from-catalog', { source, id, name, model })
 }

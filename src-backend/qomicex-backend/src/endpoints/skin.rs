@@ -512,6 +512,7 @@ pub fn router() -> Router<SharedState> {
         .route("/skin/library/from-player", post(library_from_player))
         .route("/skin/lookup", get(player_lookup))
         .route("/skin/library/from-catalog", post(library_from_catalog))
+        .route("/skin/library/sync-accounts", post(library_sync_accounts))
         .route(
             "/skin/library/{id}",
             put(library_update).delete(library_delete),
@@ -1058,6 +1059,9 @@ struct LibrarySkin {
     model: String,
     source: String,
     created_at: u64,
+    /// 贴图内容哈希（sha256 前 16 字节）；旧条目首次读取时补算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hash: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1204,6 +1208,30 @@ fn validate_skin_png(data: &[u8]) -> ApiResult<()> {
     Ok(())
 }
 
+/// Content hash used to keep one entry per distinct texture.
+fn skin_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(32);
+    for byte in digest.iter().take(16) {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Backfill `hash` for entries created before the field existed.
+fn ensure_library_hash(item: &mut LibrarySkin) -> bool {
+    if item.hash.is_some() {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(library_paths(&item.id).0) else {
+        return false;
+    };
+    item.hash = Some(skin_hash(&bytes));
+    let _ = write_library_meta(item);
+    true
+}
+
 fn write_library_meta(item: &LibrarySkin) -> ApiResult<()> {
     let (_, meta) = library_paths(&item.id);
     let body = serde_json::to_vec(item)
@@ -1220,6 +1248,13 @@ fn write_library_item(
     source: &str,
 ) -> ApiResult<LibrarySkin> {
     validate_skin_png(bytes)?;
+    let hash = skin_hash(bytes);
+    if let Some(existing) = read_library_items()
+        .into_iter()
+        .find(|item| item.hash.as_deref() == Some(hash.as_str()))
+    {
+        return Ok(existing);
+    }
     let dir = library_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| ApiError::internal(format!("create skin library dir: {e}")))?;
@@ -1239,6 +1274,7 @@ fn write_library_item(
             model: normalize_skin_model(model),
             source: source.to_string(),
             created_at,
+            hash: Some(hash),
         };
         std::fs::write(&png, bytes)
             .map_err(|e| ApiError::internal(format!("write skin png: {e}")))?;
@@ -1260,7 +1296,10 @@ fn read_library_item(id: &str) -> ApiResult<LibrarySkin> {
     }
     let raw = std::fs::read_to_string(&meta)
         .map_err(|e| ApiError::internal(format!("read skin metadata: {e}")))?;
-    serde_json::from_str(&raw).map_err(|e| ApiError::internal(format!("parse skin metadata: {e}")))
+    let mut item = serde_json::from_str(&raw)
+        .map_err(|e| ApiError::internal(format!("parse skin metadata: {e}")))?;
+    ensure_library_hash(&mut item);
+    Ok(item)
 }
 
 fn read_library_items() -> Vec<LibrarySkin> {
@@ -1282,10 +1321,12 @@ fn read_library_items() -> Vec<LibrarySkin> {
         };
         // Skip metadata left behind by a failed write (png is the source of truth).
         if valid_library_id(&item.id) && library_paths(&item.id).0.is_file() {
+            let mut item = item;
+            ensure_library_hash(&mut item);
             items.push(item);
         }
     }
-    items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    items.sort_by_key(|item| std::cmp::Reverse(item.created_at));
     items
 }
 
@@ -1874,6 +1915,76 @@ async fn library_from_catalog(
     Ok(Json(item))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncAccountsResponse {
+    added: usize,
+    items: Vec<LibrarySkin>,
+}
+
+/// Import the skins currently used by every stored account into the library
+/// (issue #407). Deduplicated by texture hash, so repeated calls never create
+/// duplicates; one failing account does not abort the whole sync.
+async fn library_sync_accounts(
+    State(state): State<SharedState>,
+) -> ApiResult<Json<SyncAccountsResponse>> {
+    let accounts = state.account.get_accounts().await?;
+    let svc = SkinService::new(state.http_client.clone());
+    let mut seen: std::collections::HashSet<String> = read_library_items()
+        .into_iter()
+        .filter_map(|item| item.hash)
+        .collect();
+    let mut added: Vec<LibrarySkin> = Vec::new();
+    for account in accounts {
+        let login = if account.login_method.is_empty() {
+            "Offline"
+        } else {
+            account.login_method.as_str()
+        };
+        let (bytes, model) = if let Some(local) = svc.get_local_skin(&account.uuid) {
+            (Some(local), "classic".to_string())
+        } else if login == "Offline" {
+            (None, String::new())
+        } else if let Some(profile) = svc
+            .fetch_profile(&account.uuid, login, account.server_url.as_deref())
+            .await
+        {
+            if profile.skin_url.is_empty() {
+                (None, String::new())
+            } else {
+                (svc.download_skin(&profile.skin_url).await, profile.model)
+            }
+        } else {
+            (None, String::new())
+        };
+        let Some(bytes) = bytes else { continue };
+        let hash = skin_hash(&bytes);
+        if seen.contains(&hash) {
+            continue;
+        }
+        let model = if model.is_empty() {
+            "classic".to_string()
+        } else {
+            model
+        };
+        let Ok(item) = write_library_item(
+            &bytes,
+            &account.name,
+            &model,
+            &format!("account:{}", account.name),
+        ) else {
+            continue;
+        };
+        if seen.insert(hash) && !added.iter().any(|existing| existing.id == item.id) {
+            added.push(item);
+        }
+    }
+    Ok(Json(SyncAccountsResponse {
+        added: added.len(),
+        items: added,
+    }))
+}
+
 #[cfg(test)]
 mod skin_library_tests {
     use super::*;
@@ -1940,5 +2051,22 @@ mod skin_library_tests {
         assert_eq!(items[0].id, "6bacbc4f-38c4-465c-a1d3-7e126a7d314a");
         assert_eq!(items[0].name, "ProxyF0xy");
         assert_eq!(items[1].name, "1nFormal");
+    }
+
+    #[test]
+    fn skin_hash_is_stable_and_distinguishes_textures() {
+        let first = skin_hash(&png_header(64, 64));
+        assert_eq!(first.len(), 32);
+        assert_eq!(first, skin_hash(&png_header(64, 64)));
+        assert_ne!(first, skin_hash(&png_header(64, 32)));
+    }
+
+    #[test]
+    fn legacy_library_item_without_hash_still_parses() {
+        let item: LibrarySkin = serde_json::from_str(
+            r#"{"id":"abc","name":"x","model":"classic","source":"local","createdAt":1}"#,
+        )
+        .unwrap();
+        assert!(item.hash.is_none());
     }
 }

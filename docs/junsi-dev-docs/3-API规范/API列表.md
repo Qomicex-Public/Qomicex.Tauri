@@ -3289,3 +3289,34 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 
 代理返回目录皮肤原图（`image/png`，缓存 1 小时），规避前端跨域/混合内容。SkinMC 的 `id` 为皮肤 UUID，MineSkin 的 `id` 为 64 位纹理哈希。
 
+
+
+### 2026-11-29 更新
+### POST `/api/skin/library/sync-accounts`
+
+把账户列表里所有账户当前使用的皮肤导入皮肤库（issue #407）。
+
+- 逐账户解析：本地覆盖皮肤优先，其次 Microsoft / Yggdrasil 官方档案；Offline 账户没有本地或远端皮肤时跳过。
+- 按贴图内容哈希（sha256 前 16 字节）去重：已在库中的皮肤不会重复创建，重复调用返回 `added: 0`；同一皮肤反复导入也复用同一条目。
+- 单个账户失败（无皮肤、下载失败、尺寸不合法）只跳过该账户，不影响整体同步。
+
+**响应体：**
+
+```json
+{
+  "added": 1,
+  "items": [
+    {
+      "id": "1a226186b56",
+      "name": "SkinTester",
+      "model": "classic",
+      "source": "account:SkinTester",
+      "createdAt": 1795935464278,
+      "hash": "b11c8cb56153c4c344c970093b346439"
+    }
+  ]
+}
+```
+
+库条目新增 `hash` 字段；旧条目首次读取时自动补算并写回。
+
