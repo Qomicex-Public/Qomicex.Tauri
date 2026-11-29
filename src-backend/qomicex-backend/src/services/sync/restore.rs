@@ -1,0 +1,203 @@
+// Copyright (C) 2026 Qomicex Launcher Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! 把解包后的内容写回本机。
+//!
+//! 这是唯一会**覆盖用户数据**的地方，因此每条写入都经过 [`super::journal::apply`]：
+//! 先备份、再写、失败回滚。三类写入：
+//!
+//! 1. **设置**：与当前设置合并（[`super::settings_projection::apply_to`]），
+//!    本机路径字段永远不会被云端覆盖。
+//! 2. **实例清单 / 分组 / 收藏夹 / 插件状态**：整文件替换。这些都是「云端即真相」
+//!    的集合型数据，合并语义（谁赢哪一条）会把实现复杂度和出错面拉满，而收益
+//!    很小 —— 用户真正在意的是切过去之后「东西都在」。
+//! 3. **存档**：按实例整目录替换，冲突已由上层裁决，这里只执行。
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::journal::WriteBatch;
+use super::snapshot::{
+    P_FAVORITES, P_FAVORITE_FOLDERS, P_GROUPS, P_INSTANCES, P_INSTANCE_CONFIG_PREFIX,
+    P_PLUGIN_PERMISSIONS, P_PLUGIN_STATES, P_SAVES_PREFIX, P_SETTINGS,
+};
+use super::SyncContext;
+
+/// 执行恢复。
+///
+/// `unpacked_dir`：解包暂存目录；`entries`：要应用的条目路径（按用户裁决裁剪后）。
+pub fn execute(
+    ctx: &SyncContext<'_>,
+    unpacked_dir: &Path,
+    entries: &[String],
+) -> Result<Vec<String>, String> {
+    let base = crate::settings::resolve_base_dir();
+    let mut batch = WriteBatch::default();
+    let mut notes: Vec<String> = Vec::new();
+
+    // 0. 先挑出本版本不认识的条目：这些既不写盘也要提示，
+    //    否则「包里多了一个新字段」会静默丢掉，用户完全不知道同步少做了什么。
+    for path in entries {
+        let known = matches!(
+            path.as_str(),
+            P_SETTINGS
+                | P_INSTANCES
+                | P_GROUPS
+                | P_FAVORITES
+                | P_FAVORITE_FOLDERS
+                | P_PLUGIN_STATES
+                | P_PLUGIN_PERMISSIONS
+        ) || path.starts_with(P_INSTANCE_CONFIG_PREFIX)
+            || path.starts_with(P_SAVES_PREFIX);
+        if !known {
+            notes.push(format!("未知条目已忽略：{path}"));
+        }
+    }
+
+    // 1. 设置：合并而不是整文件替换
+    if entries.iter().any(|e| e == P_SETTINGS) {
+        let remote_raw = std::fs::read(unpacked_dir.join(P_SETTINGS))
+            .map_err(|e| format!("读取包内设置失败: {e}"))?;
+        let remote: Value = serde_json::from_slice(&remote_raw)
+            .map_err(|e| format!("包内设置不是合法 JSON: {e}"))?;
+        let local = crate::settings::load_settings();
+        let merged = super::settings_projection::apply_to(&local, &remote)?;
+        let merged_json =
+            serde_json::to_vec_pretty(&merged).map_err(|e| format!("序列化设置失败: {e}"))?;
+        batch
+            .file_writes
+            .push((base.join("QML").join("settings.json"), merged_json));
+    }
+
+    // 2. 单文件替换
+    for (pkg_path, target) in [
+        (P_INSTANCES, base.join("data").join("instances.json")),
+        (P_GROUPS, base.join("data").join("groups.json")),
+        (
+            P_FAVORITES,
+            base.join("data").join("resource_favorites.json"),
+        ),
+        (
+            P_FAVORITE_FOLDERS,
+            base.join("data").join("resource_favorite_folders.json"),
+        ),
+        (P_PLUGIN_STATES, base.join("plugin-states.json")),
+        (P_PLUGIN_PERMISSIONS, base.join("plugin-permissions.json")),
+    ] {
+        if !entries.iter().any(|e| e == pkg_path) {
+            continue;
+        }
+        let data = std::fs::read(unpacked_dir.join(pkg_path))
+            .map_err(|e| format!("读取包内 {pkg_path} 失败: {e}"))?;
+        // 先校验能解析：把损坏的 JSON 写进本机等于制造一次数据丢失。
+        if serde_json::from_slice::<Value>(&data).is_err() {
+            notes.push(format!("包内 {pkg_path} 不是合法 JSON，已跳过"));
+            continue;
+        }
+        batch.file_writes.push((target, data));
+    }
+
+    // 3. 实例独立配置：只采纳白名单键（instance_config 的导入规则）
+    for pkg_path in entries
+        .iter()
+        .filter(|p| p.starts_with(P_INSTANCE_CONFIG_PREFIX))
+    {
+        let id = pkg_path
+            .trim_start_matches(P_INSTANCE_CONFIG_PREFIX)
+            .trim_end_matches(".json");
+        let Some(inst) = ctx.instances.get_by_id(id) else {
+            notes.push(format!("实例 {id} 不在本机，跳过配置"));
+            continue;
+        };
+        let data = std::fs::read(unpacked_dir.join(pkg_path))
+            .map_err(|e| format!("读取包内 {pkg_path} 失败: {e}"))?;
+        let value: Value = match serde_json::from_slice(&data) {
+            Ok(v) => v,
+            Err(e) => {
+                notes.push(format!("包内 {pkg_path} 解析失败，跳过: {e}"));
+                continue;
+            }
+        };
+        let sanitized = crate::services::instance_config::sanitize_import_map(&value);
+        if sanitized.is_empty() {
+            continue;
+        }
+        if let Err(e) =
+            crate::services::instance_config::merge_imported(&inst.game_dir, &inst.name, &sanitized)
+        {
+            notes.push(format!("写入实例 {} 配置失败: {e}", inst.name));
+        }
+    }
+
+    // 4. 存档：整目录替换（冲突已在上层裁决）
+    let save_ids: Vec<String> = entries
+        .iter()
+        .filter_map(|p| p.strip_prefix(P_SAVES_PREFIX))
+        .filter_map(|rest| rest.split('/').next())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    for id in save_ids {
+        let Some(inst) = ctx.instances.get_by_id(&id) else {
+            notes.push(format!("实例 {id} 不在本机，跳过存档"));
+            continue;
+        };
+        let Some(target) = super::snapshot::saves_dir(&inst) else {
+            notes.push(format!("实例 {} 的存档目录无法解析，跳过", inst.name));
+            continue;
+        };
+        let staged = unpacked_dir.join(P_SAVES_PREFIX).join(&id);
+        if !staged.is_dir() {
+            continue;
+        }
+        if ctx.running_instance_ids.iter().any(|r| r == &id) {
+            notes.push(format!("实例 {} 正在运行，跳过存档恢复", inst.name));
+            continue;
+        }
+        batch.dir_replaces.push((target, staged));
+    }
+
+    // 目标根：允许写本机数据目录与各实例游戏目录
+    let game_roots: Vec<PathBuf> = ctx
+        .instances
+        .get_all()
+        .iter()
+        .flat_map(|i| {
+            let root = crate::services::instance_config::resolve_game_root(&i.game_dir);
+            let version = crate::services::instance_config::version_dir(&i.game_dir, &i.name);
+            std::iter::once(root).chain(version)
+        })
+        .collect();
+
+    let mut warnings = super::journal::apply(batch, &base, &game_roots)?;
+    warnings.extend(notes);
+    Ok(warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 包内出现未知条目时必须只提示、不当作错误，也不能把它写进本机。
+    #[test]
+    fn unknown_entries_are_skipped_with_a_note() {
+        let dir = std::env::temp_dir().join(format!("qmx-sync-plan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let instances = crate::services::instance::InstanceService::new_for_test(&dir);
+        let ctx = SyncContext {
+            instances: &instances,
+            running_instance_ids: &[],
+        };
+        // 包里只有未知条目：不应产生任何写入，也不应报错。
+        let result = execute(&ctx, &dir, &["mystery/thing.json".to_string()]);
+        let warnings = result.expect("未知条目不应让整次恢复失败");
+        assert!(
+            warnings.iter().any(|w| w.contains("未知条目")),
+            "应给出未知条目提示，实际：{warnings:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,378 @@
+// Copyright (C) 2026 Qomicex Launcher Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! 同步任务表：`POST /sync/run` 立即返回 `taskId`，前端轮询进度。
+//!
+//! 与 `services/export_tracker.rs` 同口径：
+//! - 任务跑在**独立线程 + 独立 tokio runtime** 上：打包（Deflated 压缩）与
+//!   存档 IO 都是阻塞操作，跑在主 runtime 的 worker 上会冻结 HTTP 处理。
+//! - 终态任务只保留最近 N 个（超出淘汰最老）。
+//! - 取消用 `AtomicBool`，在阶段边界与逐文件处检查。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use serde::Serialize;
+
+use crate::services::instance::InstanceService;
+use crate::services::sync::provider::SyncProvider;
+use crate::services::sync::runner::{self, Resolution, RunParams, RunResult};
+use crate::services::sync::{config, SyncConfig, SyncContext};
+
+/// 保留的最多终态任务数。
+const MAX_RETAINED_TASKS: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskStatus {
+    Running,
+    Completed,
+    /// 有未裁决冲突：任务结束，等用户裁决后再跑一次。
+    Conflict,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSnapshot {
+    pub task_id: String,
+    pub provider_id: String,
+    pub status: TaskStatus,
+    /// 阶段：index / download / unpack / apply / pack / upload / commit。
+    pub stage: String,
+    pub percent: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pulled: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchanged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// 有冲突时的冲突单位列表（`path` 即裁决用的 `unit`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<ConflictSummary>,
+    /// 预检模式下的逐单位动作清单。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionSummary {
+    pub unit: String,
+    /// `push` / `pull` / `inSync` / `conflict`。
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictSummary {
+    pub unit: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub local_sha256: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_sha256: String,
+}
+
+struct Task {
+    task_id: String,
+    provider_id: String,
+    status: TaskStatus,
+    stage: String,
+    percent: f64,
+    current_file: Option<String>,
+    error: Option<String>,
+    pushed: Option<String>,
+    pulled: Option<String>,
+    unchanged: Option<bool>,
+    warnings: Vec<String>,
+    conflicts: Vec<ConflictSummary>,
+    actions: Vec<ActionSummary>,
+    created_at: Instant,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Task {
+    fn snapshot(&self) -> TaskSnapshot {
+        TaskSnapshot {
+            task_id: self.task_id.clone(),
+            provider_id: self.provider_id.clone(),
+            status: self.status,
+            stage: self.stage.clone(),
+            percent: self.percent,
+            current_file: self.current_file.clone(),
+            error: self.error.clone(),
+            pushed: self.pushed.clone(),
+            pulled: self.pulled.clone(),
+            unchanged: self.unchanged,
+            warnings: self.warnings.clone(),
+            conflicts: self.conflicts.clone(),
+            actions: self.actions.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct SyncTaskManager {
+    tasks: Mutex<HashMap<String, Arc<Mutex<Task>>>>,
+}
+
+/// 启动一次同步任务所需的全部输入。
+pub struct StartSync<'a> {
+    pub provider_id: String,
+    pub provider: Arc<dyn SyncProvider>,
+    pub cfg: SyncConfig,
+    pub direction: config::Direction,
+    pub include_saves: bool,
+    pub only_when_changed: bool,
+    pub keep_snapshots: u32,
+    pub resolutions: Vec<Resolution>,
+    pub auto: bool,
+    /// 预检模式（只读）。
+    pub dry_run: bool,
+    pub instances: &'a Arc<InstanceService>,
+    pub running_instance_ids: Vec<String>,
+}
+
+impl SyncTaskManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 创建并启动任务，立即返回 taskId。
+    pub fn start(&self, input: StartSync<'_>) -> String {
+        let task_id = format!("{:x}", uuid::Uuid::new_v4());
+        let task = Arc::new(Mutex::new(Task {
+            task_id: task_id.clone(),
+            provider_id: input.provider_id.clone(),
+            status: TaskStatus::Running,
+            stage: "index".to_string(),
+            percent: 0.0,
+            current_file: None,
+            error: None,
+            pushed: None,
+            pulled: None,
+            unchanged: None,
+            warnings: Vec::new(),
+            conflicts: Vec::new(),
+            actions: Vec::new(),
+            created_at: Instant::now(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        }));
+
+        {
+            let mut map = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+            map.insert(task_id.clone(), task.clone());
+            trim(&mut map);
+        }
+
+        let worker_task = task.clone();
+        let instances = input.instances.clone();
+        let work = crate::services::sync::work_dir(&task_id);
+        let task_id_c = task_id.clone();
+
+        std::thread::spawn(move || {
+            let cancel = worker_task
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .cancel
+                .clone();
+            let ctx = SyncContext {
+                instances: &instances,
+                running_instance_ids: &input.running_instance_ids,
+            };
+            let mut progress =
+                |stage: crate::services::sync::Stage, pct: f64, file: Option<String>| {
+                    let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
+                    t.stage = stage.as_str().to_string();
+                    t.percent = pct.clamp(0.0, 100.0);
+                    t.current_file = file;
+                };
+            let params = RunParams {
+                provider_id: &input.provider_id,
+                direction: input.direction,
+                include_saves: input.include_saves,
+                only_when_changed: input.only_when_changed,
+                keep_snapshots: input.keep_snapshots,
+                resolutions: input.resolutions,
+                auto: input.auto,
+                dry_run: input.dry_run,
+            };
+
+            let result = runner::run(
+                input.provider.as_ref(),
+                &ctx,
+                &input.cfg,
+                params,
+                &work,
+                &cancel,
+                &mut progress,
+            );
+
+            let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
+            match result {
+                Ok(RunResult::Done(outcome)) => {
+                    t.status = TaskStatus::Completed;
+                    t.stage = "done".to_string();
+                    t.percent = 100.0;
+                    t.pushed = outcome.pushed;
+                    t.pulled = outcome.pulled;
+                    t.unchanged = Some(outcome.unchanged);
+                    t.warnings = outcome.warnings;
+                }
+                Ok(RunResult::Conflicts(items)) => {
+                    t.status = TaskStatus::Conflict;
+                    t.stage = "conflict".to_string();
+                    t.percent = 100.0;
+                    t.conflicts = items
+                        .into_iter()
+                        .map(|c| ConflictSummary {
+                            unit: c.path,
+                            kind: c.kind.to_string(),
+                            local_sha256: c.local_sha256,
+                            remote_sha256: c.remote_sha256,
+                        })
+                        .collect();
+                }
+                Ok(RunResult::Preview(report)) => {
+                    t.status = TaskStatus::Completed;
+                    t.stage = "preview".to_string();
+                    t.percent = 100.0;
+                    t.conflicts = report
+                        .conflicts
+                        .into_iter()
+                        .map(|c| ConflictSummary {
+                            unit: c.path,
+                            kind: c.kind.to_string(),
+                            local_sha256: c.local_sha256,
+                            remote_sha256: c.remote_sha256,
+                        })
+                        .collect();
+                    t.actions = report
+                        .actions
+                        .into_iter()
+                        .map(|(unit, d)| ActionSummary {
+                            unit,
+                            action: match d {
+                                crate::services::sync::baseline::Decision::Push => "push",
+                                crate::services::sync::baseline::Decision::Pull => "pull",
+                                crate::services::sync::baseline::Decision::InSync => "inSync",
+                                crate::services::sync::baseline::Decision::Conflict => "conflict",
+                            }
+                            .to_string(),
+                        })
+                        .collect();
+                }
+                Err(e) if e == crate::services::sync::CANCELLED => {
+                    t.status = TaskStatus::Cancelled;
+                    t.stage = "cancelled".to_string();
+                }
+                Err(e) => {
+                    t.status = TaskStatus::Failed;
+                    t.error = Some(e);
+                }
+            }
+            drop(t);
+            crate::services::sync::cleanup_work_dir(&task_id_c);
+        });
+
+        task_id
+    }
+
+    pub fn get(&self, task_id: &str) -> Option<TaskSnapshot> {
+        let map = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(task_id)
+            .map(|t| t.lock().unwrap_or_else(|p| p.into_inner()).snapshot())
+    }
+
+    /// 取消；任务不存在返回 false。
+    pub fn cancel(&self, task_id: &str) -> bool {
+        let map = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        match map.get(task_id) {
+            Some(t) => {
+                t.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .cancel
+                    .store(true, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 是否有任务在跑。
+    pub fn any_running(&self) -> bool {
+        let map = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        map.values()
+            .any(|t| t.lock().unwrap_or_else(|p| p.into_inner()).status == TaskStatus::Running)
+    }
+}
+
+/// 淘汰最老终态任务（运行中的不动）。
+fn trim(map: &mut HashMap<String, Arc<Mutex<Task>>>) {
+    while map.len() > MAX_RETAINED_TASKS {
+        let oldest = map
+            .iter()
+            .filter(|(_, t)| {
+                t.lock().unwrap_or_else(|p| p.into_inner()).status != TaskStatus::Running
+            })
+            .min_by_key(|(_, t)| t.lock().unwrap_or_else(|p| p.into_inner()).created_at)
+            .map(|(k, _)| k.clone());
+        match oldest {
+            Some(key) => {
+                map.remove(&key);
+            }
+            None => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_keeps_running_tasks_and_limits_terminal() {
+        let mut map: HashMap<String, Arc<Mutex<Task>>> = HashMap::new();
+        let make = |id: &str, status: TaskStatus| {
+            Arc::new(Mutex::new(Task {
+                task_id: id.to_string(),
+                provider_id: "p".into(),
+                status,
+                stage: "index".into(),
+                percent: 0.0,
+                current_file: None,
+                error: None,
+                pushed: None,
+                pulled: None,
+                unchanged: None,
+                warnings: vec![],
+                conflicts: vec![],
+                actions: vec![],
+                created_at: Instant::now(),
+                cancel: Arc::new(AtomicBool::new(false)),
+            }))
+        };
+        map.insert("running".into(), make("running", TaskStatus::Running));
+        for i in 0..MAX_RETAINED_TASKS {
+            map.insert(
+                format!("t{i}"),
+                make(&format!("t{i}"), TaskStatus::Completed),
+            );
+        }
+        assert_eq!(map.len(), MAX_RETAINED_TASKS + 1);
+
+        trim(&mut map);
+        assert!(map.len() <= MAX_RETAINED_TASKS);
+        assert!(map.contains_key("running"), "运行中的任务不得被淘汰");
+    }
+}

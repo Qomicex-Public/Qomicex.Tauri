@@ -1,0 +1,234 @@
+// Copyright (C) 2026 Qomicex Launcher Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! 三方比较基线（`QML/sync-state.json`）。
+//!
+//! 每个同步目标各自一份基线：记录「上次**成功**同步时，这个目标与本机都认同的
+//! 内容指纹」。有了它才能区分：
+//!
+//! | 本地 | 远端 | 基线 | 结论 |
+//! |---|---|---|---|
+//! | 变 | 未变 | — | 推送 |
+//! | 未变 | 变 | — | 拉取 |
+//! | 变 | 变 | 与本地相同 | 拉取（远端更新，本地没动） |
+//! | 变 | 变 | 与远端相同 | 推送 |
+//! | 变 | 变 | 都不同 | **冲突** |
+//! | 新增 | 不存在 | 不存在 | 推送 |
+//!
+//! 没有基线（首次同步）时无法判断「谁改的」，只能按配置的方向决策。
+//! 首次同步的**两边都有且内容不同**一律报冲突 —— 这正是新机器首次接入的形态：
+//! 本机有默认配置，云端有旧机器的配置。此前尝试「首次一律远端优先」，结果是
+//! 任何误判都会静默覆盖一端；交给用户选一次只需要几秒，代价远小于丢数据。
+//! 只有「一边有、另一边完全没有」（新增文件）才按方向自动处理。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::paths;
+
+/// 单个目标、单个文件的基线指纹。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaselineEntry {
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// 单个目标的基线。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderBaseline {
+    /// 路径 → 指纹。路径与包内路径同口径（`/` 分隔）。
+    pub entries: BTreeMap<String, BaselineEntry>,
+    /// 该基线最后一次成功同步时间。
+    pub synced_at: Option<String>,
+}
+
+/// 全部目标的基线。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StateFile {
+    /// 目标 id → 基线。
+    pub providers: BTreeMap<String, ProviderBaseline>,
+}
+
+impl StateFile {
+    pub fn provider(&self, id: &str) -> Option<&ProviderBaseline> {
+        self.providers.get(id)
+    }
+
+    pub fn set_provider(&mut self, id: &str, baseline: ProviderBaseline) {
+        self.providers.insert(id.to_string(), baseline);
+    }
+
+    pub fn forget_provider(&mut self, id: &str) {
+        self.providers.remove(id);
+    }
+}
+
+/// 单个文件的合并判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Decision {
+    /// 本地有、远端没有（或远端未变而本地变）→ 推上去。
+    Push,
+    /// 远端有、本地没有（或本地未变而远端变）→ 拉下来。
+    Pull,
+    /// 两边一致，无需动作。
+    InSync,
+    /// 两边都改过且分叉 → 交给用户裁决。
+    Conflict,
+}
+
+/// 纯函数：按三方指纹给出判定。抽出来单测全部 8 种组合。
+///
+/// `baseline` 为 `None` 表示首次同步（没有历史锚点）。
+pub fn decide(
+    local: Option<&BaselineEntry>,
+    remote: Option<&BaselineEntry>,
+    baseline: Option<&BaselineEntry>,
+) -> Decision {
+    match (local, remote) {
+        (None, None) => Decision::InSync,
+        (Some(l), Some(r)) if l.sha256 == r.sha256 => Decision::InSync,
+        (Some(_), None) => match baseline {
+            // 基线里本来就没有：本地新增 → 推。基线里有（远端被删）→ 视为冲突：
+            // 远端删除也是用户的动作，不该被本地的旧文件静默复活。
+            None => Decision::Push,
+            Some(_) => Decision::Conflict,
+        },
+        (None, Some(_)) => match baseline {
+            None => Decision::Pull,
+            Some(_) => Decision::Conflict,
+        },
+        (Some(l), Some(r)) => {
+            let Some(b) = baseline else {
+                // 首次同步两边都有同路径但内容不同：无法判定谁更新，交用户裁决。
+                return Decision::Conflict;
+            };
+            let local_changed = l.sha256 != b.sha256;
+            let remote_changed = r.sha256 != b.sha256;
+            match (local_changed, remote_changed) {
+                (true, false) => Decision::Push,
+                (false, true) => Decision::Pull,
+                (false, false) => Decision::InSync,
+                (true, true) => Decision::Conflict,
+            }
+        }
+    }
+}
+
+pub fn load() -> StateFile {
+    let path = paths::state_path();
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return StateFile::default();
+    };
+    match serde_json::from_str(&content) {
+        Ok(state) => state,
+        Err(e) => {
+            // 基线只是加速/判定的锚点，损坏时退回「首次同步」语义比拦住用户更安全
+            // （首次同步的双向模式是远端优先，不会覆盖云端）。
+            tracing::warn!(error = %e, "同步基线解析失败，按首次同步处理");
+            StateFile::default()
+        }
+    }
+}
+
+pub fn save(state: &StateFile) -> std::io::Result<()> {
+    let path = paths::state_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(state)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    match std::fs::rename(&tmp, &path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(hash: &str) -> BaselineEntry {
+        BaselineEntry {
+            sha256: hash.to_string(),
+            size: hash.len() as u64,
+        }
+    }
+
+    #[test]
+    fn identical_content_is_in_sync() {
+        let a = entry("aaa");
+        assert_eq!(decide(Some(&a), Some(&a), None), Decision::InSync);
+    }
+
+    #[test]
+    fn absent_on_both_sides_is_in_sync() {
+        assert_eq!(decide(None, None, None), Decision::InSync);
+    }
+
+    #[test]
+    fn new_local_file_pushes() {
+        let l = entry("aaa");
+        assert_eq!(decide(Some(&l), None, None), Decision::Push);
+    }
+
+    #[test]
+    fn new_remote_file_pulls() {
+        let r = entry("bbb");
+        assert_eq!(decide(None, Some(&r), None), Decision::Pull);
+    }
+
+    #[test]
+    fn local_only_change_pushes() {
+        let base = entry("old");
+        let l = entry("new");
+        let r = entry("old");
+        assert_eq!(decide(Some(&l), Some(&r), Some(&base)), Decision::Push);
+    }
+
+    #[test]
+    fn remote_only_change_pulls() {
+        let base = entry("old");
+        let l = entry("old");
+        let r = entry("new");
+        assert_eq!(decide(Some(&l), Some(&r), Some(&base)), Decision::Pull);
+    }
+
+    #[test]
+    fn both_changed_diverging_is_conflict() {
+        let base = entry("old");
+        let l = entry("new-l");
+        let r = entry("new-r");
+        assert_eq!(decide(Some(&l), Some(&r), Some(&base)), Decision::Conflict);
+    }
+
+    #[test]
+    fn first_sync_with_different_content_is_conflict() {
+        let l = entry("aaa");
+        let r = entry("bbb");
+        assert_eq!(decide(Some(&l), Some(&r), None), Decision::Conflict);
+    }
+
+    #[test]
+    fn remote_deletion_while_local_changed_is_conflict() {
+        // 远端删了、本地有内容且基线里有该文件：不能静默复活远端删除的项。
+        let base = entry("aaa");
+        let l = entry("aaa");
+        assert_eq!(decide(Some(&l), None, Some(&base)), Decision::Conflict);
+    }
+
+    #[test]
+    fn local_deletion_while_remote_untouched_is_conflict() {
+        let base = entry("aaa");
+        let r = entry("aaa");
+        assert_eq!(decide(None, Some(&r), Some(&base)), Decision::Conflict);
+    }
+}

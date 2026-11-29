@@ -1,0 +1,567 @@
+// Copyright (C) 2026 Qomicex Launcher Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! 落盘日志与回滚（`QML/sync-journal.json` + `QML/sync-backup/<stamp>/`）。
+//!
+//! 恢复动作会**覆盖用户数据**（设置、实例清单、存档）。这里的规则与
+//! `services/modpack_update.rs` 的 journal 一致：
+//!
+//! 1. 写盘前把将被覆盖的东西搬进备份目录，并在 journal 里登记；
+//! 2. journal 先落盘（状态 `applying`），再动用户数据；
+//! 3. 任一步失败 → 按登记逆序还原；
+//! 4. 启动时发现 `applying`（上次被强杀）→ 自动回滚，不猜「也许写完了」。
+//!
+//! 备份用 `rename`（同卷内几乎瞬时）而不是复制：存档动辄几百 MB，复制一份
+//! 会让「恢复一次存档」的磁盘占用翻倍且耗时数分钟。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::paths;
+
+/// 单个待覆盖目标的备份记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalEntry {
+    /// 目标绝对路径（本机路径，journal 不上云）。
+    pub target: String,
+    /// 备份目录内的相对名（`file-0001` / `dir-0002`）。
+    pub backup_name: String,
+    /// 目标原来是否存在。不存在表示「本次新增」，回滚时要删除。
+    pub existed: bool,
+    /// 目标是目录还是文件。
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JournalStatus {
+    /// 正在写用户数据。
+    Applying,
+    /// 全部写成功。
+    Applied,
+    /// 已回滚。
+    RolledBack,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Journal {
+    pub version: u32,
+    pub stamp: String,
+    pub status: JournalStatus,
+    pub created_at: String,
+    pub entries: Vec<JournalEntry>,
+}
+
+pub const JOURNAL_VERSION: u32 = 1;
+
+impl Journal {
+    fn new(stamp: &str) -> Self {
+        Self {
+            version: JOURNAL_VERSION,
+            stamp: stamp.to_string(),
+            status: JournalStatus::Applying,
+            created_at: chrono::Local::now().to_rfc3339(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+pub fn backup_dir(stamp: &str) -> PathBuf {
+    paths::backup_root().join(stamp)
+}
+
+pub fn load() -> Option<Journal> {
+    let raw = std::fs::read_to_string(paths::journal_path()).ok()?;
+    match serde_json::from_str::<Journal>(&raw) {
+        Ok(j) => Some(j),
+        Err(e) => {
+            tracing::warn!(error = %e, "同步 journal 解析失败，忽略");
+            None
+        }
+    }
+}
+
+fn save(journal: &Journal) -> Result<(), String> {
+    let path = paths::journal_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(journal).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("写 journal 失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("替换 journal 失败: {e}"))
+}
+
+/// 清掉终态 journal（成功或已回滚）。
+pub fn clear() {
+    let _ = std::fs::remove_file(paths::journal_path());
+}
+
+/// 合法的回滚目标：必须在启动器数据目录或某个实例的游戏目录之下。
+///
+/// journal 是本机文件，篡改它已经需要本机写权限；这条校验是为了防止
+/// 「一份从别处拷来的 journal」把文件写到你没预期的位置。
+fn is_allowed_target(target: &Path, base: &Path, game_roots: &[PathBuf]) -> bool {
+    if target.starts_with(base) {
+        return true;
+    }
+    game_roots.iter().any(|root| target.starts_with(root))
+}
+
+/// 应用一组「目标 → 内容」的写入操作，全程可回滚。
+///
+/// 目录替换用 `rename` 把已就绪的暂存目录搬到目标位置；文件写入走
+/// 「临时文件 + rename」保证目标不会出现半截内容。
+#[derive(Default)]
+pub struct WriteBatch {
+    /// 目录替换操作：目标目录 + 已就绪的新内容目录（同一卷，可 rename）。
+    pub dir_replaces: Vec<(PathBuf, PathBuf)>,
+    /// 文件写入操作：目标文件 + 内容。
+    pub file_writes: Vec<(PathBuf, Vec<u8>)>,
+}
+
+/// 应用写入；失败自动回滚。
+pub fn apply(
+    batch: WriteBatch,
+    base: &Path,
+    game_roots: &[PathBuf],
+) -> Result<Vec<String>, String> {
+    if batch.dir_replaces.is_empty() && batch.file_writes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stamp = paths::new_backup_stamp();
+    let backup = backup_dir(&stamp);
+    std::fs::create_dir_all(&backup).map_err(|e| format!("创建备份目录失败: {e}"))?;
+
+    let mut journal = Journal::new(&stamp);
+
+    // 1. 备份阶段：先把所有目标搬走，全部成功才继续。
+    //    任一备份失败直接返回，此时用户数据还没被动过。
+    let mut idx = 0usize;
+    for (target, staged) in &batch.dir_replaces {
+        let entry = backup_one(target, &backup, &mut idx, true)?;
+        journal.entries.push(entry);
+        let _ = staged; // 内容稍后 rename
+    }
+    for (target, _) in &batch.file_writes {
+        let entry = backup_one(target, &backup, &mut idx, false)?;
+        journal.entries.push(entry);
+    }
+    save(&journal)?;
+
+    // 2. 写入阶段：失败即回滚。
+    let result = (|| -> Result<Vec<String>, String> {
+        let mut warnings = Vec::new();
+        for (target, staged) in &batch.dir_replaces {
+            if !is_allowed_target(target, base, game_roots) {
+                return Err(format!("目标越界：{}", target.display()));
+            }
+            // 目标已被 backup_one 移走；把暂存目录 rename 到位。
+            if let Err(e) = std::fs::rename(staged, target) {
+                // 跨卷时 rename 会失败，退回递归复制。
+                copy_dir_recursive(staged, target).map_err(|e2| {
+                    format!(
+                        "写入目录 {} 失败: {e}; 复制重试也失败: {e2}",
+                        target.display()
+                    )
+                })?;
+                let _ = std::fs::remove_dir_all(staged);
+                warnings.push(format!("{} 跨卷复制完成", target.display()));
+            }
+        }
+        for (target, data) in &batch.file_writes {
+            if !is_allowed_target(target, base, game_roots) {
+                return Err(format!("目标越界：{}", target.display()));
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建目录 {} 失败: {e}", parent.display()))?;
+            }
+            let tmp = target.with_extension("syncpart");
+            std::fs::write(&tmp, data)
+                .map_err(|e| format!("写入 {} 失败: {e}", target.display()))?;
+            if let Err(e) = std::fs::rename(&tmp, target) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("替换 {} 失败: {e}", target.display()));
+            }
+        }
+        Ok(warnings)
+    })();
+
+    match result {
+        Ok(warnings) => {
+            journal.status = JournalStatus::Applied;
+            let _ = save(&journal);
+            clear();
+            prune_stale(&stamp);
+            Ok(warnings)
+        }
+        Err(e) => {
+            let rollback = rollback(&mut journal, base, game_roots);
+            let message = match rollback {
+                Ok(()) => format!("{e}（已回滚到同步前状态）"),
+                Err(re) => format!("{e}；回滚也失败：{re}（备份在 {}）", backup.display()),
+            };
+            Err(message)
+        }
+    }
+}
+
+/// 备份一个目标；不存在时只登记 `existed=false`，不造空文件。
+fn backup_one(
+    target: &Path,
+    backup: &Path,
+    idx: &mut usize,
+    is_dir: bool,
+) -> Result<JournalEntry, String> {
+    let name = format!("{}-{idx:04}", if is_dir { "dir" } else { "file" });
+    *idx += 1;
+    if !target.exists() {
+        return Ok(JournalEntry {
+            target: target.to_string_lossy().into_owned(),
+            backup_name: name,
+            existed: false,
+            is_dir,
+        });
+    }
+    let dest = backup.join(&name);
+    // rename 优先（同卷瞬时）；跨卷退回复制 + 删除。
+    if std::fs::rename(target, &dest).is_err() {
+        let copy = if is_dir {
+            copy_dir_recursive(target, &dest)
+        } else {
+            std::fs::create_dir_all(backup)
+                .map_err(|e| e.to_string())
+                .and_then(|_| {
+                    std::fs::copy(target, &dest)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                })
+        };
+        copy.map_err(|e| format!("备份 {} 失败: {e}", target.display()))?;
+        let _ = if is_dir {
+            std::fs::remove_dir_all(target)
+        } else {
+            std::fs::remove_file(target)
+        };
+    }
+    Ok(JournalEntry {
+        target: target.to_string_lossy().into_owned(),
+        backup_name: name,
+        existed: true,
+        is_dir,
+    })
+}
+
+/// 逆序还原。幂等：重复调用不会损坏数据（目标已还原就跳过）。
+pub fn rollback(journal: &mut Journal, base: &Path, game_roots: &[PathBuf]) -> Result<(), String> {
+    let backup = backup_dir(&journal.stamp);
+    let mut errors: Vec<String> = Vec::new();
+    for entry in journal.entries.iter().rev() {
+        let target = PathBuf::from(&entry.target);
+        if !is_allowed_target(&target, base, game_roots) {
+            errors.push(format!("回滚目标越界，已跳过：{}", entry.target));
+            continue;
+        }
+        if !entry.existed {
+            // 本次新增的：删掉就还原了。
+            let removed = if entry.is_dir {
+                std::fs::remove_dir_all(&target)
+            } else {
+                std::fs::remove_file(&target)
+            };
+            if let Err(e) = removed {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    errors.push(format!("删除 {} 失败: {e}", entry.target));
+                }
+            }
+            continue;
+        }
+        let source = backup.join(&entry.backup_name);
+        if !source.exists() {
+            errors.push(format!("备份缺失，无法还原：{}", entry.target));
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                errors.push(format!("创建 {} 失败: {e}", parent.display()));
+                continue;
+            }
+        }
+        // 先清掉半截写入，再放回备份。
+        let _ = if entry.is_dir {
+            std::fs::remove_dir_all(&target)
+        } else {
+            std::fs::remove_file(&target)
+        };
+        let moved = std::fs::rename(&source, &target).or_else(|_| {
+            if entry.is_dir {
+                copy_dir_recursive(&source, &target)
+            } else {
+                std::fs::copy(&source, &target)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+        });
+        if let Err(e) = moved {
+            errors.push(format!("还原 {} 失败: {e}", entry.target));
+        }
+    }
+
+    journal.status = JournalStatus::RolledBack;
+    let _ = save(journal);
+    if errors.is_empty() {
+        clear();
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// 启动自愈：上次进程被杀时可能停在 `Applying`。
+///
+/// 返回是否做过回滚。**只有** `Applying` 会被处理：`Applied` 残留的 journal
+/// 说明写盘成功了，只是没来得及清文件，直接清掉即可。
+pub fn recover_pending(base: &Path, game_roots: &[PathBuf]) -> Option<Result<(), String>> {
+    let mut journal = load()?;
+    match journal.status {
+        JournalStatus::Applying => {
+            tracing::warn!(
+                stamp = %journal.stamp,
+                entries = journal.entries.len(),
+                "发现未完成的同步写入，开始回滚"
+            );
+            Some(rollback(&mut journal, base, game_roots))
+        }
+        JournalStatus::Applied | JournalStatus::RolledBack => {
+            clear();
+            None
+        }
+    }
+}
+
+/// 只保留最近 5 次备份目录，避免每次同步都留一份陈旧副本。
+fn prune_stale(current_stamp: &str) {
+    const KEEP: usize = 5;
+    let root = paths::backup_root();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    // 目录名是 `YYYYMMDD-HHMMSS-mmm`，字典序即时间序；降序后保留最新 KEEP 个。
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name, e.path())
+        })
+        .collect();
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (name, path) in dirs.into_iter().skip(KEEP) {
+        if name == current_stamp {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+/// 递归复制目录（跨卷 rename 失败时的退路）。
+pub fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dest).map_err(|e| format!("创建 {} 失败: {e}", dest.display()))?;
+    let read =
+        std::fs::read_dir(source).map_err(|e| format!("读取 {} 失败: {e}", source.display()))?;
+    for entry in read.flatten() {
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        if meta.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)
+                .map_err(|e| format!("复制 {} → {} 失败: {e}", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::services::error_report::tests::ENV_LOCK;
+
+    struct HomeGuard {
+        old: Option<std::ffi::OsString>,
+    }
+
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(v) => std::env::set_var("QOMICEX_HOME", v),
+                None => std::env::remove_var("QOMICEX_HOME"),
+            }
+        }
+    }
+
+    fn with_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let old = std::env::var_os("QOMICEX_HOME");
+        std::env::set_var("QOMICEX_HOME", home);
+        let _restore = HomeGuard { old };
+        f()
+    }
+
+    fn temp_home(tag: &str) -> PathBuf {
+        let home =
+            std::env::temp_dir().join(format!("qmx-sync-journal-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    #[test]
+    fn apply_then_success_keeps_new_content() {
+        let home = temp_home("apply");
+        with_home(&home, || {
+            let target = home.join("QML").join("settings.json");
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"old").unwrap();
+
+            let batch = WriteBatch {
+                dir_replaces: vec![],
+                file_writes: vec![(target.clone(), b"new".to_vec())],
+            };
+            let warnings = apply(batch, &home, &[]).unwrap();
+            assert!(warnings.is_empty());
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            // 成功后 journal 应被清掉
+            assert!(load().is_none());
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn rollback_restores_file_content() {
+        let home = temp_home("rollback");
+        with_home(&home, || {
+            let target = home.join("QML").join("settings.json");
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"original").unwrap();
+
+            // 手工构造一次「写入后失败」的状态
+            let stamp = paths::new_backup_stamp();
+            let backup = backup_dir(&stamp);
+            std::fs::create_dir_all(&backup).unwrap();
+            std::fs::write(backup.join("file-0000"), b"original").unwrap();
+            let mut journal = Journal::new(&stamp);
+            journal.entries.push(JournalEntry {
+                target: target.to_string_lossy().into_owned(),
+                backup_name: "file-0000".to_string(),
+                existed: true,
+                is_dir: false,
+            });
+            save(&journal).unwrap();
+            std::fs::write(&target, b"half-written").unwrap();
+
+            rollback(&mut journal, &home, &[]).unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"original");
+            assert!(load().is_none());
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn rollback_removes_newly_created_targets() {
+        let home = temp_home("newfile");
+        with_home(&home, || {
+            let target = home.join("data").join("added.json");
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"created").unwrap();
+
+            let stamp = paths::new_backup_stamp();
+            std::fs::create_dir_all(backup_dir(&stamp)).unwrap();
+            let mut journal = Journal::new(&stamp);
+            journal.entries.push(JournalEntry {
+                target: target.to_string_lossy().into_owned(),
+                backup_name: "file-0000".to_string(),
+                existed: false,
+                is_dir: false,
+            });
+            rollback(&mut journal, &home, &[]).unwrap();
+            assert!(!target.exists(), "本次新增的文件应被删除");
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn rollback_refuses_targets_outside_allowed_roots() {
+        let home = temp_home("escape");
+        with_home(&home, || {
+            let outside = std::env::temp_dir().join("qmx-sync-should-not-exist.txt");
+            let stamp = paths::new_backup_stamp();
+            let backup = backup_dir(&stamp);
+            std::fs::create_dir_all(&backup).unwrap();
+            std::fs::write(backup.join("file-0000"), b"x").unwrap();
+
+            let mut journal = Journal::new(&stamp);
+            journal.entries.push(JournalEntry {
+                target: outside.to_string_lossy().into_owned(),
+                backup_name: "file-0000".to_string(),
+                existed: true,
+                is_dir: false,
+            });
+            let err = rollback(&mut journal, &home, &[]).unwrap_err();
+            assert!(err.contains("越界"));
+            assert!(!outside.exists());
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn recover_pending_rolls_back_applying_journal() {
+        let home = temp_home("recover");
+        with_home(&home, || {
+            let target = home.join("QML").join("x.json");
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"good").unwrap();
+
+            let stamp = paths::new_backup_stamp();
+            let backup = backup_dir(&stamp);
+            std::fs::create_dir_all(&backup).unwrap();
+            std::fs::write(backup.join("file-0000"), b"good").unwrap();
+            let mut journal = Journal::new(&stamp);
+            journal.entries.push(JournalEntry {
+                target: target.to_string_lossy().into_owned(),
+                backup_name: "file-0000".to_string(),
+                existed: true,
+                is_dir: false,
+            });
+            save(&journal).unwrap();
+            std::fs::write(&target, b"bad").unwrap();
+
+            let outcome = recover_pending(&home, &[]).expect("应发现待回滚 journal");
+            outcome.unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"good");
+            assert!(load().is_none());
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn applied_journal_is_discarded_not_rolled_back() {
+        let home = temp_home("applied");
+        with_home(&home, || {
+            let stamp = paths::new_backup_stamp();
+            std::fs::create_dir_all(backup_dir(&stamp)).unwrap();
+            let mut journal = Journal::new(&stamp);
+            journal.status = JournalStatus::Applied;
+            save(&journal).unwrap();
+
+            assert!(recover_pending(&home, &[]).is_none());
+            assert!(load().is_none());
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

@@ -230,7 +230,7 @@ async fn main() {
 
     // 离线账户皮肤服务：独立监听 127.0.0.1 动态端口，不依赖主 TCP 监听
     // （release 用 QOMICEX_NO_TCP=1 关掉主监听）。失败只影响皮肤，不阻断启动。
-    if let Err(error) = endpoints::local_yggdrasil::spawn(state, shutdown_rx.clone()).await {
+    if let Err(error) = endpoints::local_yggdrasil::spawn(state.clone(), shutdown_rx.clone()).await {
         tracing::warn!(%error, "本地 Yggdrasil 服务启动失败，离线账户自定义皮肤不可用");
     }
 
@@ -311,6 +311,22 @@ async fn main() {
         std::process::exit(1);
     }
     startup.ready(&listen);
+
+    // 同步调度器：读取 `QML/sync.json` 的计划，到点在后台起同步任务。
+    // 启动时先做一次 journal 自愈（回滚上次被强杀的写入），
+    // 因此必须在 `app_ready` 之后、进程退出之前运行。
+    {
+        let state = state.clone();
+        let sync_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            crate::services::sync::service::scheduler_loop(
+                state.sync.clone(),
+                state,
+                sync_shutdown,
+            )
+            .await;
+        });
+    }
 
     drop(app);
 
