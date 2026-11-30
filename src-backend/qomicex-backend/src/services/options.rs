@@ -303,14 +303,26 @@ pub fn ensure_lang(game_dir: &str, version: &str, isolated: bool, language: &str
     if language == "system" {
         return;
     }
+    // 值会原样写进 options.txt 的一行；只接受 MC 语言码字符集，
+    // 否则换行/冒号可注入任意选项行。
+    let minecraft_lang = to_minecraft_lang(language);
+    if !minecraft_lang
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        tracing::warn!(language, "非法游戏语言码，跳过 options.txt 写入");
+        return;
+    }
     let path = options_path(game_dir, version, isolated);
     let config = load_config(&path);
     if config.iter().any(|(k, _)| k == "lang") {
         return;
     }
     let mut config = config;
-    upsert(&mut config, "lang".to_string(), to_minecraft_lang(language));
-    let _ = save_config(&path, &config);
+    upsert(&mut config, "lang".to_string(), minecraft_lang);
+    if let Err(error) = save_config(&path, &config) {
+        tracing::warn!(path = %path.display(), %error, "写入 options.txt 游戏语言失败");
+    }
 }
 
 #[cfg(test)]
@@ -421,6 +433,23 @@ mod tests {
     fn ensure_lang_skips_system() {
         let dir = temp_game_dir();
         ensure_lang(dir.to_str().unwrap(), "1.20.1", true, "system");
+        assert!(!dir
+            .join("versions")
+            .join("1.20.1")
+            .join("options.txt")
+            .exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_rejects_injected_value() {
+        let dir = temp_game_dir();
+        ensure_lang(
+            dir.to_str().unwrap(),
+            "1.20.1",
+            true,
+            "zh-CN\nfov:2.0\nlang:en_us",
+        );
         assert!(!dir
             .join("versions")
             .join("1.20.1")
