@@ -43,13 +43,13 @@ function versionCacheKey(resourceId: string, gameVersion: string, loader: string
   return `${resourceId}|${gameVersion}|${loader.toLowerCase()}`
 }
 
-/** 按发布日期降序（最新在前）；无日期或日期非法时保持原位。 */
+/** 按发布日期降序（最新在前）；日期缺失/非法的版本排在最后。 */
 function sortByPublishedDesc(versions: ResourceVersion[]): ResourceVersion[] {
-  return [...versions].sort((a, b) => {
-    const ta = new Date(a.datePublished).getTime()
-    const tb = new Date(b.datePublished).getTime()
-    return tb - ta
-  })
+  const publishedTime = (v: ResourceVersion) => {
+    const t = new Date(v.datePublished).getTime()
+    return Number.isNaN(t) ? 0 : t
+  }
+  return [...versions].sort((a, b) => publishedTime(b) - publishedTime(a))
 }
 
 export default function ResourceInstallDialog({
@@ -133,6 +133,8 @@ export default function ResourceInstallDialog({
     if (cached) {
       setVersions(cached)
       setSelectedVersion(cached[0] ?? null)
+      // 上一次拉取可能被本次切换取消，它不会复位 loading，这里补上。
+      setLoadingVersions(false)
       return
     }
     setLoadingVersions(true)
