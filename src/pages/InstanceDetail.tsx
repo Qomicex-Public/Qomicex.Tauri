@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowUp, Ban, Bot, Box, Camera, Check, ChevronDown, Clipboard, CopyPlus, Database, Download, Eye, FileOutput, FolderOpen, Gamepad2, Info, Layers, LayoutList, List, ListChecks, MemoryStick, Monitor, Package, Pen, PenTool, Play, Plus, RotateCcw, RotateCw, Rows3, Save, Search, Server, Settings, ShieldCheck, SlidersHorizontal, SquareTerminal, Star, Sun, Trash2, TriangleAlert, User, Wifi, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Ban, Bot, Box, Camera, Check, ChevronDown, Clipboard, CopyPlus, Database, Download, Eye, FileOutput, FolderOpen, Gamepad2, ImagePlus, Info, Layers, LayoutList, List, ListChecks, MemoryStick, Monitor, Package, Pen, PenTool, Play, Plus, RotateCcw, RotateCw, Rows3, Save, Search, Server, Settings, ShieldCheck, SlidersHorizontal, SquareTerminal, Star, Sun, Trash2, TriangleAlert, User, Wifi, X } from 'lucide-react'
 import { ArrowUp as ArrowUpData, RotateCw as RotateCwData, Upload as UploadData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { SettingRow, SettingSection } from '../components/settings/SettingRow.tsx'
@@ -3064,6 +3064,8 @@ const INSTANCE_PATCH_FIELDS = new Set<string>([
   'gameWindowWidth',
   'gameWindowHeight',
   'processPriority',
+  'icon',
+  'iconData',
 ])
 
 /**
@@ -3102,6 +3104,16 @@ function toInstancePatch(field: string, value: unknown): InstancePatch | null {
     // undefined 代表“恢复默认 auto”：必须显式发 null 清除独立配置里的值。
     if (value === 'auto' || value === 'custom') return { memoryMode: value }
     return { memoryMode: null }
+  }
+  if (field === 'icon') {
+    // 只切显示来源，不动 iconData：选内置图标后仍可从「默认图标」切回图片。
+    const text = typeof value === 'string' ? value.trim() : ''
+    return { icon: text || null }
+  }
+  if (field === 'iconData') {
+    // 图片图标要显示出来必须清掉 icon：InstanceIcon 优先内置图标。
+    const text = typeof value === 'string' ? value.trim() : ''
+    return { icon: null, iconData: text || null }
   }
   if (value === undefined) return null
   return { [field]: value } as InstancePatch
@@ -3216,6 +3228,9 @@ export default function InstanceDetailPage() {
   const autoMemorySeqRef = useRef(0)
   /** 待提交的字段补丁：防抖期间连续修改多个字段也会合并，但每个字段仍是独立键。 */
   const pendingPatchRef = useRef<InstancePatch>({})
+  const iconFileRef = useRef<HTMLInputElement>(null)
+  /** 图标选择序号：解码完成时序号已变说明用户改选了别的图标，旧结果必须丢弃。 */
+  const iconPickSeqRef = useRef(0)
 
   // 切换实例时丢掉上一个实例的待提交补丁，避免防抖窗口内把 A 的改动提交到 B。
   useEffect(() => {
@@ -3223,6 +3238,7 @@ export default function InstanceDetailPage() {
     pendingPatchRef.current = {}
     saveSeqRef.current += 1
     autoMemorySeqRef.current += 1
+    iconPickSeqRef.current += 1
     setSaving(false)
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current)
@@ -3364,6 +3380,11 @@ export default function InstanceDetailPage() {
       const next = { ...f } as unknown as Record<string, unknown>
       const source = initial as unknown as Record<string, unknown>
       for (const k of fields) next[k as string] = source[k as string]
+      // 图标的来源是 icon + iconData 两个字段，重置 icon 时图片也必须一起回到初始值。
+      if (fields.includes('icon')) {
+        next.icon = source.icon
+        next.iconData = source.iconData
+      }
       return next as unknown as GameInstance
     })
     if (fields.includes('memoryMode')) {
@@ -3376,6 +3397,11 @@ export default function InstanceDetailPage() {
     for (const field of fields) {
       const p = toInstancePatch(field as string, source[field as string])
       if (p) Object.assign(patch, p)
+    }
+    // 图标章节重置回进入页面时的来源：只重置 icon 会留下本次上传的自定义图片。
+    if (fields.includes('icon')) {
+      iconPickSeqRef.current += 1
+      Object.assign(patch, { icon: initial.icon ?? null, iconData: initial.iconData ?? null })
     }
     queuePatch(patch)
     notify(t('instanceDetail.settingsTab.resetDone'), 'success')
@@ -3581,6 +3607,33 @@ export default function InstanceDetailPage() {
     const patch = toInstancePatch(field, value)
     if (patch) queuePatch(patch)
   }, [queuePatch])
+
+  /** 自定义图标：先缩到 128px PNG 再上传，避免把原图（可能几 MB）塞进 instances.json。 */
+  const handleIconFile = useCallback(async (file: File | undefined) => {
+    if (!file) return
+    if (file.size > 2 * 1024 * 1024) {
+      notify(t('instanceDetail.settingsTab.iconTooLarge'), 'error')
+      return
+    }
+    const seq = ++iconPickSeqRef.current
+    try {
+      const bitmap = await createImageBitmap(file)
+      // 等比中心裁剪成正方形：直接拉伸会把矩形图标压变形。
+      const side = Math.min(bitmap.width, bitmap.height)
+      const canvas = document.createElement('canvas')
+      canvas.width = 128
+      canvas.height = 128
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('canvas 2d context unavailable')
+      ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 128, 128)
+      bitmap.close()
+      if (seq !== iconPickSeqRef.current) return
+      update('iconData', canvas.toDataURL('image/png'))
+      update('icon', null)
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'error')
+    }
+  }, [notify, t, update])
 
   /** 自动内存：后端按实际模组数与系统内存推荐，切到 auto 并写入推荐值。 */
   const handleAutoMemory = useCallback(async () => {
@@ -3892,28 +3945,60 @@ export default function InstanceDetailPage() {
               <SettingSection title={t('instanceDetail.settingsTab.instanceName')} icon={<Settings className="h-4 w-4" />} action={<ResetButton fields={['name', 'icon', 'javaPath']} />}>
                 <SettingRow label={t('instanceDetail.settingsTab.instanceName')} control={<Input value={form.name} onChange={(e) => update('name', e.target.value)} />} />
                 <SettingRow label={t('instanceDetail.settingsTab.instanceIcon')} control={
-                  <div className="grid grid-cols-8 gap-2">
-                    {ICON_NAMES.map((name) => (
-                      <button
-                        key={name}
-                        type="button"
-                        onClick={async () => {
-                          if (!id) return
-                          try {
+                  <div>
+                    <div className="grid grid-cols-8 gap-2">
+                      <Tooltip content={t('instanceDetail.settingsTab.defaultIcon')}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            iconPickSeqRef.current += 1
+                            update('icon', null)
+                          }}
+                          className={cn(
+                            'flex items-center justify-center rounded-lg border p-1 transition-colors hover:border-muted-foreground/30',
+                            form.icon == null ? 'border-primary bg-primary/10' : 'border-transparent'
+                          )}
+                        >
+                          <InstanceIcon icon={null} iconData={form.iconData} loader={form.loader} className="h-8 w-8" />
+                        </button>
+                      </Tooltip>
+                      {ICON_NAMES.map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => {
+                            iconPickSeqRef.current += 1
                             update('icon', name)
-                            const updated = await updateInstance(id, { icon: name })
-                            setInstance(updated)
-                            cacheSet(`api-instance-${id}`, updated)
-                          } catch (e) { logError('instance.updateIcon', e) }
-                        }}
-                        className={cn(
-                          'flex items-center justify-center rounded-lg border p-1 transition-colors hover:border-muted-foreground/30',
-                          form.icon === name ? 'border-primary bg-primary/10' : 'border-transparent'
-                        )}
-                      >
-                        <InstanceIcon icon={name} className="h-8 w-8" />
-                      </button>
-                    ))}
+                          }}
+                          className={cn(
+                            'flex items-center justify-center rounded-lg border p-1 transition-colors hover:border-muted-foreground/30',
+                            form.icon === name ? 'border-primary bg-primary/10' : 'border-transparent'
+                          )}
+                        >
+                          <InstanceIcon icon={name} className="h-8 w-8" />
+                        </button>
+                      ))}
+                      <Tooltip content={t('instanceDetail.settingsTab.customIcon')}>
+                        <button
+                          type="button"
+                          onClick={() => iconFileRef.current?.click()}
+                          className="flex items-center justify-center rounded-lg border border-dashed border-border p-1 text-muted-foreground transition-colors hover:border-muted-foreground/30 hover:text-foreground"
+                        >
+                          <ImagePlus className="h-8 w-8 p-1" />
+                        </button>
+                      </Tooltip>
+                    </div>
+                    <input
+                      ref={iconFileRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0]
+                        e.target.value = ''
+                        void handleIconFile(file)
+                      }}
+                    />
                   </div>
                 } />
                 <SettingRow label={t('instanceDetail.settingsTab.gameVersion')} control={<Input value={form.gameVersion} disabled className="text-muted-foreground" />} />

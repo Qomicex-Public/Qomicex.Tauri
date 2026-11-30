@@ -288,9 +288,9 @@ export interface CreateInstanceRequest {
   gameWindowHeight?: number | null
   /** 进程优先级：null = 跟随全局 */
   processPriority?: string | null
-  icon?: string
+  icon?: string | null
   skipIntegrityCheck?: boolean
-  iconData?: string
+  iconData?: string | null
   modpackName?: string
   modpackVersion?: string
   modpackSummary?: string

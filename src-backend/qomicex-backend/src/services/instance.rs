@@ -607,6 +607,13 @@ impl InstanceService {
             non_blank(&old.icon),
             non_blank(&next.icon),
         );
+        // 与 icon 同组：用户清掉图片后，搬迁接管不能把旧目录的图片补回来。
+        track(
+            &mut cleared,
+            "iconData",
+            non_blank(&old.icon_data),
+            non_blank(&next.icon_data),
+        );
 
         track(
             &mut cleared,
@@ -3480,6 +3487,8 @@ mod tests {
         inst.skip_integrity_check = true;
         inst.is_hidden = true;
         inst.custom_group_ids = vec!["group".into()];
+        inst.icon = Some("Grass".into());
+        inst.icon_data = Some("data:image/png;base64,AAAA".into());
         let created = service.create(inst).unwrap();
 
         service
@@ -3491,6 +3500,8 @@ mod tests {
                 cur.is_hidden = false;
                 cur.version_isolation = None;
                 cur.custom_group_ids.clear();
+                cur.icon = None;
+                cur.icon_data = None;
             })
             .unwrap()
             .expect("clear patch");
@@ -3503,6 +3514,8 @@ mod tests {
             "isHidden",
             "versionIsolation",
             "customGroupIds",
+            "icon",
+            "iconData",
         ] {
             assert!(
                 cleared.iter().any(|k| k == key),
