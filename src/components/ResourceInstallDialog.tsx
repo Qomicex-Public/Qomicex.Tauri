@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState, useMemo, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Box, CheckCircle2, ChevronDown, Circle, Layers, RotateCw, Search } from 'lucide-react'
 import { Download as DownloadData, RotateCw as RotateCwData } from 'lucide'
@@ -41,6 +41,15 @@ const versionCache = new Map<string, ResourceVersion[]>()
 
 function versionCacheKey(resourceId: string, gameVersion: string, loader: string): string {
   return `${resourceId}|${gameVersion}|${loader.toLowerCase()}`
+}
+
+/** 按发布日期降序（最新在前）；无日期或日期非法时保持原位。 */
+function sortByPublishedDesc(versions: ResourceVersion[]): ResourceVersion[] {
+  return [...versions].sort((a, b) => {
+    const ta = new Date(a.datePublished).getTime()
+    const tb = new Date(b.datePublished).getTime()
+    return tb - ta
+  })
 }
 
 export default function ResourceInstallDialog({
@@ -115,16 +124,18 @@ export default function ResourceInstallDialog({
       ? (selectedInstance.loader || '').toLowerCase() || undefined
       : category === 'datapack' ? 'datapack' : undefined
     const key = versionCacheKey(resourceId, selectedInstance.gameVersion, loaderFilter || '')
-    const cached = versionCache.get(key)
-    if (cached) {
-      setVersions(cached)
-      return
-    }
-    setLoadingVersions(true)
+    // 切换实例会换掉版本列表：依赖选择与已选版本一并清空，随后默认选中最新版本（issue #409）。
     setSelectedVersion(null)
     setDeps([])
     setDepSelectedVersion({})
     setDepVersionOptions({})
+    const cached = versionCache.get(key)
+    if (cached) {
+      setVersions(cached)
+      setSelectedVersion(cached[0] ?? null)
+      return
+    }
+    setLoadingVersions(true)
     let cancelled = false
     ;(async () => {
       try {
@@ -134,17 +145,15 @@ export default function ResourceInstallDialog({
           loaderFilter
         )
         if (cancelled) return
-        versionCache.set(key, vlist)
-        setVersions(vlist)
+        const sorted = sortByPublishedDesc(vlist)
+        versionCache.set(key, sorted)
+        setVersions(sorted)
+        setSelectedVersion(sorted[0] ?? null)
       } catch { notify(t('dialogs.resourceInstall.versionsLoadFailed'), 'error') }
       if (!cancelled) setLoadingVersions(false)
     })()
     return () => { cancelled = true }
   }, [selectedInstance, resourceId, source, notify, initialVersion])
-
-  const versionOptions = useMemo(() => {
-    return [...versions].sort((a, b) => new Date(b.datePublished).getTime() - new Date(a.datePublished).getTime())
-  }, [versions])
 
   // 本资源在该实例里的已安装文件：安装时作为旧版本清理掉（先下载成功再删）。
   // 只有模组有可靠的远程 id；其它类型拿不到身份时不做猜测。
@@ -364,15 +373,15 @@ export default function ResourceInstallDialog({
             <Select
               value={selectedVersion?.id ?? ''}
               onChange={(val) => {
-                const v = versionOptions.find(x => x.id === val)
+                const v = versions.find(x => x.id === val)
                 setSelectedVersion(v ?? null)
               }}
             >
               <SelectOption value="">{t('dialogs.resourceInstall.selectVersionPlaceholder')}</SelectOption>
-              {versionOptions.length === 0 ? (
+              {versions.length === 0 ? (
                 <SelectOption value="" disabled>{t('dialogs.resourceInstall.noVersions')}</SelectOption>
               ) : (
-                versionOptions.map(v => (
+                versions.map(v => (
                   <SelectOption key={v.id} value={v.id}>{v.versionNumber}</SelectOption>
                 ))
               )}
