@@ -96,14 +96,16 @@ fn load_config(path: &Path) -> Vec<(String, String)> {
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
-        let sep = if line.contains('=') { '=' } else { ':' };
-        if let Some((key, value)) = line.split_once(sep) {
-            upsert(
-                &mut config,
-                key.trim().to_string(),
-                value.trim().to_string(),
-            );
-        }
+        // 取行内**最早**的分隔符：值里可能含 `=`（如 resourcePacks:["a=b.zip"]），
+        // 先优先 `=` 会把键截断，写回时破坏原行。
+        let Some(idx) = line.find(|c| c == '=' || c == ':') else {
+            continue;
+        };
+        upsert(
+            &mut config,
+            line[..idx].trim().to_string(),
+            line[idx + 1..].trim().to_string(),
+        );
     }
     config
 }
@@ -303,14 +305,26 @@ pub fn ensure_lang(game_dir: &str, version: &str, isolated: bool, language: &str
     if language == "system" {
         return;
     }
+    // 值会原样写进 options.txt 的一行；只接受 MC 语言码字符集，
+    // 否则换行/冒号可注入任意选项行。
+    let minecraft_lang = to_minecraft_lang(language);
+    if !minecraft_lang
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        tracing::warn!(language, "非法游戏语言码，跳过 options.txt 写入");
+        return;
+    }
     let path = options_path(game_dir, version, isolated);
     let config = load_config(&path);
     if config.iter().any(|(k, _)| k == "lang") {
         return;
     }
     let mut config = config;
-    upsert(&mut config, "lang".to_string(), to_minecraft_lang(language));
-    let _ = save_config(&path, &config);
+    upsert(&mut config, "lang".to_string(), minecraft_lang);
+    if let Err(error) = save_config(&path, &config) {
+        tracing::warn!(path = %path.display(), %error, "写入 options.txt 游戏语言失败");
+    }
 }
 
 #[cfg(test)]
@@ -372,5 +386,90 @@ mod tests {
         assert_eq!(to_minecraft_lang("zh-TW"), "zh_tw");
         assert_eq!(to_minecraft_lang("en"), "en_us");
         assert_eq!(to_minecraft_lang("ja-JP"), "ja_jp");
+    }
+
+    fn temp_game_dir() -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("qomicex-ensure-lang-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn ensure_lang_creates_options_with_lang() {
+        let dir = temp_game_dir();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", true, "zh-CN");
+        let options = dir.join("versions").join("1.20.1").join("options.txt");
+        assert_eq!(std::fs::read_to_string(&options).unwrap(), "lang:zh_cn\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_keeps_existing_lang() {
+        let dir = temp_game_dir();
+        let options = dir.join("versions").join("1.20.1").join("options.txt");
+        std::fs::create_dir_all(options.parent().unwrap()).unwrap();
+        std::fs::write(&options, "fov:0.5\nlang:en_gb\n").unwrap();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", true, "zh-CN");
+        assert_eq!(
+            std::fs::read_to_string(&options).unwrap(),
+            "fov:0.5\nlang:en_gb\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_appends_without_overwriting_existing_keys() {
+        let dir = temp_game_dir();
+        let options = dir.join("options.txt");
+        std::fs::write(&options, "fov:0.5\n").unwrap();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", false, "ja-JP");
+        assert_eq!(
+            std::fs::read_to_string(&options).unwrap(),
+            "fov:0.5\nlang:ja_jp\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_skips_system() {
+        let dir = temp_game_dir();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", true, "system");
+        assert!(!dir
+            .join("versions")
+            .join("1.20.1")
+            .join("options.txt")
+            .exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_rejects_injected_value() {
+        let dir = temp_game_dir();
+        ensure_lang(
+            dir.to_str().unwrap(),
+            "1.20.1",
+            true,
+            "zh-CN\nfov:2.0\nlang:en_us",
+        );
+        assert!(!dir
+            .join("versions")
+            .join("1.20.1")
+            .join("options.txt")
+            .exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_preserves_values_containing_separators() {
+        let dir = temp_game_dir();
+        let options = dir.join("options.txt");
+        std::fs::write(&options, "resourcePacks:[\"a=b.zip\"]\n").unwrap();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", false, "zh-CN");
+        assert_eq!(
+            std::fs::read_to_string(&options).unwrap(),
+            "resourcePacks:[\"a=b.zip\"]\nlang:zh_cn\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

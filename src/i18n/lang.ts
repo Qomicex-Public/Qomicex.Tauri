@@ -4,6 +4,9 @@
 // 语言解析纯函数（无 React 依赖，供 I18nProvider 与插件桥共用）
 import type { Lang } from './types.ts'
 
+/** localStorage 键：界面语言选择（I18nProvider 与启动请求共用）。 */
+export const LANG_STORAGE_KEY = 'qomicex-language'
+
 /** 可选项 = 具体语言 + 'system'（跟随系统，每次启动解析） */
 export type LangChoice = Lang | 'system'
 
@@ -44,4 +47,9 @@ export function resolveLang(raw: string | null | undefined): Lang {
   if (raw === 'system') return detectSystemLang()
   const v = raw === 'en' ? 'en-US' : raw
   return (SUPPORTED as string[]).includes(v ?? '') ? (v as Lang) : 'en-US'
+}
+
+/** 当前生效的界面语言（'system' 已按系统解析）。 */
+export function currentLang(): Lang {
+  return resolveLang(localStorage.getItem(LANG_STORAGE_KEY))
 }

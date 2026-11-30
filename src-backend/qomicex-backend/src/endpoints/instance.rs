@@ -352,6 +352,9 @@ struct LaunchInstanceRequest {
     window_height: Option<i32>,
     #[serde(default)]
     window_fullscreen: Option<bool>,
+    /// 前端解析后的界面语言（「跟随系统」已落成具体语言）；缺省回退 settings.language。
+    #[serde(default)]
+    language: Option<String>,
 }
 
 /// POST /api/instance/{id}/launch response (source: LaunchResultDto).
@@ -931,6 +934,7 @@ async fn launch_instance(
             window_width: None,
             window_height: None,
             window_fullscreen: None,
+            language: None,
         });
 
     // Resolve auth options from the (default or requested) stored account.
@@ -1024,6 +1028,9 @@ async fn launch_instance(
         req.window_height,
         req.window_fullscreen,
     );
+    let game_language = req
+        .language
+        .unwrap_or_else(|| crate::settings::load_settings().language);
     let cancel_flag = tracker.get_or_create_cancel(&instance_id);
 
     // Build a per-instance repair core rooted at this instance's game_dir (not
@@ -1217,7 +1224,7 @@ async fn launch_instance(
                 &game_dir,
                 &name,
                 version_isolation,
-                &crate::settings::load_settings().language,
+                &game_language,
             );
 
             // Determine required Java major version from the version JSON chain.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ApiError, get, post } from './client.ts'
+import { currentLang } from '../i18n/lang.ts'
 import type { ConnectorStatus, EasyTierStatus, NatTypeResult } from '../types/index.ts'
 
 /** 建房/加入房间涉及 easytier 启动（≤30s）与 P2P 打洞重试（~50s），
@@ -41,7 +42,8 @@ export interface HostWindowArgs {
 }
 
 export function hostByInstance(instanceId: string, windowArgs?: HostWindowArgs): Promise<{ status: string }> {
-  return post('/connector/host/instance', { instanceId, ...(windowArgs ?? {}) })
+  // 与普通启动同一口径：把端上解析后的语言交给后端，首次启动写 options.txt 用。
+  return post('/connector/host/instance', { instanceId, language: currentLang(), ...(windowArgs ?? {}) })
 }
 
 export function joinRoom(code: string): Promise<{ mcHost: string; mcPort: number }> {

@@ -874,6 +874,10 @@ async fn host_instance(
         req.window_height,
         req.window_fullscreen,
     );
+    // 与普通启动同一口径：端上已解析的语言优先（「跟随系统」不必后端再探测）。
+    let game_language = req
+        .language
+        .unwrap_or_else(|| crate::settings::load_settings().language);
 
     let conn = connector();
     {
@@ -983,6 +987,16 @@ async fn host_instance(
                         source: None,
                     })
                 } else {
+                    // 首次启动写游戏语言（与普通启动路径同一口径）。
+                    let isolation = instance_clone
+                        .version_isolation
+                        .unwrap_or_else(crate::settings::get_global_version_isolation);
+                    crate::services::options::ensure_lang(
+                        &instance_clone.game_dir,
+                        &instance_clone.name,
+                        isolation,
+                        &game_language,
+                    );
                     // 独显偏好/游戏模式必须在进程创建前就位（与普通启动路径同一口径）。
                     crate::services::hardware::prepare_launch(&java_path);
                     let launch_options = {
@@ -2616,6 +2630,9 @@ pub struct HostInstanceRequest {
     pub window_height: Option<i32>,
     #[serde(default)]
     pub window_fullscreen: Option<bool>,
+    /// 前端解析后的界面语言（「跟随系统」已落成具体语言）；缺省回退 settings.language。
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
