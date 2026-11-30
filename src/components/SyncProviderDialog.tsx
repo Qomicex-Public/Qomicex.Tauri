@@ -94,19 +94,14 @@ export function SyncProviderDialog({
       return
     }
 
-    // 编辑既有目标时，只填新密码不能丢掉已保存的用户名：
-    // 后端 `secrets::set` 是整条替换，缺用户名会让 Basic 认证直接失效。
-    // 因此把「服务端已存的用户名」作为默认值带上（用户改了就用新值）。
+    // 后端按字段合并：只覆盖本次提供的字段，未提供的保留原值。
+    // 因此这里只提交用户**真的填了**的字段，不要为了「保留用户名」而把
+    // 后端存的用户名回填再送回去（那等于把凭据明文在链路里多传一遍）。
     const secret: SyncSecretInput = {}
-    const savedUser = provider?.secret?.user?.trim() ?? ''
-    const effectiveUser = user.trim() || savedUser
-    if (effectiveUser) secret.user = effectiveUser
+    if (user.trim()) secret.user = user.trim()
     if (password) secret.password = password
     if (bearer.trim()) secret.bearer = bearer.trim()
-    // 三种情况要提交凭据：填了密码、填了令牌、或者用户名被改动过。
-    // 只看密码/令牌的话，「只改用户名」会被静默丢弃。
-    const userChanged = Boolean(user.trim()) && user.trim() !== savedUser
-    const hasSecretInput = userChanged || Boolean(password) || Boolean(bearer.trim())
+    const hasSecretInput = Object.keys(secret).length > 0
 
     onSubmit({
       name: name.trim(),

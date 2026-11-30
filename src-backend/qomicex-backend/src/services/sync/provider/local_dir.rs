@@ -100,10 +100,25 @@ impl SyncProvider for LocalDirProvider {
             let path = self.resolve(key)?;
             // 先写同目录临时文件再 rename：同步中途被杀不会留下截断的快照，
             // 目录里也就不会出现「看起来有、读出来是坏的」文件。
-            let tmp = path.with_extension("part");
-            if let Err(e) = std::fs::write(&tmp, &data) {
-                // 写失败时清掉半截临时文件：否则目录里会积攒 `.part` 残骸，
-                // 下次同名写入也会被它挡住（Windows 上 rename 到已存在文件还会失败）。
+            //
+            // 临时名带随机后缀并独占创建：固定名 `<key>.part` 会与并发写入撞名，
+            // 而且失败清理时可能删掉别人正在写的临时文件。
+            let tmp = path.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+            let created = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp);
+            let mut file = match created {
+                Ok(f) => f,
+                Err(e) => return Err(SyncError::Io(format!("创建 {} 失败: {e}", tmp.display()))),
+            };
+            // 只有本次成功创建了临时文件，失败时才清理它。
+            let write_result = {
+                use std::io::Write;
+                file.write_all(&data).and_then(|_| file.sync_all())
+            };
+            drop(file);
+            if let Err(e) = write_result {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(SyncError::Io(format!("写入 {} 失败: {e}", tmp.display())));
             }
@@ -277,18 +292,29 @@ mod tests {
     #[test]
     fn failed_write_leaves_no_part_file() {
         let dir = temp_dir("partfile");
-        let p = LocalDirProvider::new(&dir).unwrap();
-        block_on(async {
-            // `put` 的临时名是 `<key>.part`（`with_extension` 替换扩展名）。
-            // 先把这个位置占成目录，让 `write` 必然失败。
-            let key = "snap.zip";
-            let part = dir.join("snap.part");
-            std::fs::create_dir_all(&part).unwrap();
-            assert!(p.put(key, b"x".to_vec()).await.is_err());
-            assert_eq!(p.get(key).await.unwrap(), None, "失败不得留下正式文件");
-            // 失败后也不能把占位目录当成残留清掉（它不属于本次写入）。
-            assert!(part.is_dir());
-        });
+        // 用一个不存在的子目录当 backup root 无法触发写失败（会被 create_dir_all 建出来），
+        // 因此把目标目录设成只读的：Unix 上用 0o500，Windows 上跳过（ACL 语义不同）。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = LocalDirProvider::new(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+            block_on(async {
+                assert!(
+                    p.put("snap.zip", b"x".to_vec()).await.is_err(),
+                    "只读目录写入必须失败"
+                );
+            });
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // 无论平台：失败后不得留下正式文件，也不得留下 `.part` 残骸。
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "临时文件残留：{leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

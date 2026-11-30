@@ -12,7 +12,7 @@
 //! （不含存活过滤/摘除；终态写入与结算统一由 `crash_watcher` 处理）；
 //! `Stop` 取消 + 杀进程 + 清进度；`CancelAndRemove` 置取消信号并清进度。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -85,6 +85,11 @@ pub struct LaunchTracker {
     progress: Mutex<HashMap<String, LaunchProgress>>,
     states: Mutex<HashMap<String, ProcessState>>,
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// 启动门：同步在替换某个实例的存档期间持有它，阻止该实例启动。
+    ///
+    /// 逐实例而不是全局：同步一个实例不该拦住用户启动另一个。
+    /// 用集合而非 `Mutex<()>` 是为了只锁涉及的实例（一次同步通常只动一两个）。
+    launch_gate: Mutex<HashSet<String>>,
 }
 
 impl Default for LaunchTracker {
@@ -99,7 +104,31 @@ impl LaunchTracker {
             progress: Mutex::new(HashMap::new()),
             states: Mutex::new(HashMap::new()),
             cancels: Mutex::new(HashMap::new()),
+            launch_gate: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// 阻塞某个实例的启动，直到返回的守卫被丢弃。
+    ///
+    /// 调用方必须在**检查运行状态之后、写档之前**取得它，并在写入完成后再释放；
+    /// 只在写之前检查一次状态留不住窗口（检查完用户照样能点启动）。
+    pub fn block_launch(&self, instance_id: &str) -> LaunchBlockGuard<'_> {
+        self.launch_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(instance_id.to_string());
+        LaunchBlockGuard {
+            tracker: self,
+            instance_id: instance_id.to_string(),
+        }
+    }
+
+    /// 该实例当前是否被同步阻塞启动。
+    pub fn is_launch_blocked(&self, instance_id: &str) -> bool {
+        self.launch_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(instance_id)
     }
 
     /// 记录运行中的进程（对应源 `Track`）。
@@ -217,6 +246,22 @@ impl LaunchTracker {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(instance_id);
+    }
+}
+
+/// `block_launch` 返回的守卫：丢弃时解除对该实例的启动阻塞。
+pub struct LaunchBlockGuard<'a> {
+    tracker: &'a LaunchTracker,
+    instance_id: String,
+}
+
+impl Drop for LaunchBlockGuard<'_> {
+    fn drop(&mut self) {
+        self.tracker
+            .launch_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.instance_id);
     }
 }
 

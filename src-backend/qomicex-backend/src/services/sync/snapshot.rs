@@ -111,21 +111,40 @@ pub fn build_package(
 
     // 实时查询运行状态：从排队到真正打包之间用户可能刚启动了游戏，
     // 此刻的存档可能正被写入。
-    let running: Vec<String> = ctx
-        .instances
-        .get_all()
-        .into_iter()
-        .map(|i| i.id)
-        .filter(|id| (ctx.is_running)(id))
+    //
+    // 判定按**存档目录**而不是实例 id：多个实例可能共用同一个存档目录
+    // （非隔离模式都落在 `{gameDir}/saves`），只要有一个实例在运行，
+    // 那个目录就不能打包。
+    let instances = ctx.instances.get_all();
+    let running_dirs: Vec<std::path::PathBuf> = instances
+        .iter()
+        .filter(|i| (ctx.is_running)(&i.id))
+        .filter_map(super::snapshot::saves_dir)
         .collect();
-    let selection = select_saves_instances(cfg, &running, include_saves);
+    let mut selection = select_saves_instances(cfg, &[], include_saves);
+    // 再按目录过滤一遍：把「存档目录正被运行中实例占用」的实例挪到 skipped。
+    if !running_dirs.is_empty() {
+        let mut still_included = Vec::new();
+        for id in std::mem::take(&mut selection.included) {
+            let blocked = instances
+                .iter()
+                .find(|i| i.id == id)
+                .and_then(super::snapshot::saves_dir)
+                .is_some_and(|dir| running_dirs.iter().any(|r| r == &dir));
+            if blocked {
+                selection.skipped_running.push(id);
+            } else {
+                still_included.push(id);
+            }
+        }
+        selection.included = still_included;
+    }
     if !selection.skipped_running.is_empty() {
         tracing::info!(
             skipped = ?selection.skipped_running,
-            "同步跳过运行中实例的存档"
+            "同步跳过运行中实例（或其存档目录）的存档"
         );
     }
-    let instances = ctx.instances.get_all();
 
     // 收集「包内路径 → 内容」，内容为 None 表示直接读磁盘文件（存档）。
     let mut entries: Vec<(String, Content)> = Vec::new();

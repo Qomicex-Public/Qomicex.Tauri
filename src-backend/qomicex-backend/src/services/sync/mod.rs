@@ -52,6 +52,8 @@ pub struct SyncContext<'a> {
     pub instances: &'a InstanceService,
     /// 查询某个实例当前是否在运行。
     pub is_running: &'a dyn Fn(&str) -> bool,
+    /// 启动门：恢复存档期间阻塞对应实例启动。`None` 表示不做协调（测试用）。
+    pub launch_tracker: Option<&'a crate::services::launch_tracker::LaunchTracker>,
 }
 
 impl SyncContext<'_> {

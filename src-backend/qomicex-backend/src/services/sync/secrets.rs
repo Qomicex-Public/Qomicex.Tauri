@@ -129,6 +129,34 @@ pub fn get(provider_id: &str) -> Option<Secret> {
     read_store().remove(provider_id)
 }
 
+/// 按字段合并写入：只覆盖调用方**明确提供**的字段，未提供的保留原值。
+///
+/// 这是编辑场景的正确语义：用户只填新密码时不能丢掉已存用户名，也不该为了
+/// 保留用户名而把密码明文回传给前端再送回来。合并在锁内完成，避免
+/// 「读到旧值 → 另一个请求写入 → 覆盖」的丢失更新。
+pub struct SecretPatch {
+    pub user: Option<String>,
+    pub password: Option<String>,
+    pub bearer: Option<String>,
+}
+
+pub fn merge_set(provider_id: &str, patch: SecretPatch) -> Result<(), String> {
+    update_store(|store| {
+        let existing = store.get(provider_id).cloned().unwrap_or_default();
+        let pick = |new: Option<String>, old: Option<String>| new.filter(|v| !v.is_empty()).or(old);
+        let merged = Secret {
+            user: pick(patch.user, existing.user),
+            password: pick(patch.password, existing.password),
+            bearer: pick(patch.bearer, existing.bearer),
+        };
+        if merged.is_empty() {
+            store.remove(provider_id);
+        } else {
+            store.insert(provider_id.to_string(), merged);
+        }
+    })
+}
+
 /// 写入/替换某个 Provider 的凭据。`Secret::is_empty()` 时改为删除。
 pub fn set(provider_id: &str, secret: Secret) -> Result<(), String> {
     update_store(|store| {
@@ -154,6 +182,37 @@ pub fn remove(provider_id: &str) -> Result<(), String> {
 /// 是否已配置凭据（不暴露内容）。
 pub fn has(provider_id: &str) -> bool {
     read_store().get(provider_id).is_some_and(|s| !s.is_empty())
+}
+
+/// 凭据状态：`has()` 只能回答「有没有」，分不清「本来就没有」与「有但读不出来」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretState {
+    /// 没有该 provider 的记录。
+    Missing,
+    /// 有记录且能解开。
+    Present,
+    /// 有记录但解不开（换机/损坏）。
+    Unreadable,
+}
+
+/// 查询凭据状态。
+pub fn state(provider_id: &str) -> SecretState {
+    match read_store_checked() {
+        ReadOutcome::Missing => SecretState::Missing,
+        ReadOutcome::Broken(_) => {
+            // 整个文件都解不开，任何 id 都读不出来。
+            if paths::secrets_path().exists() {
+                SecretState::Unreadable
+            } else {
+                SecretState::Missing
+            }
+        }
+        ReadOutcome::Ok(store) => match store.get(provider_id) {
+            None => SecretState::Missing,
+            Some(s) if s.is_empty() => SecretState::Missing,
+            Some(_) => SecretState::Present,
+        },
+    }
 }
 
 /// 掩码显示：只给「有没有」和最后一个字符，够用户确认填的是哪份凭据。
@@ -197,10 +256,91 @@ pub struct MaskedSecret {
     pub bearer_tail: Option<String>,
 }
 
+/// 待清理的 provider id 文件（`data/sync-purge-pending.json`）。
+///
+/// 删除目标时若凭据文件损坏（换机）就读不回来，`remove` 会失败。只回错误
+/// 会让用户「删不掉」；只吞掉又会留下解不开的凭据。折中是先把 id 记在这里，
+/// 之后任何一次成功写入或启动清理都能把它清完。
+fn pending_path() -> std::path::PathBuf {
+    paths::secrets_path().with_file_name("sync-purge-pending.json")
+}
+
+fn read_pending() -> Vec<String> {
+    std::fs::read_to_string(pending_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+        .unwrap_or_default()
+}
+
+fn write_pending(ids: &[String]) -> Result<(), String> {
+    let path = pending_path();
+    if ids.is_empty() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("删除待清理清单失败: {e}")),
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let json = serde_json::to_vec(ids).map_err(|e| format!("序列化待清理清单失败: {e}"))?;
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, json).map_err(|e| format!("写待清理清单失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("替换待清理清单失败: {e}")
+    })
+}
+
+/// 登记一个待清理的 provider id（幂等）。
+pub fn mark_pending(provider_id: &str) -> Result<(), String> {
+    let _guard = store_guard();
+    let mut ids = read_pending();
+    if ids.iter().any(|x| x == provider_id) {
+        return Ok(());
+    }
+    ids.push(provider_id.to_string());
+    write_pending(&ids)
+}
+
+/// 销账。
+pub fn clear_pending(provider_id: &str) -> Result<(), String> {
+    let _guard = store_guard();
+    let mut ids = read_pending();
+    let before = ids.len();
+    ids.retain(|x| x != provider_id);
+    if ids.len() == before {
+        return Ok(());
+    }
+    write_pending(&ids)
+}
+
+/// 重试所有待清理项。返回仍失败的数量。
+///
+/// 由启动流程调用：用户删了目标但当时清理失败时，本次启动会把它补完。
+pub fn purge_pending() -> usize {
+    let pending = {
+        let _guard = store_guard();
+        read_pending()
+    };
+    let mut still_failing = 0usize;
+    for id in pending {
+        let secret_done = remove(&id).is_ok();
+        let baseline_done =
+            crate::services::sync::baseline::update(|state| state.forget_provider(&id)).is_ok();
+        if secret_done && baseline_done {
+            let _ = clear_pending(&id);
+        } else {
+            still_failing += 1;
+        }
+    }
+    still_failing
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use crate::services::error_report::tests::ENV_LOCK;
     use std::path::Path;
 

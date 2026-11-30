@@ -231,6 +231,15 @@ pub async fn scheduler_loop(
         }
     }
 
+    // 补完「删除目标时没能清掉」的凭据与基线（例如当时凭据文件损坏）。
+    let still_failing = super::secrets::purge_pending();
+    if still_failing > 0 {
+        tracing::warn!(
+            count = still_failing,
+            "仍有待清理的同步凭据，可在设置页重新保存该目标后重试"
+        );
+    }
+
     let mut ticker = tokio::time::interval(Duration::from_secs(60));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {

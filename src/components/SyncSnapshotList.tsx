@@ -88,15 +88,20 @@ export function SyncSnapshotList({ providerId, providerName }: Props) {
     setRestoring(snapshot.id)
     try {
       const res = await restoreSnapshot({ providerId, snapshotId: snapshot.id })
-      // 恢复会改写 instances.json / 实例配置，实例列表必须重新拉一次；
-      // 否则界面仍显示恢复前的名字与设置，用户对「已恢复」无从确认。
-      await useInstancesStore.getState().refresh()
+      // 恢复会改写 instances.json / 实例配置，界面必须跟上。
+      // 但提示与刷新是两件事：刷新失败不该让用户以为恢复也失败。
       notify(
         res.warnings.length > 0
           ? t('settings.sync.snapshots.restoreDoneWithWarnings', { count: res.restored.length })
           : t('settings.sync.snapshots.restoreDone', { count: res.restored.length }),
         res.warnings.length > 0 ? 'info' : 'success',
       )
+      try {
+        // `force`：必须拿到恢复**之后**的列表，不能复用恢复前发出的那次请求。
+        await useInstancesStore.getState().refresh({ force: true })
+      } catch {
+        notify(t('settings.sync.snapshots.refreshListFailed'), 'error')
+      }
     } catch (e) {
       notify(
         e instanceof ApiError ? e.displayMessage : e instanceof Error ? e.message : String(e),

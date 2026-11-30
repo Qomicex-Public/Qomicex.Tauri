@@ -193,6 +193,7 @@ impl SyncTaskManager {
         let keep_snapshots = cfg.schedule.keep_snapshots;
         // 线程需要一份任务表引用：任务进入终态时裁剪超额的历史任务。
         let tasks_for_thread = self.tasks.clone();
+        let prepared_ids: Vec<String> = task_ids.clone();
 
         std::thread::spawn(move || {
             // 许可随线程存活；线程结束（含 panic）时 `Drop` 释放。
@@ -207,6 +208,7 @@ impl SyncTaskManager {
                 let ctx = SyncContext {
                     instances: &instances,
                     is_running: &|id: &str| launch_tracker.get_state(id).is_some(),
+                    launch_tracker: Some(&launch_tracker),
                 };
                 let mut progress =
                     |stage: crate::services::sync::Stage, pct: f64, file: Option<String>| {
@@ -313,10 +315,13 @@ impl SyncTaskManager {
                 }
                 drop(t);
                 crate::services::sync::cleanup_work_dir(&work);
-                // 终态时再剪一次：任务在跑期间 `trim` 不会淘汰它，若不在这里
-                // 收尾，长期运行会堆到超出上限才被动清理。
+                // 终态时再剪一次：任务在跑期间 `trim` 不会淘汰它。
+                // 但**不能淘汰本队列刚产生的任务**：同一批里后面的目标还在跑，
+                // 用户正拿它们的 taskId 轮询；被剪掉就会得到 404。
                 if let Ok(mut map) = tasks_for_thread.lock() {
-                    trim(&mut map);
+                    let protect: std::collections::HashSet<String> =
+                        prepared_ids.iter().cloned().collect();
+                    trim_except(&mut map, &protect);
                 }
             }
         });
@@ -355,11 +360,23 @@ impl SyncTaskManager {
 
 /// 淘汰最老终态任务（运行中的不动）。
 fn trim(map: &mut HashMap<String, Arc<Mutex<Task>>>) {
+    trim_except(map, &std::collections::HashSet::new())
+}
+
+/// 同 [`trim`]，但保留 `protect` 里的任务。
+///
+/// 用于「一批任务正在顺序执行」的收尾：前面的目标已进入终态，后面的还在跑，
+/// 此时若把前面的剪掉，用户正持有的 taskId 会 404，界面上一批里只剩下部分结果。
+fn trim_except(
+    map: &mut HashMap<String, Arc<Mutex<Task>>>,
+    protect: &std::collections::HashSet<String>,
+) {
     while map.len() > MAX_RETAINED_TASKS {
         let oldest = map
             .iter()
-            .filter(|(_, t)| {
-                t.lock().unwrap_or_else(|p| p.into_inner()).status != TaskStatus::Running
+            .filter(|(k, t)| {
+                !protect.contains(*k)
+                    && t.lock().unwrap_or_else(|p| p.into_inner()).status != TaskStatus::Running
             })
             .min_by_key(|(_, t)| t.lock().unwrap_or_else(|p| p.into_inner()).created_at)
             .map(|(k, _)| k.clone());

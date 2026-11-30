@@ -459,23 +459,29 @@ fn copy_symlink(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|e| format!("创建链接 {} 失败: {e}", to.display()))
 }
 
-/// Windows 上创建符号链接需要额外权限；退化为复制目标内容，
-/// 至少不丢文件（链接语义丢失会在日志里提示）。
+/// Windows 上创建符号链接需要额外权限；退化为复制目标内容。
+///
+/// **只展开文件链接**：目录链接可能回指祖先（形成环），也可能指向存档之外
+/// 的大目录。这两种情况展开都是错的 —— 前者无限递归，后者复制出用户没预期的
+/// 内容。目录链接在这里直接报错，让调用方看见并留在备份目录里。
 #[cfg(windows)]
 fn copy_symlink(from: &Path, to: &Path) -> Result<(), String> {
     let resolved = std::fs::canonicalize(from)
         .map_err(|e| format!("解析链接 {} 失败: {e}", from.display()))?;
+    if resolved.is_dir() {
+        return Err(format!(
+            "跨卷备份无法安全复制目录链接 {}（目标 {}）",
+            from.display(),
+            resolved.display()
+        ));
+    }
     tracing::warn!(
         link = %from.display(),
-        "跨卷备份时符号链接被展开为普通文件"
+        "跨卷备份时文件符号链接被展开为普通文件"
     );
-    if resolved.is_dir() {
-        copy_dir_recursive(&resolved, to)
-    } else {
-        std::fs::copy(&resolved, to)
-            .map(|_| ())
-            .map_err(|e| format!("复制 {} → {} 失败: {e}", resolved.display(), to.display()))
-    }
+    std::fs::copy(&resolved, to)
+        .map(|_| ())
+        .map_err(|e| format!("复制 {} → {} 失败: {e}", resolved.display(), to.display()))
 }
 
 #[cfg(test)]

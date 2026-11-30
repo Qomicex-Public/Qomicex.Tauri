@@ -982,6 +982,15 @@ async fn launch_instance(
         .get_by_id(&instance_id)
         .ok_or_else(|| instance_not_found(&instance_id))?;
 
+    // 同步正在替换这个实例的存档时不允许启动：否则游戏会读到半写完的
+    // 世界，或被随后的 rename 抽掉底层文件。
+    if state.launch_tracker.is_launch_blocked(&instance_id) {
+        return Err(ApiError::conflict(
+            "INSTANCE_LAUNCH_BLOCKED_BY_SYNC",
+            "该实例的存档正在被同步恢复，请稍后再启动",
+        ));
+    }
+
     let req = request
         .map(|Json(r)| r)
         .unwrap_or_else(|| LaunchInstanceRequest {

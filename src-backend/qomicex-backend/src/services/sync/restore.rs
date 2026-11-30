@@ -112,11 +112,22 @@ pub fn execute(
             notes.push(format!("包内 {pkg_path} 不是合法 JSON，已跳过"));
             continue;
         }
-        // `instances.json` 还必须是**数组**：`null`/`{}` 都是合法 JSON，写进去
-        // 后 `load_from_file` 解析不出列表，重启就是「一个实例都没有」。
-        if pkg_path == P_INSTANCES && !data.trim_ascii_start().starts_with(b"[") {
-            notes.push(format!("包内 {pkg_path} 不是实例列表，已跳过"));
-            continue;
+        // `instances.json` 必须能反序列化成完整的实例列表：只判「是数组」
+        // 挡不住字段错位（如 `maxMemory` 是字符串），那种文件写进去后
+        // `load_from_file` 会整份解析失败退回空表 —— 用户全部实例消失。
+        if pkg_path == P_INSTANCES {
+            match serde_json::from_slice::<Vec<crate::services::instance::GameInstance>>(&data) {
+                Ok(list) => {
+                    // 空列表是合法的（用户确实没有实例），照常恢复。
+                    if list.is_empty() {
+                        tracing::info!("同步包里的实例列表为空");
+                    }
+                }
+                Err(e) => {
+                    notes.push(format!("包内 {pkg_path} 不是合法的实例列表，已跳过: {e}"));
+                    continue;
+                }
+            }
         }
         batch.file_writes.push((target, data));
         written_entries.push(pkg_path.to_string());
@@ -188,6 +199,42 @@ pub fn execute(
         applied_saves.push(id);
     }
 
+    // 取得这些实例的启动门，覆盖「最后一次运行状态检查 → 写入完成」整段。
+    // 只在写之前重复检查状态消不掉竞态：检查通过后用户照样能点启动。
+    // 门在 `apply` 返回后才释放（守卫按 id 存放在下面这个 Vec 里）。
+    let gate_tracker = ctx.launch_tracker;
+    let _guards: Vec<_> = match gate_tracker {
+        Some(t) => applied_saves
+            .iter()
+            .filter(|id| !(ctx.is_running)(id))
+            .map(|id| t.block_launch(id))
+            .collect(),
+        None => Vec::new(),
+    };
+    // 被门挡住的实例如果在取得门时已经启动，就不该再写它的存档。
+    // （上面 filter 已排除运行中的；这里再收紧一次竞态窗口。）
+    if gate_tracker.is_some() {
+        let running_now: Vec<String> = applied_saves
+            .iter()
+            .filter(|id| (ctx.is_running)(id))
+            .cloned()
+            .collect();
+        if !running_now.is_empty() {
+            for id in &running_now {
+                notes.push(format!("实例 {id} 在恢复过程中启动，跳过其存档"));
+            }
+            applied_saves.retain(|id| !running_now.contains(id));
+            batch.dir_replaces.retain(|(target, _)| {
+                !running_now.iter().any(|id| {
+                    ctx.instances
+                        .get_by_id(id)
+                        .and_then(|i| super::snapshot::saves_dir(&i))
+                        .is_some_and(|p| &p == target)
+                })
+            });
+        }
+    }
+
     // 目标根：允许写本机数据目录与各实例游戏目录
     let game_roots: Vec<PathBuf> = ctx
         .instances
@@ -233,6 +280,7 @@ mod tests {
         let ctx = SyncContext {
             instances: &instances,
             is_running: &|_: &str| false,
+            launch_tracker: None,
         };
         // 包里只有未知条目：不应产生任何写入，也不应报错。
         let result = execute(&ctx, &dir, &["mystery/thing.json".to_string()]);

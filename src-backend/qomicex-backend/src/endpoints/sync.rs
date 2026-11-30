@@ -407,7 +407,18 @@ async fn update_provider(
     if clear {
         secrets::remove(&id).map_err(|e| ApiError::internal(format!("删除凭据失败: {e}")))?;
     } else if let Some(secret) = secret_update {
-        secrets::set(&id, secret).map_err(|e| ApiError::internal(format!("保存凭据失败: {e}")))?;
+        // 按字段合并：只覆盖本次明确提供的字段，其余保留原值。
+        // 这样「只改用户名」或「只改密码」都不会把另一半抹掉，
+        // 也不必把密码明文回传给前端再送回来。
+        secrets::merge_set(
+            &id,
+            secrets::SecretPatch {
+                user: secret.user,
+                password: secret.password,
+                bearer: secret.bearer,
+            },
+        )
+        .map_err(|e| ApiError::internal(format!("保存凭据失败: {e}")))?;
     }
 
     let updated = cfg
@@ -439,7 +450,12 @@ async fn delete_provider(
             other => ApiError::internal(other.to_string()),
         })?;
     // 凭据与基线一并清掉：否则下次用同一个 id 重建会继承旧密码。
-    // 这些清理失败必须让用户知道 —— 配置已经删了却还留着凭据，是安全隐患。
+    //
+    // 清理失败不能让用户卡住「删不掉」，也不能静默留下凭据。做法是先把待清理
+    // 的 id 落盘（崩溃/失败后仍能重试），再尝试清理；成功后销账。
+    // 后续任何一次删除或启动时的 `purge_pending` 都会把它清完。
+    crate::services::sync::secrets::mark_pending(&id)
+        .map_err(|e| ApiError::internal(format!("记录待清理凭据失败: {e}")))?;
     let mut cleanup_errors: Vec<String> = Vec::new();
     if let Err(e) = secrets::remove(&id) {
         cleanup_errors.push(format!("凭据: {e}"));
@@ -447,13 +463,17 @@ async fn delete_provider(
     if let Err(e) = crate::services::sync::baseline::update(|state| state.forget_provider(&id)) {
         cleanup_errors.push(format!("同步基线: {e}"));
     }
-    if !cleanup_errors.is_empty() {
-        return Err(ApiError::internal(format!(
-            "同步目标已删除，但清理失败：{}",
+    if cleanup_errors.is_empty() {
+        let _ = crate::services::sync::secrets::clear_pending(&id);
+        Ok(Json(serde_json::json!({ "removed": true })))
+    } else {
+        // 目标已从配置里删掉（这一点是成功的），只是残留清理失败；
+        // 已登记待清理，下次重试。返回 202 语义由 detail 说明。
+        Err(ApiError::internal(format!(
+            "同步目标已删除，但残留清理失败（已登记待重试）：{}",
             cleanup_errors.join("；")
-        )));
+        )))
     }
-    Ok(Json(serde_json::json!({ "removed": true })))
 }
 
 async fn test_provider(
@@ -716,6 +736,7 @@ async fn check_conflicts(
         let ctx = crate::services::sync::SyncContext {
             instances: &state.instance,
             is_running: &|id: &str| launch_tracker.get_state(id).is_some(),
+            launch_tracker: Some(&launch_tracker),
         };
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut noop = |_: crate::services::sync::Stage, _: f64, _: Option<String>| {};
@@ -866,6 +887,7 @@ async fn restore_snapshot(
         let ctx = crate::services::sync::SyncContext {
             instances: &state_for_task.instance,
             is_running: &|id: &str| launch_tracker.get_state(id).is_some(),
+            launch_tracker: Some(&launch_tracker),
         };
         crate::services::sync::restore::execute(&ctx, &unpacked_dir, &entries_for_task)
     })

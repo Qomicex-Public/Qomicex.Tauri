@@ -230,7 +230,8 @@ async fn main() {
 
     // 离线账户皮肤服务：独立监听 127.0.0.1 动态端口，不依赖主 TCP 监听
     // （release 用 QOMICEX_NO_TCP=1 关掉主监听）。失败只影响皮肤，不阻断启动。
-    if let Err(error) = endpoints::local_yggdrasil::spawn(state.clone(), shutdown_rx.clone()).await {
+    if let Err(error) = endpoints::local_yggdrasil::spawn(state.clone(), shutdown_rx.clone()).await
+    {
         tracing::warn!(%error, "本地 Yggdrasil 服务启动失败，离线账户自定义皮肤不可用");
     }
 
