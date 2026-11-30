@@ -96,14 +96,16 @@ fn load_config(path: &Path) -> Vec<(String, String)> {
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
-        let sep = if line.contains('=') { '=' } else { ':' };
-        if let Some((key, value)) = line.split_once(sep) {
-            upsert(
-                &mut config,
-                key.trim().to_string(),
-                value.trim().to_string(),
-            );
-        }
+        // 取行内**最早**的分隔符：值里可能含 `=`（如 resourcePacks:["a=b.zip"]），
+        // 先优先 `=` 会把键截断，写回时破坏原行。
+        let Some(idx) = line.find(|c| c == '=' || c == ':') else {
+            continue;
+        };
+        upsert(
+            &mut config,
+            line[..idx].trim().to_string(),
+            line[idx + 1..].trim().to_string(),
+        );
     }
     config
 }
@@ -455,6 +457,19 @@ mod tests {
             .join("1.20.1")
             .join("options.txt")
             .exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_preserves_values_containing_separators() {
+        let dir = temp_game_dir();
+        let options = dir.join("options.txt");
+        std::fs::write(&options, "resourcePacks:[\"a=b.zip\"]\n").unwrap();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", false, "zh-CN");
+        assert_eq!(
+            std::fs::read_to_string(&options).unwrap(),
+            "resourcePacks:[\"a=b.zip\"]\nlang:zh_cn\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
