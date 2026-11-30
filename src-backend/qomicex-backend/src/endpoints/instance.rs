@@ -35,7 +35,7 @@ use crate::services::instance_config;
 use crate::services::instance_group::InstanceGroup;
 use crate::services::launch_tracker::LaunchProgress;
 use crate::state::SharedState;
-use crate::util::pcl_icon::resolve_pcl_icon;
+use crate::util::pcl_icon::{base64_decode, normalize_icon_data_uri, resolve_pcl_icon};
 
 // =====================================================================
 // DTO
@@ -101,6 +101,12 @@ struct UpdateInstanceRequest {
     /// 用户自定义备注：缺失=不修改；null=清除；Some(Some(v))=设置。
     #[serde(default, deserialize_with = "deserialize_double_option")]
     remark: Option<Option<String>>,
+    /// 内置图标名：缺失=不修改；null=回到图片/加载器默认；字符串=设置。
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    icon: Option<Option<String>>,
+    /// 图片图标（data URI）：缺失=不修改；null=清除；字符串=设置。
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    icon_data: Option<Option<String>>,
 }
 
 /// 区分「字段缺失」与「显式 null」。
@@ -136,6 +142,121 @@ fn normalize_memory_mode(value: Option<String>) -> ApiResult<Option<String>> {
             "memoryMode must be auto or custom",
         )),
     }
+}
+
+/// 图片图标体积上限。PNG 会由 `pcl_icon` 缩到 128px，入口上限用于挡住
+/// 解不出图的坏 data URI，避免把 `instances.json` 撑大。
+const MAX_ICON_DATA_LEN: usize = 512 * 1024;
+
+/// 自定义图片的源图最大边长。`pcl_icon` 允许 4096px，但一个 4096×4096 的
+/// PNG 解码要 ~64 MiB；自定义图标最终只有 128px，没有必要放开。
+const MAX_ICON_EDGE: u32 = 1024;
+
+/// 与前端 `ICON_NAMES` 对应的打包图标（`public/instances-icons/*.png`）。
+/// 只校验语法会让「语法安全但资源不存在」的名字落库，界面显示破图。
+const BUILTIN_ICONS: &[&str] = &[
+    "Grass",
+    "GrassPath",
+    "CobbleStone",
+    "GoldBlock",
+    "RedstoneBlock",
+    "RedstoneLampOn",
+    "RedstoneLampOff",
+    "CommandBlock",
+    "Anvil",
+    "Egg",
+    "Fabric",
+    "Quilt",
+    "NeoForge",
+    "OptiFabric",
+    "LabyMod",
+    "Cleanroom",
+    "TNT",
+];
+
+/// 内置图标名：只允许字母数字/`_`/`-`（允许尾部 `.png`），且必须是打包图标。
+/// 名称会被拼进 `/instances-icons/{name}.png`，必须挡住分隔符与 `..`。
+fn normalize_icon_name(value: &str) -> ApiResult<String> {
+    let name = value.trim().trim_end_matches(".png");
+    if name.is_empty()
+        || name.len() > 32
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        || !BUILTIN_ICONS.contains(&name)
+    {
+        return Err(ApiError::bad_request(
+            "INSTANCE_ICON_INVALID",
+            "icon must be a builtin icon name",
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn icon_data_invalid() -> ApiError {
+    ApiError::bad_request(
+        "INSTANCE_ICON_INVALID",
+        "iconData must be a PNG data URI of at most 1024x1024",
+    )
+}
+
+/// 只解一帧、不保留像素：`normalize_icon_data_uri` 解码失败会把输入原样透传，
+/// 只查头部挡不住「只有 IHDR 的截断文件」，落库后前端渲染成破图。
+/// 尺寸已在调用前限制到 ≤1024，缓冲最多约 4 MiB。
+fn png_decodes(bytes: &[u8]) -> bool {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let Ok(mut reader) = decoder.read_info() else {
+        return false;
+    };
+    let mut buf = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut buf).is_ok()
+}
+
+/// 只收 PNG：前端 canvas 固定输出 PNG，PCL/整合包图标也是 PNG；
+/// 其它格式没有现成的解码尺寸检查，原样存储会让 webview 解码超大位图。
+fn normalize_icon_data(value: &str) -> ApiResult<String> {
+    let value = value.trim();
+    let Some(rest) = value.strip_prefix("data:image/png;base64,") else {
+        return Err(icon_data_invalid());
+    };
+    let Some(bytes) = base64_decode(rest) else {
+        return Err(icon_data_invalid());
+    };
+    // PNG 签名 + IHDR：先按头部拒掉超大图，再真正解一帧确认数据完整。
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
+        return Err(icon_data_invalid());
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if width == 0 || height == 0 || width > MAX_ICON_EDGE || height > MAX_ICON_EDGE {
+        return Err(icon_data_invalid());
+    }
+    if !png_decodes(&bytes) {
+        return Err(icon_data_invalid());
+    }
+    let normalized = normalize_icon_data_uri(value);
+    if normalized.len() > MAX_ICON_DATA_LEN {
+        return Err(icon_data_invalid());
+    }
+    Ok(normalized)
+}
+
+/// 实例新建/更新/删除会改本机记录与磁盘：挡掉外部网页的跨站请求，
+/// 与日志导出等端点同口径（Tauri/本地 dev 请求不带 Origin 或为本机来源）。
+fn reject_foreign_origin(headers: &axum::http::HeaderMap) -> ApiResult<()> {
+    if let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    {
+        if !crate::util::origin::is_local_origin(origin) {
+            return Err(ApiError::forbidden(
+                "INSTANCE_ORIGIN_REJECTED",
+                "该操作仅允许在启动器内调用",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -413,9 +534,11 @@ async fn clear_default(
 
 /// POST /instance: create a new instance.
 async fn create_instance(
+    headers: axum::http::HeaderMap,
     State(state): State<SharedState>,
     Json(req): Json<CreateInstanceRequest>,
 ) -> ApiResult<(StatusCode, Json<GameInstance>)> {
+    reject_foreign_origin(&headers)?;
     if !instance_config::is_safe_instance_name(&req.name) {
         return Err(ApiError::bad_request(
             "INSTANCE_NAME_INVALID",
@@ -457,10 +580,12 @@ async fn get_instance(
 
 /// PUT /instance/{id}: update selected fields of an instance.
 async fn update_instance(
+    headers: axum::http::HeaderMap,
     AxumPath(id): AxumPath<String>,
     State(state): State<SharedState>,
     Json(req): Json<UpdateInstanceRequest>,
 ) -> ApiResult<Json<GameInstance>> {
+    reject_foreign_origin(&headers)?;
     // name 即 VersionDirName：先同步重命名磁盘版本目录，成功才更新记录；
     // 目录被占用/目标已存在/名称非法 → 拒绝改名并返回错误（记录保持原名不变）。
     let new_name = req.name.as_deref().map(str::trim);
@@ -468,6 +593,17 @@ async fn update_instance(
     // 「目录已改名、记录未更新」的半完成状态。
     let memory_mode_patch = match req.memory_mode.clone() {
         Some(value) => Some(normalize_memory_mode(value)?),
+        None => None,
+    };
+    // 图标同样先校验：非法值不进入更新闭包，避免失败请求留下部分改动。
+    let icon_patch = match req.icon.clone() {
+        Some(Some(value)) => Some(Some(normalize_icon_name(&value)?)),
+        Some(None) => Some(None),
+        None => None,
+    };
+    let icon_data_patch = match req.icon_data.clone() {
+        Some(Some(value)) => Some(Some(normalize_icon_data(&value)?)),
+        Some(None) => Some(None),
         None => None,
     };
     // 改名成功但后续配置/镜像写入失败时，需要把目录名还原，避免记录与磁盘错位。
@@ -560,6 +696,15 @@ async fn update_instance(
         if let Some(v) = req.remark.clone() {
             existing.remark = v.and_then(normalize_optional_text);
         }
+        // 两个字段各写各的：选内置图标保留 iconData（随时能切回图片），选图片由
+        // 前端同时发 icon:null（InstanceIcon 优先 icon）。不在后端按 iconData 反推
+        // 清空 icon，否则防抖批次里「先传图、后点内置」会被图片反过来覆盖。
+        if let Some(v) = icon_patch.clone() {
+            existing.icon = v;
+        }
+        if let Some(v) = icon_data_patch.clone() {
+            existing.icon_data = v;
+        }
     });
     let rollback_rename = |renamed_from: Option<(GameInstance, String)>| {
         if let Some((old, current_name)) = renamed_from {
@@ -570,7 +715,7 @@ async fn update_instance(
             }
         }
     };
-    let updated = match update_result {
+    let mut updated = match update_result {
         Ok(Some(updated)) => updated,
         Ok(None) => {
             rollback_rename(renamed_from);
@@ -581,14 +726,19 @@ async fn update_instance(
             return Err(ApiError::internal(e));
         }
     };
+    // 图片可能只在 GET 时从 PCL/整合包文件补出来（记录里 iconData 为空）：
+    // 响应同样补一次，「默认图标」选择后前端才不会退回加载器图标。
+    enrich_instance_icon(&mut updated);
     Ok(Json(updated))
 }
 
 /// DELETE /instance/{id}: delete an instance.
 async fn delete_instance(
+    headers: axum::http::HeaderMap,
     AxumPath(id): AxumPath<String>,
     State(state): State<SharedState>,
 ) -> ApiResult<Json<MessageResponse>> {
+    reject_foreign_origin(&headers)?;
     // try_delete：目录被占用时透传错误给用户（原静默失败 → 幽灵实例复活）。
     match state.instance.try_delete(&id) {
         Ok(Some(_)) => Ok(Json(MessageResponse {
@@ -2872,19 +3022,29 @@ mod update_request_tests {
         assert!(missing.version_isolation.is_none());
         assert!(missing.remark.is_none());
 
+        assert!(missing.icon.is_none());
+        assert!(missing.icon_data.is_none());
+
         let nulls: UpdateInstanceRequest = serde_json::from_str(
-            r#"{"javaPath":null,"jvmArgs":null,"versionIsolation":null,"remark":null}"#,
+            r#"{"javaPath":null,"jvmArgs":null,"versionIsolation":null,"remark":null,"icon":null,"iconData":null}"#,
         )
         .unwrap();
         assert_eq!(nulls.java_path, Some(None), "显式 null 应表示清除");
         assert_eq!(nulls.jvm_args, Some(None));
         assert_eq!(nulls.version_isolation, Some(None));
         assert_eq!(nulls.remark, Some(None));
+        assert_eq!(nulls.icon, Some(None));
+        assert_eq!(nulls.icon_data, Some(None));
 
         let values: UpdateInstanceRequest = serde_json::from_str(
-            r#"{"javaPath":"C:/Java/bin/javaw.exe","jvmArgs":"-Xmx8G","versionIsolation":false,"remark":"测试","skipIntegrityCheck":true}"#,
+            r#"{"javaPath":"C:/Java/bin/javaw.exe","jvmArgs":"-Xmx8G","versionIsolation":false,"remark":"测试","skipIntegrityCheck":true,"icon":"Grass","iconData":"data:image/png;base64,AAAA"}"#,
         )
         .unwrap();
+        assert_eq!(values.icon, Some(Some("Grass".to_string())));
+        assert_eq!(
+            values.icon_data,
+            Some(Some("data:image/png;base64,AAAA".to_string()))
+        );
         assert_eq!(
             values.java_path,
             Some(Some("C:/Java/bin/javaw.exe".to_string()))
@@ -2902,5 +3062,92 @@ mod update_request_tests {
             normalize_optional_text(" -Xmx8G ".to_string()),
             Some("-Xmx8G".to_string())
         );
+    }
+
+    /// 图标名会被拼进 `/instances-icons/{name}.png`：分隔符、`..`、空串、
+    /// 以及没有被包进资源的名字都必须拒绝（否则界面显示破图）。
+    #[test]
+    fn icon_name_accepts_only_builtin_names() {
+        for ok in ["Grass", "NeoForge", "TNT", "GrassPath.png"] {
+            assert!(normalize_icon_name(ok).is_ok(), "{ok} 应被接受");
+        }
+        assert_eq!(
+            normalize_icon_name("GrassPath.png").unwrap(),
+            "GrassPath",
+            "尾部 .png 应去掉"
+        );
+        for bad in ["", "   ", "../x", "a/b", "a\\b", "NotAnIcon"] {
+            assert!(
+                normalize_icon_name(bad).is_err(),
+                "{bad:?} 必须拒绝（路径穿越/空/未打包）"
+            );
+        }
+        assert!(
+            normalize_icon_name(&"a".repeat(33)).is_err(),
+            "超长名称必须拒绝"
+        );
+    }
+
+    /// 只有 IHDR、没有 IDAT 的截断 PNG：头部合法但解码必须失败。
+    fn truncated_png(width: u32, height: u32) -> String {
+        use base64::Engine as _;
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        )
+    }
+
+    fn encoded_png(width: u32, height: u32) -> String {
+        use base64::Engine as _;
+        let mut data = vec![0u8; (width * height * 4) as usize];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&data).unwrap();
+        }
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(out)
+        )
+    }
+
+    #[test]
+    fn icon_data_accepts_only_decodable_small_png() {
+        // 1x1 真实 PNG
+        assert!(normalize_icon_data(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        .is_ok());
+        assert!(normalize_icon_data(&encoded_png(256, 256)).is_ok());
+        for bad in [
+            "https://example.com/icon.png",
+            "data:image/jpeg;base64,/9j/4A==",
+            "data:image/gif;base64,R0lGODlh",
+            "data:image/webp;base64,UklGRgAAAABXRUJQ",
+            "data:image/svg+xml;base64,PHN2Zz4=",
+            "data:image/png;base64,",
+            "not a data uri",
+            // 签名不匹配 / base64 无效：存进去只会渲染成破图。
+            "data:image/png;base64,AAAA",
+            "data:image/png;base64,!!@@",
+        ] {
+            assert!(normalize_icon_data(bad).is_err(), "{bad:?} 必须拒绝");
+        }
+        // 头部合法但数据缺失：解码失败必须拒绝，不能原样存进 instances.json。
+        assert!(normalize_icon_data(&truncated_png(128, 128)).is_err());
+        // 解码尺寸过大会让 webview 分配几十 MB：即使编码后很小也必须拒绝。
+        assert!(normalize_icon_data(&truncated_png(4096, 4096)).is_err());
     }
 }

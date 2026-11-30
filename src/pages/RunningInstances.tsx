@@ -3,7 +3,8 @@
 
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Box, Gamepad2, Square, Cpu, MemoryStick } from 'lucide-react'
+import { Box, Gamepad2, Cpu, MemoryStick } from 'lucide-react'
+import { MorphIcon } from 'morphicons/react'
 import { useRunningActions } from '../contexts/RunningContext.tsx'
 import { useInstanceResourceUsage, useRunningInstances } from '../stores/runningStore.ts'
 import { Button } from '../components/ui'
@@ -11,6 +12,11 @@ import { Card, CardContent } from '../components/ui'
 import { PageHeader } from '../components/PageHeader.tsx'
 import { PageShell } from '../components/PageShell.tsx'
 import { useI18n } from '../i18n/index.tsx'
+
+// 确认态只停留 4 秒：避免用户走开后回来误点结束进程。
+const STOP_ICON = 'M5 5h14v14H5z'
+const CONFIRM_ICON = 'M5 13l4 4L19 7'
+const CONFIRM_TIMEOUT_MS = 4000
 
 function formatElapsed(startedAt: number, now: number, t: ReturnType<typeof useI18n>['t']): string {
   const sec = Math.floor((now - startedAt) / 1000)
@@ -45,12 +51,24 @@ export default function RunningInstances() {
   const navigate = useNavigate()
   const { t } = useI18n()
   const [now, setNow] = useState(Date.now())
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
 
   useEffect(() => {
     if (runningInstances.length === 0) return
     const id = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(id)
   }, [runningInstances.length])
+
+  useEffect(() => {
+    if (!confirmingId) return
+    const id = setTimeout(() => setConfirmingId(null), CONFIRM_TIMEOUT_MS)
+    return () => clearTimeout(id)
+  }, [confirmingId])
+
+  // 实例退出后同一 id 可能立刻重启，确认态不能跨进程生命周期继承。
+  useEffect(() => {
+    if (confirmingId && !runningInstances.some((inst) => inst.instanceId === confirmingId)) setConfirmingId(null)
+  }, [confirmingId, runningInstances])
 
   return (
     <PageShell className="overflow-y-auto p-8">
@@ -94,12 +112,27 @@ export default function RunningInstances() {
                     <ResourceUsage instanceId={inst.instanceId} />
                   </div>
                   <Button
-                    variant="outline"
+                    variant={confirmingId === inst.instanceId ? 'destructive' : 'outline'}
                     size="sm"
                     className="flex-shrink-0 text-muted-foreground hover:text-destructive hover:border-destructive/50"
-                    onClick={() => killInstance(inst.instanceId)}
+                    onClick={() => {
+                      if (confirmingId === inst.instanceId) {
+                        setConfirmingId(null)
+                        void killInstance(inst.instanceId)
+                      } else {
+                        setConfirmingId(inst.instanceId)
+                      }
+                    }}
                   >
-                    <Square className="h-3.5 w-3.5" />
+                    <MorphIcon
+                      icon={confirmingId === inst.instanceId ? CONFIRM_ICON : STOP_ICON}
+                      className="h-3.5 w-3.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      spring="snappy"
+                      reducedMotion="user"
+                    />
+                    {confirmingId === inst.instanceId && t('common.confirm')}
                   </Button>
                 </div>
               </CardContent>
