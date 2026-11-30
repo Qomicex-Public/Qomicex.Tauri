@@ -7,13 +7,11 @@ import { createContext, useContext, useState, useEffect, useCallback, useMemo } 
 import type { ReactNode } from 'react'
 import { RESOURCES } from '../../qomicex-tauri-i18n/src/index.ts'
 import type { Lang, DeepKeys, TranslationSchema } from './types'
-import { resolveLang } from './lang.ts'
+import { resolveLang, LANG_STORAGE_KEY as STORAGE_KEY } from './lang.ts'
 import type { LangChoice } from './lang.ts'
 import { onSettingsChange } from '../api/settings.ts'
 import { setApiErrorTranslator } from '../api/client.ts'
 import { translateApiError } from './errors.ts'
-
-const STORAGE_KEY = 'qomicex-language'
 
 export type TranslationKey = DeepKeys<TranslationSchema>
 

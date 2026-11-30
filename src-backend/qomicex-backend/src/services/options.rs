@@ -373,4 +373,59 @@ mod tests {
         assert_eq!(to_minecraft_lang("en"), "en_us");
         assert_eq!(to_minecraft_lang("ja-JP"), "ja_jp");
     }
+
+    fn temp_game_dir() -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("qomicex-ensure-lang-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn ensure_lang_creates_options_with_lang() {
+        let dir = temp_game_dir();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", true, "zh-CN");
+        let options = dir.join("versions").join("1.20.1").join("options.txt");
+        assert_eq!(std::fs::read_to_string(&options).unwrap(), "lang:zh_cn\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_keeps_existing_lang() {
+        let dir = temp_game_dir();
+        let options = dir.join("versions").join("1.20.1").join("options.txt");
+        std::fs::create_dir_all(options.parent().unwrap()).unwrap();
+        std::fs::write(&options, "fov:0.5\nlang:en_gb\n").unwrap();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", true, "zh-CN");
+        assert_eq!(
+            std::fs::read_to_string(&options).unwrap(),
+            "fov:0.5\nlang:en_gb\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_appends_without_overwriting_existing_keys() {
+        let dir = temp_game_dir();
+        let options = dir.join("options.txt");
+        std::fs::write(&options, "fov:0.5\n").unwrap();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", false, "ja-JP");
+        assert_eq!(
+            std::fs::read_to_string(&options).unwrap(),
+            "fov:0.5\nlang:ja_jp\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_lang_skips_system() {
+        let dir = temp_game_dir();
+        ensure_lang(dir.to_str().unwrap(), "1.20.1", true, "system");
+        assert!(!dir
+            .join("versions")
+            .join("1.20.1")
+            .join("options.txt")
+            .exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

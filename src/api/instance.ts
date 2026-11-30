@@ -6,6 +6,7 @@ import { uploadFile } from './ipc.ts'
 import { MODPACK_REQUEST_TIMEOUT_MS } from './drop-install.ts'
 import { hookable } from '../plugins/hookable.ts'
 import { instancesChanged } from '../lib/entityEvents.ts'
+import { currentLang } from '../i18n/lang.ts'
 import type { GameInstance, CreateInstanceRequest, LaunchResult, LaunchProgress, InstallProgressResponse, VerifyResourcesResult, RepairResourcesResult, GameSettingDto, ModpackParseResult, ModpackInstallRequest, ModpackInstallDirectRequest, ModpackInstallDirectResult, ModpackExportRequest, ModpackExportFileNode, ScannedVersion, MultiMcParseResult, MultiMcImportRequest, ModpackUpdateCheck, ModpackUpdatePreview } from '../types/index.ts'
 
 export async function getInstances(): Promise<GameInstance[]> {
@@ -125,7 +126,8 @@ export interface LaunchInstanceOptions {
 /// 启动实例。可被插件 hook（`hook:launchInstance`）：before 修改 options
 /// （注入 joinServer/accountUuid 等），prevent 阻止启动，after 修改返回结果。
 export const launchInstance = hookable('launchInstance', async (id: string, options?: LaunchInstanceOptions): Promise<LaunchResult> => {
-  return post<LaunchResult>(`/instance/${id}/launch`, options || {})
+  // 语言取端上已解析的值（「跟随系统」在这里落成具体语言），后端据此在首次启动时写 options.txt。
+  return post<LaunchResult>(`/instance/${id}/launch`, { ...(options || {}), language: currentLang() })
 })
 
 /** 实时游戏日志的一行。 */
