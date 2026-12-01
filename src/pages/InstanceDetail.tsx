@@ -3330,9 +3330,16 @@ export default function InstanceDetailPage() {
       // 专家模式改变封顶：重新拉推荐，否则滑杆上限停留在旧值。
       if ('memoryExpertMode' in patch) {
         const planSeq = ++memPlanSeqRef.current
+        const autoMode = (instance?.memoryMode ?? 'auto') !== 'custom'
         getMemoryRecommendation(requestId)
           .then((rec) => {
-            if (currentIdRef.current === requestId && planSeq === memPlanSeqRef.current) setMemPlan(rec)
+            if (currentIdRef.current !== requestId || planSeq !== memPlanSeqRef.current) return
+            setMemPlan(rec)
+            // auto 模式下推荐值就是下次启动用的堆：同步显示并落盘，否则滑杆停在旧值。
+            if (autoMode) {
+              setForm((f) => (f ? { ...f, maxMemory: rec.recommendedMb } : f))
+              void updateInstance(requestId, { maxMemory: rec.recommendedMb }).catch(() => {})
+            }
           })
           .catch(() => {})
       }
