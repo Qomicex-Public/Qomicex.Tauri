@@ -1941,6 +1941,13 @@ impl InstanceService {
         if inst.max_memory != DEFAULT_MAX_MEMORY {
             score += 3;
         }
+        // 新增的两个内存设置也要参与完整度比较：否则去重时可能丢掉带设置的记录。
+        if inst.memory_expert_mode.is_some() {
+            score += 2;
+        }
+        if inst.gc.is_some() {
+            score += 2;
+        }
         if non_blank(&inst.remark) {
             score += 2;
         }

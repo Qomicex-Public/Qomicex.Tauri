@@ -936,7 +936,13 @@ async fn memory_recommendation(
     let (total_mb, available_mb) = crate::util::sysinfo::memory();
     let modpack = auto_memory::is_modpack(&instance);
     let expert = auto_memory::is_expert(&instance);
-    let java_major_version = required_java_version(&instance.game_dir, &instance.name);
+    // 与启动链路同口径：加载器（Cleanroom/Babric）可能把要求的 Java 版本抬高。
+    let loader_lower = instance_loader(&instance.game_dir, &instance.name).unwrap_or_default();
+    let java_major_version = apply_loader_java_requirement(
+        &loader_lower,
+        &instance.name,
+        required_java_version(&instance.game_dir, &instance.name),
+    );
     let snapshot = instance.clone();
     let mod_count = tokio::task::spawn_blocking(move || auto_memory::count_mods(&snapshot))
         .await
@@ -1007,7 +1013,6 @@ async fn launch_instance(
     let mut max_memory = instance.max_memory;
     if auto_memory::is_auto_mode(&instance) {
         let (total_mb, available_mb) = crate::util::sysinfo::memory();
-        let modpack = auto_memory::is_modpack(&instance);
         let snapshot = instance.clone();
         let scan = tokio::task::spawn_blocking(move || auto_memory::count_mods(&snapshot)).await;
         let mod_count = match scan {
@@ -1030,19 +1035,22 @@ async fn launch_instance(
             }
         };
         if let Some(mod_count) = mod_count {
-            let recommended = auto_memory::recommend(
-                available_mb as f64,
-                total_mb as f64,
-                mod_count,
-                modpack,
-                auto_memory::is_expert(&instance),
-            )
-            .recommended_mb;
+            // 在锁内按**最新**记录重算：扫描期间用户可能切换了专家模式。
+            let plan = |inst: &GameInstance| {
+                auto_memory::recommend(
+                    available_mb as f64,
+                    total_mb as f64,
+                    mod_count,
+                    auto_memory::is_modpack(inst),
+                    auto_memory::is_expert(inst),
+                )
+                .recommended_mb
+            };
             // 等待期间用户可能已切到自定义：以锁内最新记录为准，
             // 只有仍是 auto 才写入推荐值；custom 则用其当前 maxMemory 启动。
             match state.instance.update_with(&instance_id, |current| {
                 if auto_memory::is_auto_mode(current) {
-                    current.max_memory = recommended;
+                    current.max_memory = plan(current);
                 }
             }) {
                 Ok(Some(current)) => {
@@ -1055,7 +1063,7 @@ async fn launch_instance(
                         error = %error,
                         "自动内存落盘失败，本次启动仍使用推荐值"
                     );
-                    max_memory = recommended;
+                    max_memory = plan(&instance);
                 }
             }
         }
@@ -2440,6 +2448,15 @@ pub(crate) async fn resolve_java_path(
 }
 
 fn required_java_from_path(path: &std::path::Path, game_dir: &str) -> i32 {
+    required_java_from_path_depth(path, game_dir, 0)
+}
+
+/// `inheritsFrom` 链可能是自引用或成环（手改/损坏的版本 JSON），用深度上限收敛，
+/// 避免启动链路无限递归。
+fn required_java_from_path_depth(path: &std::path::Path, game_dir: &str, depth: u8) -> i32 {
+    if depth > 8 {
+        return 8;
+    }
     let Ok(content) = std::fs::read_to_string(path) else {
         return 8;
     };
@@ -2458,7 +2475,7 @@ fn required_java_from_path(path: &std::path::Path, game_dir: &str) -> i32 {
             .join("versions")
             .join(inherits)
             .join(format!("{inherits}.json"));
-        return required_java_from_path(&parent, game_dir);
+        return required_java_from_path_depth(&parent, game_dir, depth + 1);
     }
     8
 }

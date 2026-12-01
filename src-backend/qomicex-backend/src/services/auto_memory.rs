@@ -96,6 +96,29 @@ pub fn recommend(
     }
 }
 
+/// 实例实际使用的堆（MiB）：auto 模式按当前模组数重算，custom 用用户值。
+///
+/// 联机建房等不经过普通启动链路的入口用它，避免沿用上次落盘的旧值。
+pub fn effective_heap_mb(instance: &GameInstance) -> i32 {
+    if !is_auto_mode(instance) {
+        return instance.max_memory;
+    }
+    let (total_mb, available_mb) = crate::util::sysinfo::memory();
+    match count_mods(instance) {
+        Ok(mod_count) => {
+            recommend(
+                available_mb as f64,
+                total_mb as f64,
+                mod_count,
+                is_modpack(instance),
+                is_expert(instance),
+            )
+            .recommended_mb
+        }
+        Err(_) => instance.max_memory,
+    }
+}
+
 /// 垃圾回收器选择（实例设置项，缺失/null = `Auto`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gc {

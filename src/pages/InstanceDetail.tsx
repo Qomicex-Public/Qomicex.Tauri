@@ -3170,7 +3170,6 @@ export default function InstanceDetailPage() {
   const initialFormRef = useRef<GameInstance | null>(null)
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null)
   const [memoryMode, setMemoryMode] = useState<'auto' | 'custom'>('auto')
-  /** 后端内存/GC 推荐：滑杆上限与 GC 可选项都按它渲染。 */
   const [memPlan, setMemPlan] = useState<MemoryRecommendation | null>(null)
   const [isDefault, setIsDefault] = useState(false)
   const [verifying, setVerifying] = useState(false)
@@ -3227,7 +3226,12 @@ export default function InstanceDetailPage() {
         setSysInfo(sys)
         setIsDefault(useInstancesStore.getState().defaultInstance?.id === id)
         setMemoryMode(inst.memoryMode === 'custom' ? 'custom' : 'auto')
-        getMemoryRecommendation(id!).then((rec) => { if (!cancelled) setMemPlan(rec) }).catch(() => {})
+        // 先清空：切实例时不能沿用上一个实例的 GC 选项与滑杆上限。
+        setMemPlan(null)
+        const planSeq = ++memPlanSeqRef.current
+        getMemoryRecommendation(id!).then((rec) => {
+          if (!cancelled && currentIdRef.current === id && planSeq === memPlanSeqRef.current) setMemPlan(rec)
+        }).catch(() => {})
         getInstanceGroups().then(setGroups).catch(() => {})
       } catch { if (!cancelled) navigate('/instances') }
       if (!cancelled) setLoading(false)
@@ -3247,6 +3251,8 @@ export default function InstanceDetailPage() {
   const saveSeqRef = useRef(0)
   /** 自动内存请求序号：切换 custom/重置/换实例时作废尚未返回的推荐值。 */
   const autoMemorySeqRef = useRef(0)
+  /** 内存/GC 推荐请求序号：只允许最新一次响应改写 memPlan（滑杆上限与 GC 选项）。 */
+  const memPlanSeqRef = useRef(0)
   /** 待提交的字段补丁：防抖期间连续修改多个字段也会合并，但每个字段仍是独立键。 */
   const pendingPatchRef = useRef<InstancePatch>({})
   const iconFileRef = useRef<HTMLInputElement>(null)
@@ -3259,6 +3265,7 @@ export default function InstanceDetailPage() {
     pendingPatchRef.current = {}
     saveSeqRef.current += 1
     autoMemorySeqRef.current += 1
+    memPlanSeqRef.current += 1
     iconPickSeqRef.current += 1
     setSaving(false)
     if (saveTimerRef.current) {
@@ -3322,8 +3329,11 @@ export default function InstanceDetailPage() {
       cacheSet(`api-instance-${requestId}`, updated)
       // 专家模式改变封顶：重新拉推荐，否则滑杆上限停留在旧值。
       if ('memoryExpertMode' in patch) {
+        const planSeq = ++memPlanSeqRef.current
         getMemoryRecommendation(requestId)
-          .then((rec) => { if (currentIdRef.current === requestId) setMemPlan(rec) })
+          .then((rec) => {
+            if (currentIdRef.current === requestId && planSeq === memPlanSeqRef.current) setMemPlan(rec)
+          })
           .catch(() => {})
       }
     } catch (e) {
@@ -3673,6 +3683,8 @@ export default function InstanceDetailPage() {
       const rec = await getMemoryRecommendation(requestId)
       // 已切到别的实例或用户已改为 custom：推荐值不能覆盖当前页面。
       if (currentIdRef.current !== requestId || sequence !== autoMemorySeqRef.current) return
+      // 本响应即最新推荐，作废其它在途请求，避免旧上限覆盖新上限。
+      memPlanSeqRef.current += 1
       setMemPlan(rec)
       update('maxMemory', rec.recommendedMb)
     } catch (e) {
@@ -3702,9 +3714,11 @@ export default function InstanceDetailPage() {
     )
   }
 
-  // 已保存的 GC 可能不再被当前 Java 版本支持（换过 Java 之后）：退回「自动」显示，
-  // 否则下拉没有匹配项会渲染成空白。
-  const gcOptions = memPlan?.supportedGcs ?? ['auto']
+  // 推荐接口失败时 memPlan 为 null：保留已保存的 GC 值，不能静默显示成「自动」；
+  // 拿到推荐后，不再被当前 Java 版本支持的值退回「自动」（否则下拉没有匹配项）。
+  const gcOptions: GcOption[] = memPlan
+    ? memPlan.supportedGcs
+    : form.gc && form.gc !== 'auto' ? ['auto', form.gc] : ['auto']
   const gcValue = gcOptions.includes(form.gc ?? 'auto') ? (form.gc ?? 'auto') : 'auto'
 
   return (
