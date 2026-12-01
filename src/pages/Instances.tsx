@@ -51,7 +51,7 @@ import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
 import ImportDialog from '../components/ImportDialog.tsx'
 import { cacheInvalidate } from '../lib/simple-cache.ts'
 import { loadInstances, useInstancesStore } from '../stores/instancesStore.ts'
-import { logError } from '../lib/frontendLog.ts'
+import { logError, logWarn } from '../lib/frontendLog.ts'
 import { logWindowUrl, openLogWindow } from '../lib/gameLogWindow.ts'
 import { useRunningActions } from '../contexts/RunningContext.tsx'
 import { useRunningInstances } from '../stores/runningStore.ts'
@@ -243,6 +243,10 @@ export default function Instances() {
   const [remoteVersions, setRemoteVersions] = useState<RemoteVersionInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [scanning, setScanning] = useState(false)
+  /** 最近一次扫描失败：列表上方显示错误行 + 重试，不再静默回落到空态。 */
+  const [scanError, setScanError] = useState(false)
+  /** 远程版本清单拉取失败（只影响「新建实例」的版本选择）。 */
+  const [remoteError, setRemoteError] = useState(false)
   const [search, setSearch] = useState('')
   const backedInstances = useInstancesStore((s) => s.instances)
   const defaultInstanceId = useInstancesStore((s) => s.defaultInstance?.id ?? null)
@@ -253,18 +257,13 @@ export default function Instances() {
   const [showMicrosoftReauth, setShowMicrosoftReauth] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [instanceRefreshKey, setInstanceRefreshKey] = useState(0)
-  /** 实例列表请求序号（见 doScan / init 的竞态说明）。 */
-  const instancesReqRef = useRef(0)
-
-  const refreshInstances = useCallback(() => {
-    void useInstancesStore.getState().refresh()
-    cacheInvalidate('api-instance-')
-    setInstanceRefreshKey(k => k + 1)
-  }, [])
 
   const [managedDirs, setManagedDirs] = useState<ManagedDir[]>(() => loadDirs())
   const [removingDir, setRemovingDir] = useState<string | null>(null)
   const [currentDir, setCurrentDir] = useState(() => loadSettings().gameDir || '')
+  /** 扫描落地前用它比对目录：被切走的目录结果必须丢弃，而同一目录的旧结果仍然有效。 */
+  const currentDirRef = useRef(currentDir)
+  currentDirRef.current = currentDir
   const [dirPopover, setDirPopover] = useState(false)
 
   // 固定目录：官方启动器目录（后端按平台解析）。挂载与页内刷新时重新拉取；
@@ -346,13 +345,18 @@ export default function Instances() {
   /** 新建实例时同时安装的收藏夹 id（issue #223）；空串 = 不安装。 */
   const [favoriteFolderId, setFavoriteFolderId] = useState('')
 
-  const doScan = useCallback(async (dir: string) => {
+  /** 扫描世代：只有最新一次扫描的响应可以落地（同目录的旧响应也不能覆盖新结果）。 */
+  const scanGenRef = useRef(0)
+
+  const doScan = useCallback(async function scan(dir: string): Promise<void> {
     if (!dir) { setScannedLocal([]); return }
+    const gen = ++scanGenRef.current
     setScanning(true)
-    // 请求序号必须在发请求**之前**取：否则 fast 段返回后、syncScan 之前切目录，
-    // 旧目录的列表会先落到 scannedLocal，与新的列表短暂重叠。
-    const reqId = ++instancesReqRef.current
-    const stale = () => reqId !== instancesReqRef.current
+    setScanError(false)
+    // 结果只在「仍是最新一次扫描 + 目录仍是当前目录」时落地：
+    // - 世代挡住同目录的旧响应（刷新后旧扫描晚到不能覆盖新结果）；
+    // - 目录挡住切走后旧目录的列表覆盖新目录。
+    const stale = () => gen !== scanGenRef.current || dir !== currentDirRef.current
 
     // 第一段（fast）：后端命中扫描缓存的版本直接复用，未命中的先走 JSON 链。73 个实例
     // 通常在 100ms 量级返回，列表立刻可交互 —— 不用等所有 jar 解完。
@@ -366,13 +370,24 @@ export default function Instances() {
       // 插件若整体接管 scanVersions 时拿不到 scanMeta → 不再发 full（由插件自己负责）。
       refine = versions.scanMeta?.refineRequired === true
     } catch (e) {
-      // 失败时保留上一份列表、只记日志：一次网络抖动不该把刚渲染好的 73 个实例
-      // 变成"未检测到版本"，更不该触发一次带残留清理的全量 sync。
+      // 失败时保留上一份列表，只补一条可见错误（首屏没有上一份时就是空态 + 重试）。
       logError('instances.scan.fast', e, { dir })
-      setScanning(false)
+      if (!stale()) {
+        setScanError(true)
+        setScanning(false)
+      }
       return
     }
-    if (!stale()) setScannedLocal(versions)
+    if (stale()) {
+      // 期间切了目录或有更新的扫描：这份结果作废。新目录/新扫描由 effect 负责落地，
+      // 这里不再补扫（重复请求会与它抢后端，结果也可能乱序覆盖）。
+      logWarn('instances.scan.dropped', 'scan result discarded', {
+        dir,
+        currentDir: currentDirRef.current,
+      })
+      return
+    }
+    setScannedLocal(versions)
     setScanning(false)
 
     // 第二段（full）：只按需触发 —— 有版本目录还没算过 jar 级探测（首次扫描、刚装好的
@@ -384,7 +399,11 @@ export default function Instances() {
         setScannedLocal(full)
         const instances = await syncScan(dir, full)
         if (!stale()) replaceInstances(instances)
-      } catch (e) { logError('instances.scan.full', e, { dir }) }
+      } catch (e) {
+        // fast 段列表已经显示，但校正失败必须让用户知道（否则 gameVersion 会停在猜测值）。
+        logError('instances.scan.full', e, { dir })
+        if (!stale()) setScanError(true)
+      }
       return
     }
 
@@ -392,22 +411,48 @@ export default function Instances() {
     try {
       const instances = await syncScan(dir, versions)
       if (!stale()) replaceInstances(instances)
-    } catch (e) { logError('instances.sync.fast', e, { dir }) }
+    } catch (e) {
+      logError('instances.sync.fast', e, { dir })
+      if (!stale()) setScanError(true)
+    }
   }, [replaceInstances])
+
+  /** 刷新按钮语义 = 重新扫描当前目录：只刷 store 不会重新出列表，扫描结果还可能被丢掉。 */
+  const refreshInstances = useCallback(() => {
+    void useInstancesStore.getState().refresh()
+    cacheInvalidate('api-instance-')
+    setInstanceRefreshKey(k => k + 1)
+    if (currentDirRef.current) void doScan(currentDirRef.current)
+  }, [doScan])
+
+  /** 远程版本清单：独立加载，失败可重试（只服务「新建实例」的版本选择）。 */
+  const remoteReqRef = useRef(0)
+  const loadRemoteVersions = useCallback(() => {
+    // 刷新会重新发起加载：旧请求晚到不能覆盖新结果，也不能把成功结果盖成错误行。
+    const req = ++remoteReqRef.current
+    setRemoteError(false)
+    getRemoteVersions()
+      .then((list) => {
+        if (req === remoteReqRef.current) setRemoteVersions(list)
+      })
+      .catch((e) => {
+        logError('instances.remote', e, {})
+        if (req === remoteReqRef.current) setRemoteError(true)
+      })
+  }, [])
 
   useEffect(() => {
     async function init() {
       setLoading(true)
-      // 列表与默认实例由 store 持有：切页/返回不再重复请求，扫描结果也不会被旧快照覆盖
-      ++instancesReqRef.current
+      // 远程清单与本地初始化并行发起：本地请求慢/挂住时不该拖住版本选择。
+      loadRemoteVersions()
       try {
-        const [remote, , settings] = await Promise.all([getRemoteVersions(), loadInstances(), apiLoadSettings()])
-        setRemoteVersions(remote)
+        const [, settings] = await Promise.all([loadInstances(), apiLoadSettings()])
         if (settings.gameDir) setCurrentDir(settings.gameDir)
       } catch (e) { logError('instances.init', e) } finally { setLoading(false) }
     }
     init()
-  }, [instanceRefreshKey])
+  }, [instanceRefreshKey, loadRemoteVersions])
 
   useEffect(() => {
     getInstanceGroups().then(setGroups).catch(() => {})
@@ -1002,6 +1047,18 @@ export default function Instances() {
           </div>
         </div>
 
+        {remoteError && (
+          <div
+            data-remote-error
+            className="flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            <span>{t('instances.remoteVersionsFailed')}</span>
+            <Button variant="outline" size="sm" onClick={loadRemoteVersions}>
+              {t('instances.retry')}
+            </Button>
+          </div>
+        )}
+
         {sortedRemote.length === 0 ? (
           <div className="animate-in fade-in flex flex-col items-center justify-center rounded-xl border border-dashed border-border/60 py-20 text-center text-muted-foreground">
             <Box className="mb-3 h-8 w-8 opacity-30" />
@@ -1240,7 +1297,6 @@ export default function Instances() {
     try {
       await deleteInstance(inst.id)
       refreshInstances()
-      if (currentDir) await doScan(currentDir)
     } catch (e) {
       await msgAlert(t('dialogs.common.deleteFailed', { error: e instanceof Error ? e.message : String(e) }))
     }
@@ -1651,6 +1707,23 @@ export default function Instances() {
         </div>
       ) : null}
 
+      {scanError && (
+        <div
+          data-scan-error
+          className="flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          <span>{t('instances.scanFailed')}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void doScan(currentDir)}
+            disabled={scanning}
+          >
+            {t('instances.retry')}
+          </Button>
+        </div>
+      )}
+
       <ContentTransition loading={loading || scanning} skeletonVisible={showSkeleton} veil skeleton={viewMode === 'grid' ? (
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {Array.from({ length: 6 }).map((_, index) => (
@@ -1683,6 +1756,18 @@ export default function Instances() {
           <Box className="h-10 w-10 opacity-30" />
           <p className="text-sm">{search ? t('instances.noMatch') : t('instances.noVersionDetected')}</p>
           <p className="text-xs text-muted-foreground/70">{t('instances.needVersionsFolder')}</p>
+          {currentDir && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-1 gap-1.5"
+              onClick={() => void doScan(currentDir)}
+              disabled={scanning}
+            >
+              <RotateCw className="h-3 w-3" />
+              {t('instances.rescan')}
+            </Button>
+          )}
         </div>
       ) : (
         <div className="space-y-6">

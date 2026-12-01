@@ -9,8 +9,9 @@
  *   1. 页面入场：PageShell 的顶层块在 t=0 时 opacity < 1，t=700ms 后回到 1 且无内联 transform 残留
  *   2. 列表入场：实例列表容器首帧存在 opacity < 1 的卡片（玻璃卡只做 opacity）
  *   3. 骨架溶解：ContentTransition 先出骨架、再出内容（若接口返回慢于 400ms）
- *   4. 皮肤库抽屉：骨架与真实卡片同高、缩略图有占位、滚动到底自动续接第二页
- *   5. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
+ *   4. 实例扫描失败：显示错误行、点重试恢复；列表不等远程版本清单
+ *   5. 皮肤库抽屉：骨架与真实卡片同高、缩略图有占位、滚动到底自动续接第二页
+ *   6. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
  *
  * 运行：node scripts/verify-anim.mjs [--headed]
  */
@@ -192,6 +193,64 @@ try {
     }))
     check('列表入场：结束后无内联样式残留', cardsSettled.every((has) => !has))
   }
+
+  // --- 场景 2b：扫描失败可见可重试；实例列表不等远程版本清单 ---
+  let failScans = true
+  await page.route('**/api/versions/scan**', (route) => {
+    if (failScans) {
+      return route.fulfill({
+        status: 500,
+        json: {
+          code: 'INTERNAL', message: 'scan boom', detail: null,
+          traceId: 'verify-anim', timestamp: new Date().toISOString(), status: 500,
+        },
+      })
+    }
+    return route.fulfill({
+      json: {
+        path: '.minecraft', noJsonDirs: [], refineRequired: false,
+        versions: [
+          { name: '1.20.1', dirName: '1.20.1', gameVersion: '1.20.1', state: 'Available', stateDescribe: '', loaders: [] },
+        ],
+      },
+    })
+  })
+  // 远程版本清单挂住，由测试显式放行：实例列表的显示不该依赖它。
+  let remoteStarted = false
+  let remoteSettled = false
+  let releaseRemote = () => {}
+  const remoteGate = new Promise((resolve) => { releaseRemote = resolve })
+  await page.route('**/api/versions/remote**', async (route) => {
+    remoteStarted = true
+    await remoteGate
+    remoteSettled = true
+    await route.fulfill({ json: [] }).catch(() => {})
+  })
+
+  await page.goto(`${VITE_URL}/instances`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-scan-error]', { timeout: 15000 })
+  const staleCards = await page.$$eval('main [data-key]', (nodes) => nodes.length)
+  check('实例扫描失败：显示错误行而不是静默空态', staleCards === 0, `${staleCards} 张残留卡片`)
+
+  failScans = false
+  // 实例页可能带首启动提示弹层：先关掉，再用 DOM click 重试（遮罩不拦）。
+  for (let i = 0; i < 5; i++) {
+    if (!(await page.$('div.fixed.inset-0.z-50'))) break
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+  }
+  await page.$eval('[data-scan-error] button', (el) => el.click())
+  await page.waitForSelector('main [data-key]', { timeout: 8000 })
+  const retriedCards = await page.$$eval('main [data-key]', (nodes) => nodes.length)
+  check('实例扫描失败：点重试后列表恢复', retriedCards > 0, `${retriedCards} 张卡片`)
+  check(
+    '实例列表：不等远程版本清单即可显示',
+    remoteStarted && !remoteSettled,
+    `started=${remoteStarted} settled=${remoteSettled}`,
+  )
+  // 放行远程请求，别让挂起的路由拖到后面的场景。
+  releaseRemote()
+  await page.waitForTimeout(150)
 
   // --- 场景 3：皮肤库抽屉（骨架尺寸、缩略图占位、滚动自动续接） ---
   // 视口压矮一点，让首屏 20 张卡必然超出「底部 + 300px 预取区」，
