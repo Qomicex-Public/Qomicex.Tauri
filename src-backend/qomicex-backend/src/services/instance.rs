@@ -30,6 +30,13 @@ pub struct GameInstance {
     /// 内存模式：缺失/null 与 "auto" = 启动前按模组数自动重算；"custom" = 使用用户值。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_mode: Option<String>,
+    /// 内存专家模式：允许堆超过 16 GiB（上限 32 GiB）。缺失/null = 关闭。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_expert_mode: Option<bool>,
+    /// 垃圾回收器：缺失/null 与 "auto" = 按堆与 Java 版本自动选择；
+    /// 其余为 "g1" / "zgc" / "parallel" / "serial" / "cms"。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gc: Option<String>,
     pub game_dir: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_name: Option<String>,
@@ -123,6 +130,8 @@ impl Default for GameInstance {
             java_path: None,
             max_memory: DEFAULT_MAX_MEMORY,
             memory_mode: None,
+            memory_expert_mode: None,
+            gc: None,
             game_dir: ".minecraft".to_string(),
             account_name: None,
             account_uuid: None,
@@ -627,6 +636,13 @@ impl InstanceService {
             old.memory_mode.is_some(),
             next.memory_mode.is_some(),
         );
+        track(
+            &mut cleared,
+            "memoryExpertMode",
+            old.memory_expert_mode.is_some(),
+            next.memory_expert_mode.is_some(),
+        );
+        track(&mut cleared, "gc", old.gc.is_some(), next.gc.is_some());
         track(
             &mut cleared,
             "versionIsolation",
@@ -1546,6 +1562,12 @@ impl InstanceService {
         if target.memory_mode.is_none() && !cleared.contains("memoryMode") {
             target.memory_mode = source.memory_mode.clone();
         }
+        if target.memory_expert_mode.is_none() && !cleared.contains("memoryExpertMode") {
+            target.memory_expert_mode = source.memory_expert_mode;
+        }
+        if target.gc.is_none() && !cleared.contains("gc") {
+            target.gc = source.gc.clone();
+        }
         if target.version_isolation.is_none() && !cleared.contains("versionIsolation") {
             target.version_isolation = source.version_isolation;
         }
@@ -1748,6 +1770,12 @@ impl InstanceService {
         if cleared("memoryMode") {
             slot.memory_mode = cur.memory_mode.clone();
         }
+        if cleared("memoryExpertMode") {
+            slot.memory_expert_mode = cur.memory_expert_mode;
+        }
+        if cleared("gc") {
+            slot.gc = cur.gc.clone();
+        }
         if cleared("versionIsolation") {
             slot.version_isolation = cur.version_isolation;
         }
@@ -1794,6 +1822,12 @@ impl InstanceService {
         }
         if cur.memory_mode != orig.memory_mode {
             slot.memory_mode = cur.memory_mode.clone();
+        }
+        if cur.memory_expert_mode != orig.memory_expert_mode {
+            slot.memory_expert_mode = cur.memory_expert_mode;
+        }
+        if cur.gc != orig.gc {
+            slot.gc = cur.gc.clone();
         }
         if cur.java_path != orig.java_path {
             slot.java_path = cur.java_path.clone();

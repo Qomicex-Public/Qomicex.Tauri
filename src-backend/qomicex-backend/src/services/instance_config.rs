@@ -38,6 +38,8 @@ const ALLOWED_KEYS: &[&str] = &[
     "javaPath",
     "maxMemory",
     "memoryMode",
+    "memoryExpertMode",
+    "gc",
     "jvmArgs",
     "isHidden",
     "versionIsolation",

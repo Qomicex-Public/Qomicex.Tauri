@@ -26,14 +26,14 @@ import { updateModsViaDownloadCenter } from '../lib/updateMods.ts'
 import { computeMissingDependencies } from '../lib/modDependencies.ts'
 import { useMessageBox } from '../components/ui'
 import { Skeleton } from '../components/ui'
-import { getInstance, updateInstance, deleteInstance, setDefaultInstance, clearDefaultInstance, verifyResources, repairResources, getInstallProgress, getGameSettings, setGameSetting, getInstanceGroups, getMemoryRecommendation } from '../api/instance.ts'
+import { getInstance, updateInstance, deleteInstance, setDefaultInstance, clearDefaultInstance, verifyResources, repairResources, getInstallProgress, getGameSettings, setGameSetting, getInstanceGroups, getMemoryRecommendation, type MemoryRecommendation } from '../api/instance.ts'
 import type { InstanceGroup } from '../api/instance.ts'
 import { openFolder, getSettings } from '../api/settings.ts'
 import { scanRuntimes, loadCustomRuntimes, hasAnyRuntimes, useJavaRuntimes } from '../stores/javaStore.ts'
 import { loadAccounts } from '../stores/accountsStore.ts'
 import { loadInstances, useInstancesStore } from '../stores/instancesStore.ts'
 import { getSystemInfo } from '../api/system.ts'
-import type { GameInstance, CreateInstanceRequest, Account, SystemInfo, ServerEntry, ServerState, LanGameEntry, GameSettingDto, FileEntry } from '../types/index.ts'
+import type { GameInstance, CreateInstanceRequest, Account, SystemInfo, ServerEntry, ServerState, LanGameEntry, GameSettingDto, FileEntry, GcOption } from '../types/index.ts'
 import { getServers, addServer, deleteServer, pingServer, getLanGames, getModsMetadata, enrichMods, getModsCount, getModsProgress, batchEnableMods, batchDisableMods, batchDeleteMods, getResourcePacksMetadata, getShadersMetadata, getSavesMetadata, getScreenshotsMetadata, getDataPacksMetadata, getModUpdatesCache, checkModUpdates, getSchematics, deleteSchematic, renameSchematic, importSchematic } from '../api/instance-files.ts'
 import { searchResources, resolveResourceSlug } from '../api/resource.ts'
 import { lookupChineseEntry } from '../api/mcmod.ts'
@@ -3045,6 +3045,15 @@ function GameSettingsTab({ instanceId, refreshKey, onRefresh: _onRefresh }: { in
 
 type InstancePatch = Partial<CreateInstanceRequest> & { isHidden?: boolean }
 
+/** GC 选项显示名：专有名词不翻译。 */
+const GC_LABELS: Record<Exclude<GcOption, 'auto'>, string> = {
+  g1: 'G1',
+  zgc: 'ZGC',
+  parallel: 'Parallel',
+  serial: 'Serial',
+  cms: 'CMS',
+}
+
 /** 实例更新接口支持的字段：重置某一项时只提交这些字段，绝不整对象覆盖。 */
 const INSTANCE_PATCH_FIELDS = new Set<string>([
   'name',
@@ -3054,6 +3063,8 @@ const INSTANCE_PATCH_FIELDS = new Set<string>([
   'javaPath',
   'maxMemory',
   'memoryMode',
+  'memoryExpertMode',
+  'gc',
   'jvmArgs',
   'isHidden',
   'versionIsolation',
@@ -3105,6 +3116,13 @@ function toInstancePatch(field: string, value: unknown): InstancePatch | null {
     if (value === 'auto' || value === 'custom') return { memoryMode: value }
     return { memoryMode: null }
   }
+  if (field === 'memoryExpertMode') {
+    return { memoryExpertMode: value === undefined ? null : (value as boolean | null) }
+  }
+  if (field === 'gc') {
+    // 'auto' 与清空都落成 null：独立配置里不保留冗余值。
+    return { gc: typeof value === 'string' && value !== 'auto' ? (value as GcOption) : null }
+  }
   if (field === 'icon') {
     // 只切显示来源，不动 iconData：选内置图标后仍可从「默认图标」切回图片。
     const text = typeof value === 'string' ? value.trim() : ''
@@ -3152,6 +3170,8 @@ export default function InstanceDetailPage() {
   const initialFormRef = useRef<GameInstance | null>(null)
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null)
   const [memoryMode, setMemoryMode] = useState<'auto' | 'custom'>('auto')
+  /** 后端内存/GC 推荐：滑杆上限与 GC 可选项都按它渲染。 */
+  const [memPlan, setMemPlan] = useState<MemoryRecommendation | null>(null)
   const [isDefault, setIsDefault] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [repairing, setRepairing] = useState(false)
@@ -3207,6 +3227,7 @@ export default function InstanceDetailPage() {
         setSysInfo(sys)
         setIsDefault(useInstancesStore.getState().defaultInstance?.id === id)
         setMemoryMode(inst.memoryMode === 'custom' ? 'custom' : 'auto')
+        getMemoryRecommendation(id!).then((rec) => { if (!cancelled) setMemPlan(rec) }).catch(() => {})
         getInstanceGroups().then(setGroups).catch(() => {})
       } catch { if (!cancelled) navigate('/instances') }
       if (!cancelled) setLoading(false)
@@ -3299,6 +3320,12 @@ export default function InstanceDetailPage() {
       if (currentIdRef.current !== requestId || sequence !== saveSeqRef.current) return
       setInstance(updated)
       cacheSet(`api-instance-${requestId}`, updated)
+      // 专家模式改变封顶：重新拉推荐，否则滑杆上限停留在旧值。
+      if ('memoryExpertMode' in patch) {
+        getMemoryRecommendation(requestId)
+          .then((rec) => { if (currentIdRef.current === requestId) setMemPlan(rec) })
+          .catch(() => {})
+      }
     } catch (e) {
       if (currentIdRef.current !== requestId || sequence !== saveSeqRef.current) return
       notify(e instanceof ApiError ? e.displayMessage : String(e), 'error')
@@ -3646,6 +3673,7 @@ export default function InstanceDetailPage() {
       const rec = await getMemoryRecommendation(requestId)
       // 已切到别的实例或用户已改为 custom：推荐值不能覆盖当前页面。
       if (currentIdRef.current !== requestId || sequence !== autoMemorySeqRef.current) return
+      setMemPlan(rec)
       update('maxMemory', rec.recommendedMb)
     } catch (e) {
       // 推荐接口失败仍保留 auto：启动前后端会再算一次，避免设置页卡在旧值。
@@ -3673,6 +3701,11 @@ export default function InstanceDetailPage() {
       </div>
     )
   }
+
+  // 已保存的 GC 可能不再被当前 Java 版本支持（换过 Java 之后）：退回「自动」显示，
+  // 否则下拉没有匹配项会渲染成空白。
+  const gcOptions = memPlan?.supportedGcs ?? ['auto']
+  const gcValue = gcOptions.includes(form.gc ?? 'auto') ? (form.gc ?? 'auto') : 'auto'
 
   return (
     <PageShell className="flex h-screen flex-col space-y-6 overflow-hidden p-8">
@@ -4037,7 +4070,7 @@ export default function InstanceDetailPage() {
                 <SettingRow label={t('instanceDetail.settingsTab.skipIntegrity')} description={t('instanceDetail.settingsTab.skipIntegrityDesc')} control={<Switch checked={form.skipIntegrityCheck === true} onCheckedChange={(c) => update('skipIntegrityCheck', c === true)} />} />
               </SettingSection>
 
-              <SettingSection title={t('instanceDetail.settingsTab.memoryAllocation')} icon={<MemoryStick className="h-4 w-4" />} action={<ResetButton fields={['maxMemory', 'memoryMode']} />}>
+              <SettingSection title={t('instanceDetail.settingsTab.memoryAllocation')} icon={<MemoryStick className="h-4 w-4" />} action={<ResetButton fields={['maxMemory', 'memoryMode', 'memoryExpertMode', 'gc']} />}>
                 <div className="space-y-3 px-4 py-3">
                   <div className="flex items-center gap-2">
                     <button onClick={() => { void handleAutoMemory() }} className={cn('inline-flex items-center gap-1.5 h-9 rounded-lg border px-3.5 text-sm transition-colors', memoryMode === 'auto' ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border hover:border-muted-foreground/30')}>
@@ -4056,7 +4089,7 @@ export default function InstanceDetailPage() {
                     <input
                       type="range"
                       min={512}
-                      max={sysInfo ? Math.max(512, Math.floor(sysInfo.availableMemory)) : 16384}
+                      max={Math.max(form.maxMemory, memPlan?.ceilingMb ?? (sysInfo ? Math.floor(sysInfo.availableMemory) : 16384))}
                       step={256}
                       value={form.maxMemory}
                       disabled={memoryMode === 'auto'}
@@ -4090,6 +4123,35 @@ export default function InstanceDetailPage() {
                       </div>
                     )
                   })()}
+
+                  <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
+                    <div className="min-w-0">
+                      <div className="text-sm">{t('instanceDetail.settingsTab.memoryExpert')}</div>
+                      <div className="text-xs text-muted-foreground">{t('instanceDetail.settingsTab.memoryExpertDesc')}</div>
+                    </div>
+                    <Switch checked={form.memoryExpertMode === true} onCheckedChange={(c) => update('memoryExpertMode', c === true)} />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm">{t('instanceDetail.settingsTab.gc')}</div>
+                      <div className="text-xs text-muted-foreground">{t('instanceDetail.settingsTab.gcDesc')}</div>
+                    </div>
+                    <Select
+                      value={gcValue}
+                      onChange={(v) => update('gc', v)}
+                      disabled={/-XX:\+Use\w*GC/.test(form.jvmArgs ?? '')}
+                    >
+                      {gcOptions.map((gc) => (
+                        <SelectOption key={gc} value={gc}>
+                          {gc === 'auto' ? t('instanceDetail.settingsTab.auto') : GC_LABELS[gc as Exclude<GcOption, 'auto'>]}
+                        </SelectOption>
+                      ))}
+                    </Select>
+                  </div>
+                  {/-XX:\+Use\w*GC/.test(form.jvmArgs ?? '') && (
+                    <p className="text-xs text-muted-foreground">{t('instanceDetail.settingsTab.gcJvmArgsHint')}</p>
+                  )}
                 </div>
               </SettingSection>
 

@@ -2582,6 +2582,17 @@ fn build_launch_options(
                     })
                     .unwrap_or_default();
                 crate::endpoints::local_yggdrasil::merge_launch_args(&mut args, agent_jvm_args);
+                // 与普通启动一致：实例设置里的 GC 同样作用于联机建房。
+                args.extend(crate::endpoints::instance::gc_jvm_args(
+                    instance.jvm_args.as_deref(),
+                    instance.gc.as_deref(),
+                    java_path,
+                    crate::endpoints::instance::required_java_version(
+                        &instance.game_dir,
+                        &instance.name,
+                    ),
+                    instance.max_memory,
+                ));
                 (!args.is_empty()).then_some(args)
             },
         }),
