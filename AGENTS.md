@@ -173,6 +173,7 @@ import { x } from './baz'        // 错误 — Vite 会报错
 - 图标按钮必须 `Tooltip`；`Select` 用 `Select`/`SelectOption`，不用原生 `<select>`
 - 图标↔图标切换用 `MorphIcon`；copy 反馈用 `CopyActionIcon`；异步操作用 `MorphActionIcon`。禁止手写 ternary 切换
 - 路由：`BrowserRouter` → `MessageBoxProvider` → `Layout.tsx` → 13 条路由（+ 1 条 `*` 通配 fallback）；`SplashScreen` 轮询 `/api/health` 成功后渲染。**路由仅在 `backendState === 'ready'` 时才注册**，否则渲染空 div
+- 新增页面/组件必须按 `docs/junsi-dev-docs/6-UI/页面与组件动画规范.md` 接入：`PageShell` / `ContentTransition` / `useAnimatedList` / `Tabs`+`TabContent` / `SettingSection`。禁止页面内手写 GSAP 入场与 `transition-all`；验收跑 `pnpm run verify:anim`，新增交互要补断言
 
 ### 状态层（关键，见 ADR-139）
 
@@ -244,6 +245,7 @@ Windows / Linux / macOS 都要支持。
 - **`2-架构设计/技术选型.md`**：顶部是当前栈，`### 2026-08-09 更新` 是历史快照，改技术栈只改顶部
 - **Issue 模板字段名**改动前必读 `docs/junsi-dev-docs/8-部署运维/GitHub-Issue-模板与自动分类.md`（`issue-triage.yml` 是精确字符串匹配，改字段名会静默失效）
 - **图标切换映射**：`docs/junsi-dev-docs/6-UI/组件设计/MAPPING_TABLE-icon-ternary-to-MorphIcon.yaml`
+- **页面与组件动画**：新增页面/组件、列表、骨架、二级导航、设置区块前必读 `docs/junsi-dev-docs/6-UI/页面与组件动画规范.md`（owner 表、效果参数、硬约束、验收脚本）
 
 ---
 
