@@ -212,6 +212,9 @@ async fn main() {
     if rolled_back > 0 {
         tracing::warn!(count = rolled_back, "启动时已回滚未完成的整合包更新");
     }
+    // 同步写入的回滚同理：必须早于开始监听，否则用户可能读到半截的
+    // 存档或配置。顺带补完上次没清掉的凭据残留。
+    crate::services::sync::service::recover_startup(&state);
 
     // 联机中继节点：有自定义节点时，初始客户端只用「自定义 + 内建默认官方节点」
     // （`OnceLock` 初始化不能 await）。这里在 async 上下文里后台换成带**线上最新

@@ -203,16 +203,12 @@ impl SyncService {
     }
 }
 
-/// 自动同步调度：`main` 用它在启动后拉一个后台循环。
+/// 启动自愈：在**开始监听之前**调用。
 ///
-/// 用固定 60s 的粗粒度 tick 而不是「按用户间隔 sleep」：间隔是可以随时被
-/// `PUT /sync/config` 改的，长 sleep 会让改动要等到下一轮才生效。
-pub async fn scheduler_loop(
-    sync: Arc<SyncService>,
-    state: Arc<crate::state::AppState>,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
-) {
-    // 启动时先做一次 journal 自愈：上次被强杀的写入必须回滚。
+/// 两件事都必须早于服务可用，否则用户会在恢复完成前读到半截数据：
+/// 1. 回滚上次被强杀的同步写入（journal 停在 `applying`）。
+/// 2. 补完「删除目标时没能清掉」的凭据与基线（例如当时凭据文件损坏）。
+pub fn recover_startup(state: &crate::state::AppState) {
     let base = crate::settings::resolve_base_dir();
     let game_roots: Vec<std::path::PathBuf> = state
         .instance
@@ -231,7 +227,6 @@ pub async fn scheduler_loop(
         }
     }
 
-    // 补完「删除目标时没能清掉」的凭据与基线（例如当时凭据文件损坏）。
     let still_failing = super::secrets::purge_pending();
     if still_failing > 0 {
         tracing::warn!(
@@ -239,7 +234,17 @@ pub async fn scheduler_loop(
             "仍有待清理的同步凭据，可在设置页重新保存该目标后重试"
         );
     }
+}
 
+/// 自动同步调度：`main` 用它在启动后拉一个后台循环。
+///
+/// 用固定 60s 的粗粒度 tick 而不是「按用户间隔 sleep」：间隔是可以随时被
+/// `PUT /sync/config` 改的，长 sleep 会让改动要等到下一轮才生效。
+pub async fn scheduler_loop(
+    sync: Arc<SyncService>,
+    state: Arc<crate::state::AppState>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
     let mut ticker = tokio::time::interval(Duration::from_secs(60));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
