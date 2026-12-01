@@ -9,7 +9,8 @@
  *   1. 页面入场：PageShell 的顶层块在 t=0 时 opacity < 1，t=700ms 后回到 1 且无内联 transform 残留
  *   2. 列表入场：实例列表容器首帧存在 opacity < 1 的卡片（玻璃卡只做 opacity）
  *   3. 骨架溶解：ContentTransition 先出骨架、再出内容（若接口返回慢于 400ms）
- *   4. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
+ *   4. 皮肤库抽屉：骨架与真实卡片同高、缩略图有占位、滚动到底自动续接第二页
+ *   5. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
  *
  * 运行：node scripts/verify-anim.mjs [--headed]
  */
@@ -87,7 +88,7 @@ try {
   await routeApiToStub(page)
 
   const errors = []
-  page.on('pageerror', (err) => errors.push(String(err)))
+  page.on('pageerror', (err) => errors.push(err))
 
   // 先落在设置页，等首屏稳定后再用 SPA 点击切页——这样能从动画第一帧开始采样
   await page.goto(`${VITE_URL}/settings`, { waitUntil: 'domcontentloaded' })
@@ -191,7 +192,129 @@ try {
     check('列表入场：结束后无内联样式残留', cardsSettled.every((has) => !has))
   }
 
-  // --- 场景 3：全局门控 ---
+  // --- 场景 3：皮肤库抽屉（骨架尺寸、缩略图占位、滚动自动续接） ---
+  // 视口压矮一点，让首屏 20 张卡必然超出「底部 + 300px 预取区」，
+  // 否则哨兵一挂载就自动翻页，测不出「滚动触发」这条。
+  await page.setViewportSize({ width: 900, height: 500 })
+
+  const accountId = '00000000000040008000000000000001'
+  const accountFixture = {
+    name: 'SkinTester',
+    uuid: accountId,
+    token: '',
+    accessToken: '',
+    refreshToken: '',
+    loginMethod: 'Offline',
+    hasToken: true,
+  }
+  const catalogPage = (pageNum, next) => ({
+    source: 'skinmc',
+    items: Array.from({ length: 20 }, (_, i) => ({
+      source: 'skinmc',
+      id: `${pageNum}${String(i).padStart(3, '0')}`,
+      name: `skin-${pageNum}-${i}`,
+      model: 'classic',
+    })),
+    next: next === null ? null : String(next),
+    fallback: false,
+  })
+
+  await page.route('**/api/account/**', (route) => route.fulfill({ json: accountFixture }))
+  await page.route('**/api/skin/profile/**', (route) => route.fulfill({ json: null }))
+  await page.route('**/api/skin/library/sync-accounts', (route) =>
+    route.fulfill({ json: { added: 0, items: [] } }))
+  await page.route('**/api/skin/library', (route) => route.fulfill({ json: [] }))
+  await page.route('**/api/skin/catalog**', async (route) => {
+    const url = new URL(route.request().url())
+    const pageNum = Number(url.searchParams.get('page') ?? '1')
+    await new Promise((resolve) => setTimeout(resolve, pageNum === 1 ? 900 : 300))
+    return route.fulfill({ json: pageNum === 1 ? catalogPage(1, 2) : catalogPage(2, null) })
+  })
+  // 贴图一律给一张合法 PNG：abort 会让 three/skinview3d 以 Event 拒绝，
+  // 变成 unhandledrejection（会被最后的「无页面级 JS 异常」判失败）。
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  await page.route('**/texture**', (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: tinyPng }))
+
+  await page.goto(`${VITE_URL}/accounts/${accountId}`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-skin-library-open]', { timeout: 15000 })
+  // 账户详情可能带首启动提示 / 错误弹层：先连续 Esc 关掉，再用 DOM click 打开抽屉
+  // （即使还有遮罩也不会被指针事件拦下）。
+  for (let i = 0; i < 5; i++) {
+    const blocking = await page
+      .$eval('div.fixed.inset-0.z-50', (node) => (node.textContent ?? '').trim().slice(0, 60))
+      .catch(() => null)
+    if (!blocking) break
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+  }
+  await page.$eval('[data-skin-library-open]', (el) => el.click())
+  await page.waitForSelector('[data-skin-tabs]', { timeout: 5000 })
+  await page.click('[data-skin-tabs] button:nth-of-type(2)')
+
+  await page.waitForSelector('[data-skin-skeleton]', { timeout: 5000 })
+  const skinSkeletonCount = await page.$$eval('[data-skin-skeleton] > div', (nodes) => nodes.length)
+  const skinCardsDuring = await page.$$eval('[data-skin-grid] [data-key]', (nodes) => nodes.length)
+  const skeletonHeight = await page.$eval('[data-skin-skeleton] > div', (node) =>
+    Math.round(node.getBoundingClientRect().height))
+  check('皮肤骨架：慢接口时先出占位、不出卡片', skinSkeletonCount > 0 && skinCardsDuring === 0, `${skinSkeletonCount} 占位 / ${skinCardsDuring} 卡片`)
+
+  await page.waitForSelector('[data-skin-grid="catalog"] [data-key]', { timeout: 8000 })
+  const enterAnimated = await page.evaluate(() => new Promise((resolve) => {
+    const started = performance.now()
+    const tick = () => {
+      const nodes = document.querySelectorAll('[data-skin-grid] [data-key]')
+      // useAnimatedList 直接写内联 opacity/transform；有任一残留即在补间中。
+      if (Array.from(nodes).some((n) => n.style.opacity !== '' || n.style.transform !== '')) return resolve(true)
+      if (performance.now() - started > 900) return resolve(false)
+      requestAnimationFrame(tick)
+    }
+    tick()
+  }))
+  check('皮肤列表：卡片有入场补间', enterAnimated)
+
+  const cardHeight = await page.$eval('[data-skin-grid="catalog"] [data-key]', (node) =>
+    Math.round(node.getBoundingClientRect().height))
+  check('皮肤骨架：与真实卡片同高', Math.abs(skeletonHeight - cardHeight) <= 1, `骨架 ${skeletonHeight}px / 卡片 ${cardHeight}px`)
+
+  const thumbs = await page.$$eval('[data-skin-grid="catalog"] [data-key]', (nodes) => nodes.map((n) => ({
+    shimmer: !!n.querySelector('.animate-shimmer'),
+    img: !!n.querySelector('img'),
+  })))
+  check(
+    '皮肤缩略图：每张卡要么骨架高光要么已出图',
+    thumbs.length > 0 && thumbs.every((t) => t.shimmer || t.img),
+    `${thumbs.filter((t) => t.shimmer).length} 张在闪 / ${thumbs.filter((t) => t.img).length} 张已出图`,
+  )
+
+  const firstPageCount = await page.$$eval('[data-skin-grid="catalog"] [data-key]', (nodes) => nodes.length)
+  await page.evaluate(() => {
+    document.querySelector('[data-load-more-sentinel]')?.scrollIntoView({ block: 'end' })
+  })
+  await page.waitForFunction(
+    (expected) => document.querySelectorAll('[data-skin-grid="catalog"] [data-key]').length >= expected,
+    firstPageCount + 20,
+    { timeout: 8000 },
+  )
+  const keys = await page.$$eval('[data-skin-grid="catalog"] [data-key]', (nodes) =>
+    nodes.map((n) => n.getAttribute('data-key')))
+  check(
+    '皮肤列表：滚动自动续接且无重复条目',
+    keys.length === 40 && new Set(keys).size === keys.length,
+    `${keys.length} 条 / ${new Set(keys).size} 唯一`,
+  )
+  const footerText = await page.$$eval('[data-load-more-sentinel] p', (nodes) =>
+    nodes.map((n) => n.textContent?.trim() ?? ''))
+  check('皮肤列表：到底后显示已加载提示', footerText.length > 0, footerText.join(' | '))
+
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(200)
+  await page.setViewportSize({ width: 1280, height: 720 })
+
+  // --- 场景 4：全局门控 ---
   await page.evaluate(() => {
     document.documentElement.dataset.animEnabled = 'false'
     document.documentElement.style.setProperty('--anim-duration-multiplier', '0')
@@ -210,7 +333,11 @@ try {
     JSON.stringify(gated),
   )
 
-  check('无页面级 JS 异常', errors.length === 0, errors.slice(0, 3).join(' | '))
+  check(
+    '无页面级 JS 异常',
+    errors.length === 0,
+    errors.slice(0, 3).map((e) => e?.message ?? e?.type ?? String(e)).join(' | '),
+  )
 
   await browser.close()
 } finally {

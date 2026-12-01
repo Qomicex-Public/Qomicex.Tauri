@@ -1,13 +1,13 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   BookmarkPlus,
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
   Pencil,
+  RotateCw,
   Search,
   Trash2,
   Upload,
@@ -22,10 +22,14 @@ import {
   Select,
   SelectOption,
   Skeleton,
+  TabContent,
   Tabs,
   useMessageBox,
 } from './ui'
 import type { Tab } from './ui'
+import { ContentTransition } from './ContentTransition.tsx'
+import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
+import { useDelayedFlag } from '../hooks/useDelayedFlag.ts'
 import { SkinViewer3D } from './SkinViewer3D.tsx'
 import { useSkinThumbnail } from '../lib/skin-thumbnail.ts'
 import { useI18n } from '../i18n/index.tsx'
@@ -112,11 +116,16 @@ export function SkinLibraryDrawer({
   const [tag, setTag] = useState<string | null>(null)
   const [keywordInput, setKeywordInput] = useState('')
   const [keyword, setKeyword] = useState('')
-  const [page, setPage] = useState(1)
   const [catalog, setCatalog] = useState<CatalogSkin[]>([])
   const [catalogNext, setCatalogNext] = useState<string | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(false)
   const [catalogError, setCatalogError] = useState(false)
+  // 追加失败只影响页脚：复用一个整页错误态会把已加载的列表换成错误横幅。
+  const [loadMoreError, setLoadMoreError] = useState(false)
+  // 哨兵用 state：ContentTransition 在骨架退场后才挂载列表，effect 首次运行时还没有这个节点。
+  const [sentinelEl, setSentinelEl] = useState<HTMLDivElement | null>(null)
+  // 同步闸门：IO 回调可能在 setCatalogLoading 生效前连续触发，只靠状态会重复请求同一页。
+  const loadMoreBusyRef = useRef(false)
   const [fallback, setFallback] = useState(false)
   // 后端降级后会自动把 source 改成 mineskin；这次 effect 重跑直接跳过，
   // 复用降级响应，避免重复请求，也避免把 fallback 提示覆盖掉。
@@ -134,6 +143,14 @@ export function SkinLibraryDrawer({
   const [playerQuery, setPlayerQuery] = useState('')
   const [playerLoading, setPlayerLoading] = useState(false)
   const [playerError, setPlayerError] = useState(false)
+
+  // 骨架只在「新一轮加载且列表为空」时出现：追加时列表还在，不遮挡已加载内容。
+  const librarySkeletonLoading = libraryLoading && items.length === 0
+  const catalogSkeletonLoading = catalogLoading && catalog.length === 0
+  const librarySkeletonVisible = useDelayedFlag(librarySkeletonLoading)
+  const catalogSkeletonVisible = useDelayedFlag(catalogSkeletonLoading)
+  const libraryListRef = useAnimatedList<HTMLDivElement>()
+  const catalogListRef = useAnimatedList<HTMLDivElement>([], { y: 10 })
 
   const [renameTarget, setRenameTarget] = useState<LibrarySkin | null>(null)
   const [renameName, setRenameName] = useState('')
@@ -201,10 +218,10 @@ export function SkinLibraryDrawer({
     let cancelled = false
     setCatalogLoading(true)
     setCatalogError(false)
+    setLoadMoreError(false)
     // 切换来源/排序/标签/关键词时清空旧列表，避免上一源的首项残留。
     setCatalog([])
     setCatalogNext(null)
-    setPage(1)
     getCatalog({
       source,
       sort: source === 'skinmc' || source === 'littleskin' ? sort : undefined,
@@ -386,11 +403,18 @@ export function SkinLibraryDrawer({
     }
   }
 
-  async function handleMore() {
-    if (!catalogNext || catalogLoading) return
+  /**
+   * 追加下一页。`catalogNext` 是统一游标：页码来源当页码用，MineSkin 当 `after` 用，
+   * 后端对四类来源都返回同一个字段，前端不需要分支维护两套分页语义。
+   *
+   * 追加失败只写 `loadMoreError`（页脚提示 + 重试）：已加载的列表必须留在屏幕上。
+   */
+  const loadMore = useCallback(async () => {
+    if (loadMoreBusyRef.current || catalogLoading || !catalogNext) return
     const version = catalogQueryVersion.current
+    loadMoreBusyRef.current = true
     setCatalogLoading(true)
-    setCatalogError(false)
+    setLoadMoreError(false)
     try {
       const res =
         source === 'mineskin'
@@ -408,54 +432,48 @@ export function SkinLibraryDrawer({
         setFallback(true)
         setCatalog(res.items)
         setCatalogNext(res.next)
-        setPage(1)
         skipNextCatalogLoad.current = true
         setSource('mineskin')
         return
       }
-      setCatalog((prev) => [...prev, ...res.items])
-      setCatalogNext(res.next)
-      if (source !== 'mineskin') setPage(Number(catalogNext))
-    } catch {
-      if (version === catalogQueryVersion.current) setCatalogError(true)
-    } finally {
-      if (version === catalogQueryVersion.current) setCatalogLoading(false)
-    }
-  }
-
-  async function handlePrevPage() {
-    if (source === 'mineskin' || page <= 1 || catalogLoading) return
-    const version = catalogQueryVersion.current
-    setCatalogLoading(true)
-    setCatalogError(false)
-    try {
-      const target = page - 1
-      const res = await getCatalog({
-        source,
-        sort: source === 'skinmc' || source === 'littleskin' ? sort : undefined,
-        tag: source === 'skinmc' ? (tag ?? undefined) : undefined,
-        keyword: supportsKeyword(source) ? keyword.trim() || undefined : undefined,
-        page: target,
+      setCatalog((prev) => {
+        // 页码来源跨页会重复（SkinMC 随机排序尤其明显），重复 key 会撞车。
+        const seen = new Set(prev.map((item) => `${item.source}:${item.id}`))
+        return [...prev, ...res.items.filter((item) => !seen.has(`${item.source}:${item.id}`))]
       })
-      if (version !== catalogQueryVersion.current) return
-      if (res.fallback) {
-        setFallback(true)
-        setCatalog(res.items)
-        setCatalogNext(res.next)
-        setPage(1)
-        skipNextCatalogLoad.current = true
-        setSource('mineskin')
-        return
-      }
-      setCatalog(res.items)
-      setCatalogNext(res.next)
-      setPage(target)
+      // 空页 = 后端没有更多了：游标停在原地会让 IO 反复打同一页。
+      setCatalogNext(res.items.length === 0 ? null : res.next)
     } catch {
-      if (version === catalogQueryVersion.current) setCatalogError(true)
+      if (version === catalogQueryVersion.current) setLoadMoreError(true)
     } finally {
       if (version === catalogQueryVersion.current) setCatalogLoading(false)
+      loadMoreBusyRef.current = false
     }
-  }
+  }, [catalogLoading, catalogNext, keyword, sort, source, tag])
+
+  // 无限滚动：观察列表底部哨兵，进入视口（预取 300px）即追加下一页。
+  // root 取最近的可滚动祖先（抽屉 body）；用 viewport 作 root 的哨兵永远不会相交。
+  useEffect(() => {
+    if (!open || tab !== 'online') return
+    const target = sentinelEl
+    if (!target) return
+    if (!catalogNext || catalogLoading || loadMoreError) return
+    let node: HTMLElement | null = target.parentElement
+    while (node) {
+      const style = getComputedStyle(node)
+      if (/(auto|scroll|overlay)/.test(style.overflowY)) break
+      node = node.parentElement
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void loadMore()
+      },
+      { root: node, rootMargin: '300px 0px' },
+    )
+    observer.observe(target)
+    return () => observer.disconnect()
+    // catalog.length 进依赖：列表挂载后哨兵才存在，只靠 loading 不会再触发。
+  }, [open, tab, sentinelEl, catalogNext, catalogLoading, loadMoreError, loadMore, catalog.length])
 
   async function handlePlayerSearch() {
     const query = playerQuery.trim()
@@ -493,7 +511,7 @@ export function SkinLibraryDrawer({
         <DialogTitle>{t('dialogs.skinLibrary.title')}</DialogTitle>
       </DialogHeader>
 
-      <div className="px-4 pt-3">
+      <div className="px-4 pt-3" data-skin-tabs>
         <Tabs
           tabs={tabs}
           activeTab={tab}
@@ -507,8 +525,8 @@ export function SkinLibraryDrawer({
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
-        {tab === 'library' && (
-          <>
+        <TabContent activeTab={tab} tabId="library">
+          <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 ref={fileRef}
@@ -536,32 +554,42 @@ export function SkinLibraryDrawer({
               </Button>
             </div>
             {libraryError && <ErrorBanner text={t('dialogs.skinLibrary.loadFailed')} />}
-            {libraryLoading ? (
-              <GridSkeleton />
-            ) : items.length === 0 ? (
-              <EmptyState
-                icon={<BookmarkPlus className="h-5 w-5" />}
-                text={t('dialogs.skinLibrary.empty')}
-              />
-            ) : (
-              <div className="grid grid-cols-3 gap-3">
-                {items.map((item) => (
-                  <SkinCard
-                    key={item.id}
-                    name={item.name}
-                    model={item.model}
-                    textureUrl={librarySkinTextureUrl(item.id)}
-                    selected={selection?.kind === 'library' && selection.id === item.id}
-                    onClick={() => selectLibrary(item)}
-                  />
-                ))}
-              </div>
-            )}
-          </>
-        )}
+            <ContentTransition
+              loading={librarySkeletonLoading}
+              skeletonVisible={librarySkeletonVisible}
+              veil
+              skeleton={<GridSkeleton />}
+            >
+              {items.length === 0 ? (
+                <EmptyState
+                  icon={<BookmarkPlus className="h-5 w-5" />}
+                  text={t('dialogs.skinLibrary.empty')}
+                />
+              ) : (
+                <div
+                  ref={libraryListRef}
+                  data-skin-grid="library"
+                  className="grid grid-cols-3 gap-3"
+                >
+                  {items.map((item) => (
+                    <SkinCard
+                      key={item.id}
+                      dataKey={`lib:${item.id}`}
+                      name={item.name}
+                      model={item.model}
+                      textureUrl={librarySkinTextureUrl(item.id)}
+                      selected={selection?.kind === 'library' && selection.id === item.id}
+                      onClick={() => selectLibrary(item)}
+                    />
+                  ))}
+                </div>
+              )}
+            </ContentTransition>
+          </div>
+        </TabContent>
 
-        {tab === 'online' && (
-          <>
+        <TabContent activeTab={tab} tabId="online">
+          <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 value={source}
@@ -646,62 +674,85 @@ export function SkinLibraryDrawer({
             )}
             {catalogError && <ErrorBanner text={t('dialogs.skinLibrary.loadFailed')} />}
 
-            {catalogLoading && catalog.length === 0 ? (
-              <GridSkeleton />
-            ) : catalog.length === 0 ? (
-              <EmptyState
-                icon={<Search className="h-5 w-5" />}
-                text={
-                  supportsKeyword(source) && keyword
-                    ? t('dialogs.skinLibrary.noResults')
-                    : t('dialogs.skinLibrary.emptyOnline')
-                }
-              />
-            ) : (
-              <div className="grid grid-cols-3 gap-3">
-                {catalog.map((item) => (
-                  <SkinCard
-                    key={`${item.source}:${item.id}`}
-                    name={item.name}
-                    model={item.model}
-                    textureUrl={catalogSkinTextureUrl(item.source, item.id)}
-                    selected={
-                      selection?.kind === 'catalog' &&
-                      selection.id === item.id &&
-                      selection.source === asSource(item.source)
-                    }
-                    onClick={() => selectCatalog(item)}
-                  />
-                ))}
-              </div>
-            )}
-
-            <div className="flex items-center justify-center gap-2 pt-1">
-              {source !== 'mineskin' && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handlePrevPage}
-                  disabled={page <= 1 || catalogLoading}
+            <ContentTransition
+              loading={catalogSkeletonLoading}
+              skeletonVisible={catalogSkeletonVisible}
+              veil
+              skeleton={<GridSkeleton />}
+            >
+              {catalog.length === 0 ? (
+                <EmptyState
+                  icon={<Search className="h-5 w-5" />}
+                  text={
+                    supportsKeyword(source) && keyword
+                      ? t('dialogs.skinLibrary.noResults')
+                      : t('dialogs.skinLibrary.emptyOnline')
+                  }
+                />
+              ) : (
+                <div
+                  ref={catalogListRef}
+                  data-skin-grid="catalog"
+                  className="grid grid-cols-3 gap-3"
                 >
-                  <ChevronLeft className="mr-1 h-3.5 w-3.5" />
-                  {t('dialogs.skinLibrary.prevPage')}
-                </Button>
+                  {catalog.map((item) => (
+                    <SkinCard
+                      key={`${item.source}:${item.id}`}
+                      dataKey={`${item.source}:${item.id}`}
+                      name={item.name}
+                      model={item.model}
+                      textureUrl={catalogSkinTextureUrl(item.source, item.id)}
+                      selected={
+                        selection?.kind === 'catalog' &&
+                        selection.id === item.id &&
+                        selection.source === asSource(item.source)
+                      }
+                      onClick={() => selectCatalog(item)}
+                    />
+                  ))}
+                </div>
               )}
-              {catalogNext && (
-                <Button variant="outline" size="sm" onClick={handleMore} disabled={catalogLoading}>
-                  {source === 'mineskin'
-                    ? t('dialogs.skinLibrary.loadMore')
-                    : t('dialogs.skinLibrary.nextPage')}
-                  <ChevronRight className="ml-1 h-3.5 w-3.5" />
-                </Button>
-              )}
-            </div>
-          </>
-        )}
 
-        {tab === 'player' && (
-          <>
+              {catalog.length > 0 && (
+                /* 哨兵常驻：条件渲染会让 IO 目标消失、自动续接断链；状态文案叠在它上面。 */
+                <div
+                  ref={setSentinelEl}
+                  data-load-more-sentinel
+                  className="flex min-h-[32px] flex-col items-center justify-center gap-2 pt-1"
+                >
+                  {loadMoreError ? (
+                    <>
+                      <p className="text-xs text-destructive">
+                        {t('dialogs.skinLibrary.loadFailed')}
+                      </p>
+                      <Button variant="outline" size="sm" onClick={() => void loadMore()}>
+                        <RotateCw className="mr-1 h-3 w-3" />
+                        {t('resource.retry')}
+                      </Button>
+                    </>
+                  ) : !catalogNext ? (
+                    <p className="text-center text-xs text-muted-foreground/50">
+                      {t('resource.allShown', { count: catalog.length })}
+                    </p>
+                  ) : catalogLoading ? (
+                    <p className="flex items-center gap-1.5 text-xs text-muted-foreground/70">
+                      <RotateCw className="h-3 w-3 animate-spin" />
+                      {t('resource.loading')}
+                    </p>
+                  ) : (
+                    <Button variant="outline" size="sm" onClick={() => void loadMore()}>
+                      {t('dialogs.skinLibrary.loadMore')}
+                      <ChevronDown className="ml-1 h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
+              )}
+            </ContentTransition>
+          </div>
+        </TabContent>
+
+        <TabContent activeTab={tab} tabId="player">
+          <div className="space-y-3">
             <form
               className="flex gap-2"
               onSubmit={(e) => {
@@ -721,8 +772,8 @@ export function SkinLibraryDrawer({
             </form>
             {playerError && <ErrorBanner text={t('dialogs.skinLibrary.playerNotFound')} />}
             <p className="text-xs text-muted-foreground">{t('dialogs.skinLibrary.playerHint')}</p>
-          </>
-        )}
+          </div>
+        </TabContent>
       </div>
 
       {selection && (
@@ -853,28 +904,42 @@ function SkinCard({
   textureUrl,
   selected,
   onClick,
+  dataKey,
 }: {
   name: string
   model: string
   textureUrl: string
   selected: boolean
   onClick: () => void
+  /** useAnimatedList 靠它做差分：必须与 React key 同值。 */
+  dataKey: string
 }) {
-  // 列表用离屏 3D 渲染的缩略图，原始纹理只在渲染完成前短暂兜底。
+  // 列表用离屏 3D 渲染的缩略图。渲染串行排队，未完成前用 shimmer 占位；
+  // 原始纹理不再直接顶上去，避免「先看到平铺贴图，几秒后变成 3D 模型」。
   const thumbnail = useSkinThumbnail(textureUrl, model)
   return (
     <button
+      data-key={dataKey}
       onClick={onClick}
       className={cn(
-        'group relative flex flex-col overflow-hidden rounded-xl border bg-muted/40 transition-colors',
-        selected ? 'border-primary ring-2 ring-primary/40' : 'border-input hover:border-primary/50',
+        // anim-row 而不是 anim-lift：hover 的 transform 过渡会和 useAnimatedList 的
+        // FLIP transform 补间互相覆盖，进场/让位时卡片会发飘。
+        'group anim-row relative flex flex-col overflow-hidden rounded-xl border bg-muted/40',
+        selected
+          ? 'border-primary ring-2 ring-primary/40'
+          : 'border-input hover:border-primary/50 hover:shadow-md hover:shadow-primary/10',
       )}
     >
-      <div className="flex aspect-square items-center justify-center p-1">
+      <div className="relative aspect-[4/7]">
         {thumbnail ? (
-          <img src={thumbnail} alt={name} loading="lazy" className="h-full w-full object-contain" />
+          <img
+            src={thumbnail}
+            alt={name}
+            loading="lazy"
+            className="animate-in fade-in absolute inset-0 h-full w-full object-contain p-1"
+          />
         ) : (
-          <div className="h-full w-full animate-pulse rounded-lg bg-muted/60" />
+          <Skeleton className="absolute inset-1 rounded-lg" />
         )}
       </div>
       <span className="truncate px-1.5 pb-1.5 text-[11px]" title={name}>
@@ -884,11 +949,22 @@ function SkinCard({
   )
 }
 
+/**
+ * 骨架复刻 SkinCard 结构（4:7 图片区 + 名称行 + 同一套边框/圆角），
+ * 尺寸与真实卡片一致，加载完成时不跳高度。
+ */
 function GridSkeleton() {
   return (
-    <div className="grid grid-cols-3 gap-3">
+    <div className="grid grid-cols-3 gap-3" data-skin-skeleton>
       {Array.from({ length: 9 }, (_, index) => (
-        <Skeleton key={index} className="aspect-square rounded-xl" />
+        <div key={index} className="overflow-hidden rounded-xl border border-input bg-muted/40">
+          <div className="relative aspect-[4/7]">
+            <Skeleton className="absolute inset-1 rounded-lg" />
+          </div>
+          <div className="px-1.5 pb-1.5">
+            <Skeleton className="h-4 w-2/3" />
+          </div>
+        </div>
       ))}
     </div>
   )
