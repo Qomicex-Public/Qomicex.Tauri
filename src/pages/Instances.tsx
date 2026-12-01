@@ -426,13 +426,18 @@ export default function Instances() {
   }, [doScan])
 
   /** 远程版本清单：独立加载，失败可重试（只服务「新建实例」的版本选择）。 */
+  const remoteReqRef = useRef(0)
   const loadRemoteVersions = useCallback(() => {
+    // 刷新会重新发起加载：旧请求晚到不能覆盖新结果，也不能把成功结果盖成错误行。
+    const req = ++remoteReqRef.current
     setRemoteError(false)
     getRemoteVersions()
-      .then(setRemoteVersions)
+      .then((list) => {
+        if (req === remoteReqRef.current) setRemoteVersions(list)
+      })
       .catch((e) => {
-        logError('instances.remote', e)
-        setRemoteError(true)
+        logError('instances.remote', e, {})
+        if (req === remoteReqRef.current) setRemoteError(true)
       })
   }, [])
 
