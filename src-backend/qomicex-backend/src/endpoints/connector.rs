@@ -1021,9 +1021,14 @@ async fn host_instance(
                                     },
                                 );
                             });
+                        // auto 模式按当前模组数重算堆：建房入口不经过普通启动链路，
+                        // 直接沿用落盘值会在模组变化后给出过期的堆与 GC 判断。
+                        let heap_mb =
+                            crate::services::auto_memory::effective_heap_mb(&instance_clone);
                         let mut opts = build_launch_options(
                             &instance_clone,
                             &java_path,
+                            heap_mb,
                             Some(auth_options),
                             extra_game_args.clone(),
                             &authlib_jvm_args,
@@ -2551,6 +2556,7 @@ fn parse_stun_response(
 fn build_launch_options(
     instance: &crate::services::instance::GameInstance,
     java_path: &str,
+    heap_mb: i32,
     auth_options: Option<qomicex_core::models::auth::AuthOptions>,
     extra_game_args: Option<Vec<String>>,
     agent_jvm_args: &[String],
@@ -2569,7 +2575,7 @@ fn build_launch_options(
         game_root: Some(instance.game_dir.clone()),
         java_options: Some(qomicex_core::models::launch::JavaOptions {
             java_path: java_path.to_string(),
-            max_memory_mb: instance.max_memory,
+            max_memory_mb: heap_mb,
             extra_jvm_args: {
                 let mut args: Vec<String> = instance
                     .jvm_args
@@ -2582,6 +2588,17 @@ fn build_launch_options(
                     })
                     .unwrap_or_default();
                 crate::endpoints::local_yggdrasil::merge_launch_args(&mut args, agent_jvm_args);
+                // 与普通启动一致：实例设置里的 GC 同样作用于联机建房。
+                args.extend(crate::endpoints::instance::gc_jvm_args(
+                    instance.jvm_args.as_deref(),
+                    instance.gc.as_deref(),
+                    java_path,
+                    crate::endpoints::instance::required_java_version(
+                        &instance.game_dir,
+                        &instance.name,
+                    ),
+                    heap_mb,
+                ));
                 (!args.is_empty()).then_some(args)
             },
         }),

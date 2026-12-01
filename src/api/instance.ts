@@ -7,7 +7,7 @@ import { MODPACK_REQUEST_TIMEOUT_MS } from './drop-install.ts'
 import { hookable } from '../plugins/hookable.ts'
 import { instancesChanged } from '../lib/entityEvents.ts'
 import { currentLang } from '../i18n/lang.ts'
-import type { GameInstance, CreateInstanceRequest, LaunchResult, LaunchProgress, InstallProgressResponse, VerifyResourcesResult, RepairResourcesResult, GameSettingDto, ModpackParseResult, ModpackInstallRequest, ModpackInstallDirectRequest, ModpackInstallDirectResult, ModpackExportRequest, ModpackExportFileNode, ScannedVersion, MultiMcParseResult, MultiMcImportRequest, ModpackUpdateCheck, ModpackUpdatePreview } from '../types/index.ts'
+import type { GameInstance, CreateInstanceRequest, LaunchResult, LaunchProgress, InstallProgressResponse, VerifyResourcesResult, RepairResourcesResult, GameSettingDto, ModpackParseResult, ModpackInstallRequest, ModpackInstallDirectRequest, ModpackInstallDirectResult, ModpackExportRequest, ModpackExportFileNode, ScannedVersion, MultiMcParseResult, MultiMcImportRequest, ModpackUpdateCheck, ModpackUpdatePreview, GcOption } from '../types/index.ts'
 
 export async function getInstances(): Promise<GameInstance[]> {
   return get<GameInstance[]>('/instance')
@@ -77,6 +77,12 @@ export interface MemoryRecommendation {
   recommendedMb: number
   modCount: number
   modpack: boolean
+  /** 当前配置下的安全边界（MiB），滑杆上限用 */
+  ceilingMb: number
+  /** 版本 JSON 链声明的 Java 大版本 */
+  javaMajorVersion: number
+  /** 该 Java 版本可选的 GC（含 'auto'） */
+  supportedGcs: GcOption[]
 }
 
 /** 自动内存推荐（issue #319）：按实例模组数与系统内存计算。 */

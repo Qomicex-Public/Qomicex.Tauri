@@ -38,6 +38,8 @@ const ALLOWED_KEYS: &[&str] = &[
     "javaPath",
     "maxMemory",
     "memoryMode",
+    "memoryExpertMode",
+    "gc",
     "jvmArgs",
     "isHidden",
     "versionIsolation",
@@ -66,6 +68,8 @@ const IDENTITY_KEYS: &[&str] = &["id", "name", "gameVersion"];
 /// 属于本机环境，不进包；`jvmArgs` 是整合包能正常启动的关键，保留。
 const EXPORT_KEYS: &[&str] = &[
     "maxMemory",
+    "memoryExpertMode",
+    "gc",
     "jvmArgs",
     "versionIsolation",
     "skipIntegrityCheck",

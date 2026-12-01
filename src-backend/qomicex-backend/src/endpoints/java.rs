@@ -1602,9 +1602,67 @@ struct JavaDownloadCatalogResponse {
     vendors: Vec<JavaDownloadVendorInfo>,
 }
 
+/// 从运行时的 `release` 文件读 Java 大版本（`1.8.0_392` → 8，`21.0.1` → 21）。
+///
+/// 供启动前校验 GC 参数：实例设置里选的 GC 由版本 JSON 声明的 Java 版本过滤，
+/// 但用户可能手动指到更旧的运行时。读不到返回 `None`，调用方按声明版本兜底。
+pub(crate) fn java_major_from_path(java_path: &Path) -> Option<i32> {
+    // 符号链接/包装脚本：先解析到真实可执行文件，再据此定位 JAVA_HOME。
+    let resolved = std::fs::canonicalize(java_path).unwrap_or_else(|_| java_path.to_path_buf());
+    let home = resolved.parent()?.parent()?;
+    let release = std::fs::read_to_string(home.join("release")).ok()?;
+    let line = release
+        .lines()
+        .find_map(|line| line.strip_prefix("JAVA_VERSION="))?;
+    parse_java_major(line.trim().trim_matches('"'))
+}
+
+fn parse_java_major(version: &str) -> Option<i32> {
+    let mut segments = version.split(['.', '_', '-']);
+    let first = segments.next()?.parse::<i32>().ok()?;
+    if first == 1 {
+        segments.next()?.parse::<i32>().ok()
+    } else {
+        Some(first)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_major_is_read_from_release_file() {
+        let root = std::env::temp_dir().join(format!("qomicex-java-major-{}", std::process::id()));
+        // 目录名故意不带版本号：版本只能来自 release 文件内容。
+        let home = root.join("runtime-a");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(
+            home.join("release"),
+            "IMPLEMENTOR=\"Temurin\"\nJAVA_VERSION=\"21.0.1\"\n",
+        )
+        .unwrap();
+        let exe = home.join("bin").join("java.exe");
+        std::fs::write(&exe, b"").unwrap();
+        assert_eq!(java_major_from_path(&exe), Some(21));
+
+        // 同一目录结构、不同 release 内容 → 必须跟着内容走。
+        let other = root.join("runtime-b");
+        std::fs::create_dir_all(other.join("bin")).unwrap();
+        std::fs::write(other.join("release"), "JAVA_VERSION=\"17.0.9\"\n").unwrap();
+        let other_exe = other.join("bin").join("java.exe");
+        std::fs::write(&other_exe, b"").unwrap();
+        assert_eq!(java_major_from_path(&other_exe), Some(17));
+
+        // 1.x 形态（Java 8）取次段。
+        assert_eq!(parse_java_major("1.8.0_392"), Some(8));
+        assert_eq!(parse_java_major("17.0.9"), Some(17));
+        assert_eq!(
+            java_major_from_path(&root.join("missing").join("java")),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn download_candidates_try_required_first_then_larger() {

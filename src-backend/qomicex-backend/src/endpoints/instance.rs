@@ -57,6 +57,10 @@ struct CreateInstanceRequest {
     #[serde(default)]
     memory_mode: Option<String>,
     #[serde(default)]
+    memory_expert_mode: Option<bool>,
+    #[serde(default)]
+    gc: Option<String>,
+    #[serde(default)]
     game_dir: Option<String>,
 }
 
@@ -79,6 +83,12 @@ struct UpdateInstanceRequest {
     /// 缺失=不修改；null=恢复默认 auto；"auto"/"custom"=设置。
     #[serde(default, deserialize_with = "deserialize_double_option")]
     memory_mode: Option<Option<String>>,
+    /// 缺失=不修改；null=关闭；bool=设置。
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    memory_expert_mode: Option<Option<bool>>,
+    /// 缺失=不修改；null/空白=恢复 auto；"g1"/"zgc"/...=设置。
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    gc: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     jvm_args: Option<Option<String>>,
     #[serde(default)]
@@ -140,6 +150,18 @@ fn normalize_memory_mode(value: Option<String>) -> ApiResult<Option<String>> {
         Some(_) => Err(ApiError::bad_request(
             "INSTANCE_MEMORY_MODE_INVALID",
             "memoryMode must be auto or custom",
+        )),
+    }
+}
+
+/// 实例垃圾回收器：空白/null 恢复默认 auto；只接受已知枚举值。
+fn normalize_gc(value: Option<String>) -> ApiResult<Option<String>> {
+    match value.as_deref().map(str::trim) {
+        None | Some("") | Some("auto") => Ok(None),
+        Some(v @ ("g1" | "zgc" | "parallel" | "serial" | "cms")) => Ok(Some(v.to_string())),
+        Some(_) => Err(ApiError::bad_request(
+            "INSTANCE_GC_INVALID",
+            "gc must be auto, g1, zgc, parallel, serial or cms",
         )),
     }
 }
@@ -271,6 +293,12 @@ struct MemoryRecommendationDto {
     recommended_mb: i32,
     mod_count: usize,
     modpack: bool,
+    /// 当前配置下的安全边界（MiB），供前端滑杆上限使用。
+    ceiling_mb: i32,
+    /// 版本 JSON 链声明的 Java 大版本（GC 选项按它过滤）。
+    java_major_version: i32,
+    /// 该 Java 版本可选的 GC（含 "auto"）。
+    supported_gcs: Vec<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -557,6 +585,8 @@ async fn create_instance(
         java_path: req.java_path,
         max_memory: req.max_memory.unwrap_or(4096),
         memory_mode: normalize_memory_mode(req.memory_mode)?,
+        memory_expert_mode: req.memory_expert_mode,
+        gc: normalize_gc(req.gc)?,
         game_dir: req.game_dir.unwrap_or_else(|| ".minecraft".to_string()),
         ..Default::default()
     };
@@ -596,6 +626,10 @@ async fn update_instance(
     // 「目录已改名、记录未更新」的半完成状态。
     let memory_mode_patch = match req.memory_mode.clone() {
         Some(value) => Some(normalize_memory_mode(value)?),
+        None => None,
+    };
+    let gc_patch = match req.gc.clone() {
+        Some(value) => Some(normalize_gc(value)?),
         None => None,
     };
     // 图标同样先校验：非法值不进入更新闭包，避免失败请求留下部分改动。
@@ -664,6 +698,12 @@ async fn update_instance(
         }
         if let Some(v) = memory_mode_patch.clone() {
             existing.memory_mode = v;
+        }
+        if let Some(v) = req.memory_expert_mode {
+            existing.memory_expert_mode = v;
+        }
+        if let Some(v) = gc_patch.clone() {
+            existing.gc = v;
         }
         if let Some(v) = req.jvm_args.clone() {
             existing.jvm_args = v.and_then(normalize_optional_text);
@@ -895,16 +935,33 @@ async fn memory_recommendation(
         .ok_or_else(|| instance_not_found(&id))?;
     let (total_mb, available_mb) = crate::util::sysinfo::memory();
     let modpack = auto_memory::is_modpack(&instance);
-    let mod_count = tokio::task::spawn_blocking(move || auto_memory::count_mods(&instance))
+    let expert = auto_memory::is_expert(&instance);
+    // 与启动链路同口径：加载器（Cleanroom/Babric）可能把要求的 Java 版本抬高。
+    let loader_lower = instance_loader(&instance.game_dir, &instance.name).unwrap_or_default();
+    let java_major_version = apply_loader_java_requirement(
+        &loader_lower,
+        &instance.name,
+        required_java_version(&instance.game_dir, &instance.name),
+    );
+    let snapshot = instance.clone();
+    let mod_count = tokio::task::spawn_blocking(move || auto_memory::count_mods(&snapshot))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::internal)?;
-    let recommended_mb =
-        auto_memory::recommend_memory_mb(available_mb as f64, total_mb as f64, mod_count, modpack);
-    Ok(Json(MemoryRecommendationDto {
-        recommended_mb,
+    let plan = auto_memory::recommend(
+        available_mb as f64,
+        total_mb as f64,
         mod_count,
         modpack,
+        expert,
+    );
+    Ok(Json(MemoryRecommendationDto {
+        recommended_mb: plan.recommended_mb,
+        mod_count,
+        modpack,
+        ceiling_mb: plan.ceiling_mb,
+        java_major_version,
+        supported_gcs: auto_memory::supported_gcs(java_major_version),
     }))
 }
 
@@ -956,7 +1013,6 @@ async fn launch_instance(
     let mut max_memory = instance.max_memory;
     if auto_memory::is_auto_mode(&instance) {
         let (total_mb, available_mb) = crate::util::sysinfo::memory();
-        let modpack = auto_memory::is_modpack(&instance);
         let snapshot = instance.clone();
         let scan = tokio::task::spawn_blocking(move || auto_memory::count_mods(&snapshot)).await;
         let mod_count = match scan {
@@ -979,17 +1035,22 @@ async fn launch_instance(
             }
         };
         if let Some(mod_count) = mod_count {
-            let recommended = auto_memory::recommend_memory_mb(
-                available_mb as f64,
-                total_mb as f64,
-                mod_count,
-                modpack,
-            );
+            // 在锁内按**最新**记录重算：扫描期间用户可能切换了专家模式。
+            let plan = |inst: &GameInstance| {
+                auto_memory::recommend(
+                    available_mb as f64,
+                    total_mb as f64,
+                    mod_count,
+                    auto_memory::is_modpack(inst),
+                    auto_memory::is_expert(inst),
+                )
+                .recommended_mb
+            };
             // 等待期间用户可能已切到自定义：以锁内最新记录为准，
             // 只有仍是 auto 才写入推荐值；custom 则用其当前 maxMemory 启动。
             match state.instance.update_with(&instance_id, |current| {
                 if auto_memory::is_auto_mode(current) {
-                    current.max_memory = recommended;
+                    current.max_memory = plan(current);
                 }
             }) {
                 Ok(Some(current)) => {
@@ -1002,7 +1063,7 @@ async fn launch_instance(
                         error = %error,
                         "自动内存落盘失败，本次启动仍使用推荐值"
                     );
-                    max_memory = recommended;
+                    max_memory = plan(&instance);
                 }
             }
         }
@@ -1017,6 +1078,8 @@ async fn launch_instance(
     let skip_integrity_check = instance.skip_integrity_check;
     let user_java_path = instance.java_path.clone();
     let jvm_args = instance.jvm_args.clone();
+    let gc_setting = instance.gc.clone();
+    let required_java = required_java_version(&game_dir, &name);
     let version_isolation = instance
         .version_isolation
         .unwrap_or_else(crate::settings::get_global_version_isolation);
@@ -1262,6 +1325,15 @@ async fn launch_instance(
                     );
                 });
 
+            // GC 联动：用户 jvmArgs 自带 GC 时以其为准（core 也会跳过默认的 G1）。
+            let gc_args = gc_jvm_args(
+                jvm_args.as_deref(),
+                gc_setting.as_deref(),
+                &selected_java_path,
+                required_java,
+                max_memory,
+            );
+
             let options = LaunchOptions {
                 version: name.clone(),
                 version_isolation,
@@ -1285,6 +1357,7 @@ async fn launch_instance(
                             &mut args,
                             &authlib_jvm_args,
                         );
+                        args.extend(gc_args);
                         (!args.is_empty()).then_some(args)
                     },
                 }),
@@ -2284,9 +2357,41 @@ pub(crate) fn resolve_auth_options(
     }
 }
 
+/// 追加到 `extra_jvm_args` 的 GC 参数（普通启动与联机建房共用）。
+///
+/// 用户 `jvmArgs` 自带 GC 时返回空（以其为准）；所选 GC 与运行时实际版本不兼容
+/// 时回退 G1——设置页按版本 JSON 声明的 Java 版本过滤，用户仍可能手动指到更旧的
+/// 运行时（如给 1.17 包指定 Java 8），此时 ZGC/CMS 会让 JVM 直接启动失败。
+pub(crate) fn gc_jvm_args(
+    jvm_args: Option<&str>,
+    gc: Option<&str>,
+    java_path: &str,
+    required_java: i32,
+    heap_mb: i32,
+) -> Vec<String> {
+    if auto_memory::jvm_args_pick_gc(jvm_args) {
+        return Vec::new();
+    }
+    let actual_java =
+        java::java_major_from_path(std::path::Path::new(java_path)).unwrap_or(required_java);
+    let setting = auto_memory::Gc::parse(gc);
+    let gc = if setting != auto_memory::Gc::Auto && !auto_memory::gc_supported(setting, actual_java)
+    {
+        tracing::warn!(
+            gc = setting.as_str(),
+            java_major = actual_java,
+            "所选 GC 与运行时不兼容，回退 G1"
+        );
+        auto_memory::Gc::G1
+    } else {
+        setting
+    };
+    auto_memory::gc_args(gc, actual_java, heap_mb)
+}
+
 /// Read the required Java major version from the version JSON (following the
 /// `inheritsFrom` chain, defaulting to 8), mirroring `GetRequiredJavaFromNode`.
-fn required_java_version(game_dir: &str, version: &str) -> i32 {
+pub(crate) fn required_java_version(game_dir: &str, version: &str) -> i32 {
     let path = std::path::Path::new(game_dir)
         .join("versions")
         .join(version)
@@ -2343,6 +2448,15 @@ pub(crate) async fn resolve_java_path(
 }
 
 fn required_java_from_path(path: &std::path::Path, game_dir: &str) -> i32 {
+    required_java_from_path_depth(path, game_dir, 0)
+}
+
+/// `inheritsFrom` 链可能是自引用或成环（手改/损坏的版本 JSON），用深度上限收敛，
+/// 避免启动链路无限递归。
+fn required_java_from_path_depth(path: &std::path::Path, game_dir: &str, depth: u8) -> i32 {
+    if depth > 8 {
+        return 8;
+    }
     let Ok(content) = std::fs::read_to_string(path) else {
         return 8;
     };
@@ -2361,7 +2475,7 @@ fn required_java_from_path(path: &std::path::Path, game_dir: &str) -> i32 {
             .join("versions")
             .join(inherits)
             .join(format!("{inherits}.json"));
-        return required_java_from_path(&parent, game_dir);
+        return required_java_from_path_depth(&parent, game_dir, depth + 1);
     }
     8
 }

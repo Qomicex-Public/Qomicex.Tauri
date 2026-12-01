@@ -216,6 +216,9 @@ export interface EasyTierStatus {
   error: string | null
 }
 
+/** 实例可选的垃圾回收器；实际可选项由版本 JSON 的 Java 大版本过滤。 */
+export type GcOption = 'auto' | 'g1' | 'zgc' | 'parallel' | 'serial' | 'cms'
+
 export interface GameInstance {
   id: string
   name: string
@@ -226,6 +229,10 @@ export interface GameInstance {
   maxMemory: number
   /** 内存模式：缺失/null 与 'auto' = 启动前按模组数自动重算；'custom' = 使用用户值 */
   memoryMode?: 'auto' | 'custom' | null
+  /** 内存专家模式：允许堆超过 16 GiB（上限 32 GiB） */
+  memoryExpertMode?: boolean | null
+  /** 垃圾回收器：null/缺失 = 自动 */
+  gc?: GcOption | null
   gameDir: string
   accountName: string | null
   accountUuid: string | null
@@ -276,6 +283,8 @@ export interface CreateInstanceRequest {
   javaPath?: string | null
   maxMemory: number
   memoryMode?: 'auto' | 'custom' | null
+  memoryExpertMode?: boolean | null
+  gc?: GcOption | null
   gameDir: string
   accountName?: string
   accountUuid?: string

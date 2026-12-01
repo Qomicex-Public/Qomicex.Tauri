@@ -3160,27 +3160,36 @@ CurseForge 的作者可以关闭 Project Distribution Toggle。开关关闭后�
 
 ### GET `/api/instance/{id}/memory-recommendation`
 
-按实例当前模组数与系统内存计算推荐最大堆内存。模组数统计 `mods/` 下的 `.jar` 与 `.jar.disabled`。
+按实例当前模组数与系统内存计算推荐最大堆内存。模组数统计 `mods/` 下的 `.jar` / `.zip` / `.litemod` 及其 `.disabled` 变体。
 
 **响应：**
 ```json
 {
-  "recommendedMb": 6912,
-  "modCount": 400,
-  "modpack": true
+  "recommendedMb": 13056,
+  "modCount": 300,
+  "modpack": true,
+  "ceilingMb": 16384,
+  "javaMajorVersion": 17,
+  "supportedGcs": ["auto", "g1", "zgc", "parallel", "serial"]
 }
 ```
 
-计算规则：
+计算规则（`M` = 模组数，`p` = 是否整合包）：
 
-- `rawCap = floor((modpack ? 总内存 : 可用内存) * 0.7)`
-- `cap = max(1024, rawCap)`
-- `desired = 1536 + modCount * 12 + (modpack ? 512 : 0)`
-- `capped = min(max(desired, 2048), cap)`
-- `result = max(min(round256(capped), floor(cap / 256) * 256), 1024)`
-- `cap < 2048` 时结果允许低于 2048，但不会低于 1024
+- `desired = 1792 + 24M + 0.04M² + 512p`
+- 参考内存 `R = p ? 总内存 : 可用内存`
+- 分档比例 `f(R)`：`R < 8192` → 0.55；`< 16384` → 0.65；`< 32768` → 0.70；否则 0.75
+- `ceiling = min(max(1024, f(R) * R), 绝对上限)`，绝对上限标准模式 16384，实例开启专家模式后 `min(0.75 * 总内存, 32768)`
+- `result = max(min(round256(min(max(desired, 2048), ceiling)), floor(ceiling / 256) * 256), 1024)`
+- `ceiling < 2048` 时结果允许低于 2048，但不会低于 1024
 
-实例字段新增 `memoryMode`：缺失/null 与 `"auto"` 表示启动前按上述规则重算；`"custom"` 表示使用用户填写的 `maxMemory`。该字段随实例写入 `qomicex.json`。
+实例字段：
+
+- `memoryMode`：缺失/null 与 `"auto"` 表示启动前按上述规则重算；`"custom"` 表示使用用户填写的 `maxMemory`。
+- `memoryExpertMode`：`true` 时封顶放宽到 `min(0.75 * 总内存, 32768)`。
+- `gc`：`auto`（默认）/ `g1` / `zgc` / `parallel` / `serial` / `cms`。`supportedGcs` 按版本 JSON 链声明的 Java 大版本过滤（CMS 仅 Java 8，ZGC 需 Java 15+）；启动时再按运行时实际版本校验，不兼容回退 G1；用户 `jvmArgs` 自带 `-XX:+Use*GC` 时以其为准。
+
+以上字段随实例写入 `qomicex.json`。
 
 
 
