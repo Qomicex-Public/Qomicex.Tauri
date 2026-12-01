@@ -245,6 +245,8 @@ export default function Instances() {
   const [scanning, setScanning] = useState(false)
   /** 最近一次扫描失败：列表上方显示错误行 + 重试，不再静默回落到空态。 */
   const [scanError, setScanError] = useState(false)
+  /** 远程版本清单拉取失败（只影响「新建实例」的版本选择）。 */
+  const [remoteError, setRemoteError] = useState(false)
   const [search, setSearch] = useState('')
   const backedInstances = useInstancesStore((s) => s.instances)
   const defaultInstanceId = useInstancesStore((s) => s.defaultInstance?.id ?? null)
@@ -343,13 +345,18 @@ export default function Instances() {
   /** 新建实例时同时安装的收藏夹 id（issue #223）；空串 = 不安装。 */
   const [favoriteFolderId, setFavoriteFolderId] = useState('')
 
+  /** 扫描世代：只有最新一次扫描的响应可以落地（同目录的旧响应也不能覆盖新结果）。 */
+  const scanGenRef = useRef(0)
+
   const doScan = useCallback(async function scan(dir: string): Promise<void> {
     if (!dir) { setScannedLocal([]); return }
+    const gen = ++scanGenRef.current
     setScanning(true)
     setScanError(false)
-    // 结果只在「目录仍然是当前目录」时落地：切走以后旧目录的列表不能覆盖新目录。
-    // 用目录而不是请求序号：同一目录的并发扫描结果等价，没必要互相作废。
-    const stale = () => dir !== currentDirRef.current
+    // 结果只在「仍是最新一次扫描 + 目录仍是当前目录」时落地：
+    // - 世代挡住同目录的旧响应（刷新后旧扫描晚到不能覆盖新结果）；
+    // - 目录挡住切走后旧目录的列表覆盖新目录。
+    const stale = () => gen !== scanGenRef.current || dir !== currentDirRef.current
 
     // 第一段（fast）：后端命中扫描缓存的版本直接复用，未命中的先走 JSON 链。73 个实例
     // 通常在 100ms 量级返回，列表立刻可交互 —— 不用等所有 jar 解完。
@@ -365,16 +372,19 @@ export default function Instances() {
     } catch (e) {
       // 失败时保留上一份列表，只补一条可见错误（首屏没有上一份时就是空态 + 重试）。
       logError('instances.scan.fast', e, { dir })
-      if (!stale()) setScanError(true)
-      setScanning(false)
+      if (!stale()) {
+        setScanError(true)
+        setScanning(false)
+      }
       return
     }
     if (stale()) {
-      // 扫描期间切了目录：这份结果作废，但必须立刻为当前目录补扫一次。
-      // 旧实现直接 return，页面会停在「未检测到任何 Minecraft 版本」，只能手动换目录救回。
-      logWarn('instances.scan.dropped', dir, { currentDir: currentDirRef.current })
-      setScanning(false)
-      void scan(currentDirRef.current)
+      // 期间切了目录或有更新的扫描：这份结果作废。新目录/新扫描由 effect 负责落地，
+      // 这里不再补扫（重复请求会与它抢后端，结果也可能乱序覆盖）。
+      logWarn('instances.scan.dropped', 'scan result discarded', {
+        dir,
+        currentDir: currentDirRef.current,
+      })
       return
     }
     setScannedLocal(versions)
@@ -389,7 +399,11 @@ export default function Instances() {
         setScannedLocal(full)
         const instances = await syncScan(dir, full)
         if (!stale()) replaceInstances(instances)
-      } catch (e) { logError('instances.scan.full', e, { dir }) }
+      } catch (e) {
+        // fast 段列表已经显示，但校正失败必须让用户知道（否则 gameVersion 会停在猜测值）。
+        logError('instances.scan.full', e, { dir })
+        if (!stale()) setScanError(true)
+      }
       return
     }
 
@@ -397,7 +411,10 @@ export default function Instances() {
     try {
       const instances = await syncScan(dir, versions)
       if (!stale()) replaceInstances(instances)
-    } catch (e) { logError('instances.sync.fast', e, { dir }) }
+    } catch (e) {
+      logError('instances.sync.fast', e, { dir })
+      if (!stale()) setScanError(true)
+    }
   }, [replaceInstances])
 
   /** 刷新按钮语义 = 重新扫描当前目录：只刷 store 不会重新出列表，扫描结果还可能被丢掉。 */
@@ -408,19 +425,29 @@ export default function Instances() {
     if (currentDirRef.current) void doScan(currentDirRef.current)
   }, [doScan])
 
+  /** 远程版本清单：独立加载，失败可重试（只服务「新建实例」的版本选择）。 */
+  const loadRemoteVersions = useCallback(() => {
+    setRemoteError(false)
+    getRemoteVersions()
+      .then(setRemoteVersions)
+      .catch((e) => {
+        logError('instances.remote', e)
+        setRemoteError(true)
+      })
+  }, [])
+
   useEffect(() => {
     async function init() {
       setLoading(true)
+      // 远程清单与本地初始化并行发起：本地请求慢/挂住时不该拖住版本选择。
+      loadRemoteVersions()
       try {
-        // 远程版本清单只服务「新建实例」的版本选择，不该挡住实例列表首屏，
-        // 也不该因为它慢/失败把本地扫描结果一起拖住。
         const [, settings] = await Promise.all([loadInstances(), apiLoadSettings()])
         if (settings.gameDir) setCurrentDir(settings.gameDir)
       } catch (e) { logError('instances.init', e) } finally { setLoading(false) }
-      getRemoteVersions().then(setRemoteVersions).catch(() => {})
     }
     init()
-  }, [instanceRefreshKey])
+  }, [instanceRefreshKey, loadRemoteVersions])
 
   useEffect(() => {
     getInstanceGroups().then(setGroups).catch(() => {})
@@ -1014,6 +1041,18 @@ export default function Instances() {
             <span>{t('instances.filteredCount', { count: sortedRemote.length })}</span>
           </div>
         </div>
+
+        {remoteError && (
+          <div
+            data-remote-error
+            className="flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            <span>{t('instances.remoteVersionsFailed')}</span>
+            <Button variant="outline" size="sm" onClick={loadRemoteVersions}>
+              {t('instances.retry')}
+            </Button>
+          </div>
+        )}
 
         {sortedRemote.length === 0 ? (
           <div className="animate-in fade-in flex flex-col items-center justify-center rounded-xl border border-dashed border-border/60 py-20 text-center text-muted-foreground">

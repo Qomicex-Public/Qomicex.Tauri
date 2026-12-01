@@ -215,10 +215,14 @@ try {
       },
     })
   })
-  // 远程版本清单挂 5s：实例列表的显示不该依赖它。
+  // 远程版本清单挂住，由测试显式放行：实例列表的显示不该依赖它。
+  let remoteStarted = false
   let remoteSettled = false
+  let releaseRemote = () => {}
+  const remoteGate = new Promise((resolve) => { releaseRemote = resolve })
   await page.route('**/api/versions/remote**', async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 5000))
+    remoteStarted = true
+    await remoteGate
     remoteSettled = true
     await route.fulfill({ json: [] }).catch(() => {})
   })
@@ -239,7 +243,14 @@ try {
   await page.waitForSelector('main [data-key]', { timeout: 8000 })
   const retriedCards = await page.$$eval('main [data-key]', (nodes) => nodes.length)
   check('实例扫描失败：点重试后列表恢复', retriedCards > 0, `${retriedCards} 张卡片`)
-  check('实例列表：不等远程版本清单即可显示', remoteSettled === false)
+  check(
+    '实例列表：不等远程版本清单即可显示',
+    remoteStarted && !remoteSettled,
+    `started=${remoteStarted} settled=${remoteSettled}`,
+  )
+  // 放行远程请求，别让挂起的路由拖到后面的场景。
+  releaseRemote()
+  await page.waitForTimeout(150)
 
   // --- 场景 3：皮肤库抽屉（骨架尺寸、缩略图占位、滚动自动续接） ---
   // 视口压矮一点，让首屏 20 张卡必然超出「底部 + 300px 预取区」，
