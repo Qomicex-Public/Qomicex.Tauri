@@ -304,7 +304,12 @@ export default function AccountDetail() {
             <Button variant="outline" size="sm" onClick={handleSkinRefresh}>
               <MorphActionIcon active={skinRefreshing} busy={RotateCwData} rest={RotateCwData} className="mr-1 h-3 w-3" /> {t('accountDetail.refreshSkin')}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setLibraryOpen(true)}>
+            <Button
+              variant="outline"
+              size="sm"
+              data-skin-library-open
+              onClick={() => setLibraryOpen(true)}
+            >
               <LayoutGrid className="mr-1 h-3 w-3" /> {t('accountDetail.skinLibrary')}
             </Button>
             {account.loginMethod === 'Microsoft' && (
