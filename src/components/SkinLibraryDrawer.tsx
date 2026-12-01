@@ -216,6 +216,8 @@ export function SkinLibraryDrawer({
     }
     catalogQueryVersion.current += 1
     let cancelled = false
+    // 新一代请求接管：放行闸门（上一代追加的 finally 因版本不匹配不会再清）。
+    loadMoreBusyRef.current = false
     setCatalogLoading(true)
     setCatalogError(false)
     setLoadMoreError(false)
@@ -436,20 +438,29 @@ export function SkinLibraryDrawer({
         setSource('mineskin')
         return
       }
-      setCatalog((prev) => {
-        // 页码来源跨页会重复（SkinMC 随机排序尤其明显），重复 key 会撞车。
-        const seen = new Set(prev.map((item) => `${item.source}:${item.id}`))
-        return [...prev, ...res.items.filter((item) => !seen.has(`${item.source}:${item.id}`))]
-      })
-      // 空页 = 后端没有更多了：游标停在原地会让 IO 反复打同一页。
-      setCatalogNext(res.items.length === 0 ? null : res.next)
+      // 页码来源跨页会重复（SkinMC 随机排序尤其明显），重复 key 会撞车。
+      const seen = new Set(catalog.map((item) => `${item.source}:${item.id}`))
+      const fresh = res.items.filter((item) => !seen.has(`${item.source}:${item.id}`))
+      setCatalog((prev) => [...prev, ...fresh])
+      // 空页、整页都是重复、next 回环（与当前游标相同）= 后端没有更多了。
+      // 不在这里停：游标会一直前进，用户滚到底却看不到新增，IO 也可能反复打同一页。
+      setCatalogNext(fresh.length === 0 || res.next === catalogNext ? null : res.next)
     } catch {
       if (version === catalogQueryVersion.current) setLoadMoreError(true)
     } finally {
-      if (version === catalogQueryVersion.current) setCatalogLoading(false)
-      loadMoreBusyRef.current = false
+      // 版本不匹配说明新一轮筛选已接管：闸门由新一轮重置，这里不能清，
+      // 否则新旧两代请求可能同时放行同一页。
+      if (version === catalogQueryVersion.current) {
+        setCatalogLoading(false)
+        loadMoreBusyRef.current = false
+      }
     }
-  }, [catalogLoading, catalogNext, keyword, sort, source, tag])
+  }, [catalog, catalogLoading, catalogNext, keyword, sort, source, tag])
+
+  // IntersectionObserver 回调走 ref：effect 只按「观察目标 / 闸门状态」重建，
+  // 不因 loadMore 每次渲染换身份而反复断开重连。
+  const loadMoreRef = useRef(loadMore)
+  loadMoreRef.current = loadMore
 
   // 无限滚动：观察列表底部哨兵，进入视口（预取 300px）即追加下一页。
   // root 取最近的可滚动祖先（抽屉 body）；用 viewport 作 root 的哨兵永远不会相交。
@@ -466,14 +477,15 @@ export function SkinLibraryDrawer({
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) void loadMore()
+        if (entries.some((entry) => entry.isIntersecting)) void loadMoreRef.current()
       },
       { root: node, rootMargin: '300px 0px' },
     )
     observer.observe(target)
     return () => observer.disconnect()
-    // catalog.length 进依赖：列表挂载后哨兵才存在，只靠 loading 不会再触发。
-  }, [open, tab, sentinelEl, catalogNext, catalogLoading, loadMoreError, loadMore, catalog.length])
+    // 哨兵由 ContentTransition 在骨架退场后挂载，sentinelEl 变化会重新触发本 effect；
+    // catalogLoading 进依赖是为了加载结束后重新挂载观察者（哨兵可能仍在预取区内）。
+  }, [open, tab, sentinelEl, catalogNext, catalogLoading, loadMoreError])
 
   async function handlePlayerSearch() {
     const query = playerQuery.trim()

@@ -88,7 +88,8 @@ try {
   await routeApiToStub(page)
 
   const errors = []
-  page.on('pageerror', (err) => errors.push(err))
+  // pageerror 有时不是 Error（可能是 Event / 字符串）：优先留 stack，否则留 message。
+  page.on('pageerror', (err) => errors.push(err?.stack ?? err?.message ?? String(err)))
 
   // 先落在设置页，等首屏稳定后再用 SPA 点击切页——这样能从动画第一帧开始采样
   await page.goto(`${VITE_URL}/settings`, { waitUntil: 'domcontentloaded' })
@@ -291,6 +292,15 @@ try {
   )
 
   const firstPageCount = await page.$$eval('[data-skin-grid="catalog"] [data-key]', (nodes) => nodes.length)
+  // 先确认首屏没有自动续页：否则下面的「滚动后续接」可能只是哨兵挂载即翻页。
+  await page.waitForTimeout(400)
+  const idleCount = await page.$$eval('[data-skin-grid="catalog"] [data-key]', (nodes) => nodes.length)
+  check(
+    '皮肤列表：滚动前停留在第一页',
+    firstPageCount === 20 && idleCount === 20,
+    `${firstPageCount} → ${idleCount} 条`,
+  )
+
   await page.evaluate(() => {
     document.querySelector('[data-load-more-sentinel]')?.scrollIntoView({ block: 'end' })
   })
@@ -306,9 +316,17 @@ try {
     keys.length === 40 && new Set(keys).size === keys.length,
     `${keys.length} 条 / ${new Set(keys).size} 唯一`,
   )
-  const footerText = await page.$$eval('[data-load-more-sentinel] p', (nodes) =>
-    nodes.map((n) => n.textContent?.trim() ?? ''))
-  check('皮肤列表：到底后显示已加载提示', footerText.length > 0, footerText.join(' | '))
+  // 到底后哨兵只应剩「已显示全部 N 个结果」：有按钮/转圈说明还停在加载更多或加载中。
+  const footer = await page.$eval('[data-load-more-sentinel]', (node) => ({
+    text: (node.textContent ?? '').trim(),
+    hasButton: !!node.querySelector('button'),
+    spinning: !!node.querySelector('.animate-spin'),
+  }))
+  check(
+    '皮肤列表：到底后只显示已全部加载',
+    footer.text.length > 0 && footer.text.includes(String(keys.length)) && !footer.hasButton && !footer.spinning,
+    JSON.stringify(footer),
+  )
 
   await page.keyboard.press('Escape')
   await page.waitForTimeout(200)
@@ -336,7 +354,7 @@ try {
   check(
     '无页面级 JS 异常',
     errors.length === 0,
-    errors.slice(0, 3).map((e) => e?.message ?? e?.type ?? String(e)).join(' | '),
+    errors.slice(0, 3).join(' | '),
   )
 
   await browser.close()
