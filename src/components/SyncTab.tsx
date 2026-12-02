@@ -14,7 +14,19 @@
  * 组与组之间靠标题间距区分，组内配置组用一条小标题 + 分隔线。
  */
 import { useEffect, useMemo, useState } from 'react'
-import { Cloud, History, Info, Play, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
+import {
+  Cloud,
+  HardDrive,
+  History,
+  Info,
+  KeyRound,
+  Play,
+  Plus,
+  RefreshCw,
+  Server,
+  Trash2,
+  TriangleAlert,
+} from 'lucide-react'
 import { RefreshCw as RefreshCwData, RotateCw as RotateCwData } from 'lucide'
 import { Button, Label, Select, SelectOption, Switch, Tooltip, useMessageBox } from './ui'
 import { MorphActionIcon } from './MorphActionIcon.tsx'
@@ -307,45 +319,58 @@ export default function SyncTab() {
             </Button>
           </div>
         ) : (
-          <>
+          <div className="flex flex-col gap-1.5 p-3">
             {sortedProviders.map((provider, index) => {
               const kindLabel = t(`settings.sync.kind.${provider.kind}`)
               const location =
                 provider.kind === 'local' ? (provider.path ?? '') : (provider.url ?? '')
+              const Icon = provider.kind === 'local' ? HardDrive : Server
               return (
                 <div
                   key={provider.id}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5"
+                  className="flex items-center gap-3 rounded-lg border border-border/50 bg-background/40 px-3 py-2"
                 >
+                  {/* 图标底板 + 状态点：一眼看出「哪一个是通的」，
+                      比在名字后面挂一串文字更快扫读。 */}
+                  <span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted/50">
+                    <Icon className="h-4 w-4 text-muted-foreground" />
+                    <span
+                      className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-card ${
+                        provider.enabled ? 'bg-emerald-500' : 'bg-muted-foreground/40'
+                      }`}
+                      aria-hidden
+                    />
+                  </span>
+
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <span
-                        className={`truncate text-sm font-medium ${provider.enabled ? '' : 'text-muted-foreground'}`}
+                        className={`truncate text-sm font-medium ${
+                          provider.enabled ? '' : 'text-muted-foreground'
+                        }`}
                         title={provider.name}
                       >
                         {provider.name}
                       </span>
-                      <span className="shrink-0 rounded bg-accent/60 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                        {kindLabel}
-                      </span>
                       {provider.hasSecret && (
                         <Tooltip content={t('settings.sync.provider.secretSet')}>
-                          <span className="shrink-0 text-[10px] text-muted-foreground">
-                            · {t('settings.sync.provider.secretShort')}
-                          </span>
+                          <KeyRound
+                            className="h-3 w-3 shrink-0 text-muted-foreground/70"
+                            aria-label={t('settings.sync.provider.secretShort')}
+                          />
                         </Tooltip>
                       )}
                     </div>
-                    {location && (
-                      <p
-                        className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground"
-                        title={location}
-                      >
-                        {location}
-                      </p>
-                    )}
+                    <p
+                      className="truncate text-[11px] text-muted-foreground"
+                      title={location || kindLabel}
+                    >
+                      {kindLabel}
+                      {location ? ` · ${location}` : ''}
+                    </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+
+                  <div className="flex shrink-0 items-center gap-0.5">
                     <Tooltip content={t('settings.sync.provider.moveUp')}>
                       <Button
                         variant="ghost"
@@ -413,9 +438,9 @@ export default function SyncTab() {
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                     </Tooltip>
-                    <span className="ml-1 h-5 w-px bg-border/60" aria-hidden />
+                    <span className="mx-1 h-5 w-px bg-border/60" aria-hidden />
                     <Tooltip content={t('settings.sync.provider.enabled')}>
-                      <span className="ml-1">
+                      <span>
                         <Switch
                           checked={provider.enabled}
                           onCheckedChange={(v) => {
@@ -428,6 +453,7 @@ export default function SyncTab() {
                               url: provider.url,
                             }).catch((e) => notify(describeError(e), 'error'))
                           }}
+                          aria-label={t('settings.sync.provider.enabled')}
                         />
                       </span>
                     </Tooltip>
@@ -435,7 +461,7 @@ export default function SyncTab() {
                 </div>
               )
             })}
-          </>
+          </div>
         )}
       </SettingSection>
 
