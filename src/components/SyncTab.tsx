@@ -14,11 +14,11 @@
  * 组与组之间靠标题间距区分，组内配置组用一条小标题 + 分隔线。
  */
 import { useEffect, useMemo, useState } from 'react'
-import { Cloud, History, Play, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
+import { Cloud, History, Info, Play, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
 import { RefreshCw as RefreshCwData, RotateCw as RotateCwData } from 'lucide'
 import { Button, Label, Select, SelectOption, Switch, Tooltip, useMessageBox } from './ui'
 import { MorphActionIcon } from './MorphActionIcon.tsx'
-import { SettingRow, SettingSection } from './settings/SettingRow.tsx'
+import { SettingSection } from './settings/SettingRow.tsx'
 import { useI18n } from '../i18n/index.tsx'
 import { ApiError } from '../api/client.ts'
 import type { SyncProviderInput, SyncKind, SyncProvider } from '../api/sync.ts'
@@ -46,12 +46,53 @@ function describeError(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-/** 组内小标题：把一组相关配置隔开，不再套一层卡片。 */
-function GroupHeading({ label, hint }: { label: string; hint?: string }) {
+/** 组内小标题：把一组相关配置隔开，不再套一层卡片。
+ *
+ * 视觉权重刻意压低（小号、次要色、很短的上下留白）：它只做分区提示，
+ * 不该和配置项标题争夺注意力。 */
+function GroupHeading({ label }: { label: string }) {
   return (
-    <div className="flex items-baseline gap-2 px-4 pb-1 pt-3 first:pt-1">
-      <span className="text-xs font-semibold text-foreground/80">{label}</span>
-      {hint && <span className="text-[11px] text-muted-foreground">{hint}</span>}
+    <div className="px-4 pb-0.5 pt-2.5 first:pt-0.5">
+      <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
+        {label}
+      </span>
+    </div>
+  )
+}
+
+/**
+ * 比 `SettingRow` 更紧凑的行：标题单行，补充说明收进标题旁的提示图标。
+ *
+ * 用图标而不是第二行灰字：这些说明是「设置一次就懂」的内容，逐行铺开会把
+ * 整个分区的信息密度拉低一倍，而用户真正要对比的是开关状态。
+ */
+function CompactRow({
+  label,
+  hint,
+  control,
+}: {
+  label: string
+  hint?: string
+  control?: React.ReactNode
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-1.5">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <span className="truncate text-xs leading-5">{label}</span>
+        {hint && (
+          <Tooltip content={hint}>
+            <span
+              tabIndex={0}
+              role="img"
+              aria-label={hint}
+              className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <Info className="h-3 w-3" />
+            </span>
+          </Tooltip>
+        )}
+      </div>
+      {control && <div className="flex shrink-0 items-center">{control}</div>}
     </div>
   )
 }
@@ -215,6 +256,7 @@ export default function SyncTab() {
       <SettingSection
         title={t('settings.sync.providers.title')}
         icon={<Cloud className="h-4 w-4" />}
+        hint={t('settings.sync.providers.desc')}
         action={
           <div className="flex items-center gap-1.5">
             <Button
@@ -266,9 +308,6 @@ export default function SyncTab() {
           </div>
         ) : (
           <>
-            <p className="px-4 pb-1 text-xs text-muted-foreground">
-              {t('settings.sync.providers.desc')}
-            </p>
             {sortedProviders.map((provider, index) => {
               const kindLabel = t(`settings.sync.kind.${provider.kind}`)
               const location =
@@ -417,17 +456,19 @@ export default function SyncTab() {
           </div>
         }
       >
-        {/* 关闭时置灰但保留可见：直接隐藏会让用户以为这些选项不存在。 */}
-        <div className={autoSyncOn ? '' : 'opacity-50 [&_button]:cursor-not-allowed'}>
+        {/* 关闭时置灰但保持可见、可读：直接隐藏会让用户以为这些选项不存在。
+            只有**受自动同步计划驱动**的两组（策略、模式）置灰；
+            「安全策略」是手动同步也生效的守卫，任何时候都可改。 */}
+        <div className={autoSyncOn ? '' : 'opacity-55'}>
           <GroupHeading label={t('settings.sync.schedule.group.policy')} />
-          <SettingRow
+          <CompactRow
             label={t('settings.sync.schedule.interval')}
-            description={t('settings.sync.schedule.intervalDesc')}
+            hint={t('settings.sync.schedule.intervalDesc')}
             control={
               <Select
                 value={String(config?.schedule.intervalMinutes ?? 30)}
                 onChange={(v) => void patchSchedule('intervalMinutes', Number(v))}
-                className="w-36"
+                className="w-32"
                 disabled={!autoSyncOn}
               >
                 {INTERVAL_OPTIONS.map((m) => (
@@ -438,9 +479,9 @@ export default function SyncTab() {
               </Select>
             }
           />
-          <SettingRow
+          <CompactRow
             label={t('settings.sync.schedule.onlyWhenChanged')}
-            description={t('settings.sync.schedule.onlyWhenChangedDesc')}
+            hint={t('settings.sync.schedule.onlyWhenChangedDesc')}
             control={
               <Switch
                 checked={config?.schedule.onlyWhenChanged ?? true}
@@ -449,9 +490,9 @@ export default function SyncTab() {
               />
             }
           />
-          <SettingRow
+          <CompactRow
             label={t('settings.sync.schedule.keepSnapshots')}
-            description={t('settings.sync.schedule.keepSnapshotsDesc')}
+            hint={t('settings.sync.schedule.keepSnapshotsDesc')}
             control={
               <Select
                 value={String(config?.schedule.keepSnapshots ?? 10)}
@@ -467,27 +508,25 @@ export default function SyncTab() {
               </Select>
             }
           />
+        </div>
 
-          <div className="mx-4 my-1 border-t border-border/50" />
+        <GroupHeading label={t('settings.sync.schedule.group.safety')} />
+        <CompactRow
+          label={t('settings.sync.schedule.skipRunning')}
+          hint={t('settings.sync.schedule.skipRunningDesc')}
+          control={
+            <Switch
+              checked={config?.schedule.skipSavesWhileRunning ?? true}
+              onCheckedChange={(v) => void patchSchedule('skipSavesWhileRunning', v === true)}
+            />
+          }
+        />
 
-          <GroupHeading label={t('settings.sync.schedule.group.safety')} />
-          <SettingRow
-            label={t('settings.sync.schedule.skipRunning')}
-            description={t('settings.sync.schedule.skipRunningDesc')}
-            control={
-              <Switch
-                checked={config?.schedule.skipSavesWhileRunning ?? true}
-                onCheckedChange={(v) => void patchSchedule('skipSavesWhileRunning', v === true)}
-              />
-            }
-          />
-
-          <div className="mx-4 my-1 border-t border-border/50" />
-
+        <div className={autoSyncOn ? '' : 'opacity-55'}>
           <GroupHeading label={t('settings.sync.schedule.group.mode')} />
-          <SettingRow
+          <CompactRow
             label={t('settings.sync.direction.title')}
-            description={t('settings.sync.direction.desc')}
+            hint={t('settings.sync.direction.desc')}
             control={
               <Select
                 value={config?.direction ?? 'twoWay'}
@@ -496,7 +535,7 @@ export default function SyncTab() {
                     direction: v as 'twoWay' | 'pushOnly' | 'pullOnly',
                   }).catch((e) => notify(describeError(e), 'error'))
                 }
-                className="w-36"
+                className="w-32"
               >
                 <SelectOption value="twoWay">{t('settings.sync.direction.twoWay')}</SelectOption>
                 <SelectOption value="pushOnly">
@@ -515,6 +554,7 @@ export default function SyncTab() {
       <SettingSection
         title={t('settings.sync.saves.title')}
         icon={<Cloud className="h-4 w-4" />}
+        hint={t('settings.sync.saves.desc')}
         action={
           <span className="text-[11px] text-muted-foreground">
             {t('settings.sync.saves.headerCount', {

@@ -89,9 +89,36 @@ export function SyncProviderDialog({
       setError(t('settings.sync.provider.pathRequired'))
       return
     }
-    if (kind === 'webdav' && !url.trim()) {
-      setError(t('settings.sync.provider.urlRequired'))
-      return
+    if (kind === 'webdav') {
+      const raw = url.trim()
+      if (!raw) {
+        setError(t('settings.sync.provider.urlRequired'))
+        return
+      }
+      // 与服务端同口径提前拦：只接受 http/https，且不接受地址里内嵌凭据。
+      let parsed: URL | null
+      try {
+        parsed = new URL(raw)
+      } catch {
+        parsed = null
+      }
+      if (!parsed || !/^https?:$/.test(parsed.protocol) || !parsed.hostname) {
+        setError(t('settings.sync.provider.urlInvalid'))
+        return
+      }
+      if (parsed.username || parsed.password) {
+        setError(t('settings.sync.provider.urlHasCredentials'))
+        return
+      }
+      const sendingSecret =
+        Boolean(bearer.trim()) ||
+        Boolean(password) ||
+        Boolean(user.trim()) ||
+        (provider?.hasSecret === true && !clearSecret)
+      if (parsed.protocol === 'http:' && sendingSecret) {
+        setError(t('settings.sync.provider.urlPlaintext'))
+        return
+      }
     }
 
     // 后端按字段合并：只覆盖本次提供的字段，未提供的保留原值。
