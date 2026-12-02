@@ -9,4 +9,14 @@ ignore = [
   # 修复版本 5.1.0 需要 ed25519/x25519-dalek 3，而 snow 0.10（easytier 依赖）
   # 仍约束 curve25519-dalek 4.x；依赖链升级后删除本 ignore。
   "RUSTSEC-2026-0620",
+
+  # 以下三条都是 `Warning: unmaintained`（无 CVE、无修复版本），且全部来自
+  # easytier 2.7.0（EasyTier4QML 76f4d17，connector 子模块）。升级只能靠上游
+  # 换依赖，本仓库无法在 lockfile 层面消除。
+  # chrono 0.4.45：easytier / easytier-core / easytier-proto / prost-wkt
+  "RUSTSEC-2026-0543",
+  # encoding 0.2.33：easytier
+  "RUSTSEC-2021-0153",
+  # paste 1.0.15：easytier
+  "RUSTSEC-2024-0436",
 ]
