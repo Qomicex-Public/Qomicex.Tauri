@@ -9,4 +9,14 @@ ignore = [
   # 修复版本 5.1.0 需要 ed25519/x25519-dalek 3，而 snow 0.10（easytier 依赖）
   # 仍约束 curve25519-dalek 4.x；依赖链升级后删除本 ignore。
   "RUSTSEC-2026-0620",
+
+  # 以下三条都是 `Warning: unmaintained`（无 CVE、无修复版本），只有上游换库才消失。
+  # 删除条件统一为：`cargo audit` 不再报告该公告（不要只看 easytier 是否还依赖）。
+  # chrono 0.4.45：easytier / easytier-core / easytier-proto / prost-wkt，**以及本仓库
+  # 直接依赖**（qomicex-backend 与 qomicex-core-rust 的 Cargo.toml），因此换上游也未必消失。
+  "RUSTSEC-2026-0543",
+  # encoding 0.2.33：仅 easytier
+  "RUSTSEC-2021-0153",
+  # paste 1.0.15：仅 easytier
+  "RUSTSEC-2024-0436",
 ]
