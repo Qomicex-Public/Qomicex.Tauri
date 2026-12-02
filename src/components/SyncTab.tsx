@@ -4,18 +4,19 @@
 /**
  * 设置页「同步与云」分区。
  *
- * 三块：
+ * 四块，按「先做什么、怎么自动做、同步什么、想回退到哪个版本」排列：
  * 1. 同步目标：用户自建、可并存多个、顺序自定（代码里没有默认 Provider）。
- * 2. 自动化：间隔、仅变化时同步、运行中跳过存档、保留快照数。
- * 3. 历史快照：按目标列出，可回滚。
+ * 2. 自动同步：拆成同步策略 / 安全策略 / 同步模式三组，便于按意图查找。
+ * 3. 存档同步：逐实例显式勾选，默认全关（存档体积大、冲突后果重）。
+ * 4. 历史快照：按目标列出，可回滚。
  *
- * 存档同步是**逐实例显式勾选**的，默认全部关闭 —— 存档体积大、
- * 冲突后果重，不能默认替用户决定。
+ * 分组内部只用一层容器（`SettingSection` 的卡片），不再嵌套 Card：
+ * 组与组之间靠标题间距区分，组内配置组用一条小标题 + 分隔线。
  */
 import { useEffect, useMemo, useState } from 'react'
-import { Cloud, Play, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
+import { Cloud, History, Play, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
 import { RefreshCw as RefreshCwData, RotateCw as RotateCwData } from 'lucide'
-import { Button, Checkbox, Label, Select, SelectOption, Switch, Tooltip, useMessageBox } from './ui'
+import { Button, Label, Select, SelectOption, Switch, Tooltip, useMessageBox } from './ui'
 import { MorphActionIcon } from './MorphActionIcon.tsx'
 import { SettingRow, SettingSection } from './settings/SettingRow.tsx'
 import { useI18n } from '../i18n/index.tsx'
@@ -24,7 +25,6 @@ import type { SyncProviderInput, SyncKind, SyncProvider } from '../api/sync.ts'
 import {
   addProvider,
   editProvider,
-  isSavesSynced,
   loadSyncConfig,
   removeProvider,
   testSyncProvider,
@@ -34,6 +34,7 @@ import {
 import { SyncProviderDialog } from './SyncProviderDialog.tsx'
 import { SyncRunDialog } from './SyncRunDialog.tsx'
 import { SyncSnapshotList } from './SyncSnapshotList.tsx'
+import { SaveInstancePicker } from './SaveInstancePicker.tsx'
 import { useInstancesStore } from '../stores/instancesStore.ts'
 
 /** 间隔选项（分钟）。与后端 `ScheduleConfig::clamp` 的 5~1440 对齐。 */
@@ -45,6 +46,16 @@ function describeError(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+/** 组内小标题：把一组相关配置隔开，不再套一层卡片。 */
+function GroupHeading({ label, hint }: { label: string; hint?: string }) {
+  return (
+    <div className="flex items-baseline gap-2 px-4 pb-1 pt-3 first:pt-1">
+      <span className="text-xs font-semibold text-foreground/80">{label}</span>
+      {hint && <span className="text-[11px] text-muted-foreground">{hint}</span>}
+    </div>
+  )
+}
+
 export default function SyncTab() {
   const { t } = useI18n()
   const { confirm, notify } = useMessageBox()
@@ -52,7 +63,6 @@ export default function SyncTab() {
   const instances = useInstancesStore((s) => s.instances)
   const providers = useSyncStore((s) => s.providers)
   const config = useSyncStore((s) => s.config)
-  const loading = useSyncStore((s) => s.loading)
   const error = useSyncStore((s) => s.error)
   const testing = useSyncStore((s) => s.testing)
 
@@ -70,6 +80,18 @@ export default function SyncTab() {
     () => providers.filter((p) => p.enabled).sort((a, b) => a.order - b.order),
     [providers],
   )
+
+  const sortedProviders = useMemo(
+    () => [...providers].sort((a, b) => a.order - b.order),
+    [providers],
+  )
+
+  const selectedInstanceIds = useMemo(
+    () => new Set((config?.instances ?? []).filter((i) => i.includeSaves).map((i) => i.instanceId)),
+    [config],
+  )
+
+  const autoSyncOn = config?.schedule.enabled ?? false
 
   // 快照面板默认指向第一个已启用目标；目标增删后自动修正，避免指向不存在的 id。
   useEffect(() => {
@@ -132,19 +154,33 @@ export default function SyncTab() {
     }
   }
 
-  async function toggleInstanceSaves(instanceId: string, include: boolean) {
+  /**
+   * 批量修改实例的存档同步开关。
+   *
+   * 只改动传入的 id，其余实例保持原样 —— 调用方已经按当前筛选结果算好范围，
+   * 这里不能顺手把看不见的实例也重置。
+   */
+  async function toggleInstancesMany(instanceIds: string[], include: boolean) {
     if (!config) return
-    const next = [...config.instances]
-    const idx = next.findIndex((i) => i.instanceId === instanceId)
-    if (idx >= 0) next[idx] = { ...next[idx], includeSaves: include }
-    else if (include) next.push({ instanceId, includeSaves: true })
+    const target = new Set(instanceIds)
+    const next = config.instances.map((i) =>
+      target.has(i.instanceId) ? { ...i, includeSaves: include } : i,
+    )
+    const known = new Set(next.map((i) => i.instanceId))
+    if (include) {
+      for (const id of instanceIds) {
+        if (!known.has(id)) next.push({ instanceId: id, includeSaves: true })
+      }
+    }
     try {
-      await updateSyncSettings({
-        instances: next.filter((i) => i.includeSaves || i.instanceId !== instanceId),
-      })
+      await updateSyncSettings({ instances: next.filter((i) => i.includeSaves) })
     } catch (e) {
       notify(describeError(e), 'error')
     }
+  }
+
+  async function toggleInstanceSaves(instanceId: string, include: boolean) {
+    await toggleInstancesMany([instanceId], include)
   }
 
   async function moveProvider(provider: SyncProvider, delta: number) {
@@ -164,262 +200,353 @@ export default function SyncTab() {
   }
 
   const kinds = config?.kinds ?? ['local', 'webdav']
+  const noProvider = sortedProviders.length === 0
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       {error && (
-        <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3">
+        <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3">
           <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
           <p className="text-xs text-destructive">{error}</p>
         </div>
       )}
 
+      {/* ── 同步目标 ───────────────────────────────────────────── */}
       <SettingSection
         title={t('settings.sync.providers.title')}
         icon={<Cloud className="h-4 w-4" />}
+        action={
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2"
+              onClick={() => {
+                setEditing(null)
+                setDialogOpen(true)
+              }}
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              {t('settings.sync.provider.add')}
+            </Button>
+            <Button
+              size="sm"
+              className="h-7 px-2.5"
+              disabled={enabledProviders.length === 0}
+              onClick={() => setRunOpen(true)}
+            >
+              <Play className="mr-1 h-3.5 w-3.5" />
+              {t('settings.sync.runNow')}
+            </Button>
+          </div>
+        }
       >
-        <p className="px-4 pb-2 text-xs text-muted-foreground">
-          {t('settings.sync.providers.desc')}
-        </p>
-
-        {providers.length === 0 && !loading && (
-          <p className="px-4 pb-3 text-xs text-muted-foreground">
-            {t('settings.sync.providers.empty')}
-          </p>
-        )}
-
-        {[...providers]
-          .sort((a, b) => a.order - b.order)
-          .map((provider) => (
-            <SettingRow
-              key={provider.id}
-              label={`${provider.name}（${t(`settings.sync.kind.${provider.kind}`)}${provider.hasSecret ? ` · ${t('settings.sync.provider.secretSet')}` : ''}）`}
-              description={provider.kind === 'local' ? (provider.path ?? '') : (provider.url ?? '')}
-              control={
-                <div className="flex items-center gap-1.5">
-                  <Switch
-                    checked={provider.enabled}
-                    onCheckedChange={(v) => {
-                      void editProvider(provider.id, {
-                        name: provider.name,
-                        kind: provider.kind,
-                        enabled: v === true,
-                        order: provider.order,
-                        path: provider.path,
-                        url: provider.url,
-                      }).catch((e) => notify(describeError(e), 'error'))
-                    }}
-                  />
-                  <Tooltip content={t('settings.sync.provider.moveUp')}>
+        {noProvider ? (
+          <div className="flex flex-col items-center gap-3 px-6 py-10 text-center">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-muted/50">
+              <Cloud className="h-5 w-5 text-muted-foreground" />
+            </span>
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium">{t('settings.sync.providers.emptyTitle')}</p>
+              <p className="max-w-md text-xs text-muted-foreground">
+                {t('settings.sync.providers.empty')}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              className="mt-1"
+              onClick={() => {
+                setEditing(null)
+                setDialogOpen(true)
+              }}
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              {t('settings.sync.provider.add')}
+            </Button>
+          </div>
+        ) : (
+          <>
+            <p className="px-4 pb-1 text-xs text-muted-foreground">
+              {t('settings.sync.providers.desc')}
+            </p>
+            {sortedProviders.map((provider, index) => {
+              const kindLabel = t(`settings.sync.kind.${provider.kind}`)
+              const location =
+                provider.kind === 'local' ? (provider.path ?? '') : (provider.url ?? '')
+              return (
+                <div
+                  key={provider.id}
+                  className="flex items-center justify-between gap-3 px-4 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`truncate text-sm font-medium ${provider.enabled ? '' : 'text-muted-foreground'}`}
+                        title={provider.name}
+                      >
+                        {provider.name}
+                      </span>
+                      <span className="shrink-0 rounded bg-accent/60 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {kindLabel}
+                      </span>
+                      {provider.hasSecret && (
+                        <Tooltip content={t('settings.sync.provider.secretSet')}>
+                          <span className="shrink-0 text-[10px] text-muted-foreground">
+                            · {t('settings.sync.provider.secretShort')}
+                          </span>
+                        </Tooltip>
+                      )}
+                    </div>
+                    {location && (
+                      <p
+                        className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground"
+                        title={location}
+                      >
+                        {location}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Tooltip content={t('settings.sync.provider.moveUp')}>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7"
+                        onClick={() => void moveProvider(provider, -1)}
+                        disabled={index === 0}
+                        aria-label={t('settings.sync.provider.moveUp')}
+                      >
+                        <span aria-hidden className="text-xs">
+                          ↑
+                        </span>
+                      </Button>
+                    </Tooltip>
+                    <Tooltip content={t('settings.sync.provider.moveDown')}>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7"
+                        onClick={() => void moveProvider(provider, 1)}
+                        disabled={index === sortedProviders.length - 1}
+                        aria-label={t('settings.sync.provider.moveDown')}
+                      >
+                        <span aria-hidden className="text-xs">
+                          ↓
+                        </span>
+                      </Button>
+                    </Tooltip>
+                    <Tooltip content={t('settings.sync.provider.test')}>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7"
+                        onClick={() => void handleTest(provider)}
+                        disabled={testing === provider.id}
+                        aria-label={t('settings.sync.provider.test')}
+                      >
+                        <MorphActionIcon
+                          active={testing === provider.id}
+                          busy={RotateCwData}
+                          rest={RefreshCwData}
+                          className="h-3.5 w-3.5"
+                        />
+                      </Button>
+                    </Tooltip>
                     <Button
                       variant="ghost"
-                      size="icon"
-                      className="h-7 w-7"
-                      onClick={() => void moveProvider(provider, -1)}
-                      disabled={provider.order === 0}
-                    >
-                      ↑
-                    </Button>
-                  </Tooltip>
-                  <Tooltip content={t('settings.sync.provider.moveDown')}>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7"
-                      onClick={() => void moveProvider(provider, 1)}
-                    >
-                      ↓
-                    </Button>
-                  </Tooltip>
-                  <Tooltip content={t('settings.sync.provider.test')}>
-                    <Button
-                      variant="outline"
                       size="sm"
-                      onClick={() => void handleTest(provider)}
-                      disabled={testing === provider.id}
+                      className="h-7 px-2 text-xs"
+                      onClick={() => {
+                        setEditing(provider)
+                        setDialogOpen(true)
+                      }}
                     >
-                      <MorphActionIcon
-                        active={testing === provider.id}
-                        busy={RotateCwData}
-                        rest={RefreshCwData}
-                        className="h-3.5 w-3.5"
-                      />
+                      {t('settings.sync.provider.edit')}
                     </Button>
-                  </Tooltip>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setEditing(provider)
-                      setDialogOpen(true)
-                    }}
-                  >
-                    {t('settings.sync.provider.edit')}
-                  </Button>
-                  <Tooltip content={t('settings.sync.provider.delete')}>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 text-destructive"
-                      onClick={() => void handleDelete(provider)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </Tooltip>
+                    <Tooltip content={t('settings.sync.provider.delete')}>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-destructive"
+                        onClick={() => void handleDelete(provider)}
+                        aria-label={t('settings.sync.provider.delete')}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </Tooltip>
+                    <span className="ml-1 h-5 w-px bg-border/60" aria-hidden />
+                    <Tooltip content={t('settings.sync.provider.enabled')}>
+                      <span className="ml-1">
+                        <Switch
+                          checked={provider.enabled}
+                          onCheckedChange={(v) => {
+                            void editProvider(provider.id, {
+                              name: provider.name,
+                              kind: provider.kind,
+                              enabled: v === true,
+                              order: provider.order,
+                              path: provider.path,
+                              url: provider.url,
+                            }).catch((e) => notify(describeError(e), 'error'))
+                          }}
+                        />
+                      </span>
+                    </Tooltip>
+                  </div>
                 </div>
-              }
-            />
-          ))}
-
-        <div className="flex items-center gap-2 px-4 py-3">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setEditing(null)
-              setDialogOpen(true)
-            }}
-          >
-            <Plus className="mr-1 h-3.5 w-3.5" />
-            {t('settings.sync.provider.add')}
-          </Button>
-          <Button
-            size="sm"
-            disabled={enabledProviders.length === 0}
-            onClick={() => setRunOpen(true)}
-          >
-            <Play className="mr-1 h-3.5 w-3.5" />
-            {t('settings.sync.runNow')}
-          </Button>
-        </div>
+              )
+            })}
+          </>
+        )}
       </SettingSection>
 
+      {/* ── 自动同步 ───────────────────────────────────────────── */}
       <SettingSection
         title={t('settings.sync.schedule.title')}
         icon={<RefreshCw className="h-4 w-4" />}
-      >
-        <SettingRow
-          label={t('settings.sync.schedule.enabled')}
-          description={t('settings.sync.schedule.enabledDesc')}
-          control={
+        action={
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-muted-foreground">
+              {autoSyncOn ? t('settings.sync.schedule.on') : t('settings.sync.schedule.off')}
+            </span>
             <Switch
-              checked={config?.schedule.enabled ?? false}
+              checked={autoSyncOn}
               onCheckedChange={(v) => void patchSchedule('enabled', v === true)}
+              aria-label={t('settings.sync.schedule.enabled')}
             />
-          }
-        />
-        <SettingRow
-          label={t('settings.sync.schedule.interval')}
-          description={t('settings.sync.schedule.intervalDesc')}
-          control={
-            <Select
-              value={String(config?.schedule.intervalMinutes ?? 30)}
-              onChange={(v) => void patchSchedule('intervalMinutes', Number(v))}
-              className="w-36"
-            >
-              {INTERVAL_OPTIONS.map((m) => (
-                <SelectOption key={m} value={String(m)}>
-                  {t('settings.sync.schedule.minutes', { count: m })}
-                </SelectOption>
-              ))}
-            </Select>
-          }
-        />
-        <SettingRow
-          label={t('settings.sync.schedule.onlyWhenChanged')}
-          description={t('settings.sync.schedule.onlyWhenChangedDesc')}
-          control={
-            <Switch
-              checked={config?.schedule.onlyWhenChanged ?? true}
-              onCheckedChange={(v) => void patchSchedule('onlyWhenChanged', v === true)}
-            />
-          }
-        />
-        <SettingRow
-          label={t('settings.sync.schedule.skipRunning')}
-          description={t('settings.sync.schedule.skipRunningDesc')}
-          control={
-            <Switch
-              checked={config?.schedule.skipSavesWhileRunning ?? true}
-              onCheckedChange={(v) => void patchSchedule('skipSavesWhileRunning', v === true)}
-            />
-          }
-        />
-        <SettingRow
-          label={t('settings.sync.schedule.keepSnapshots')}
-          description={t('settings.sync.schedule.keepSnapshotsDesc')}
-          control={
-            <Select
-              value={String(config?.schedule.keepSnapshots ?? 10)}
-              onChange={(v) => void patchSchedule('keepSnapshots', Number(v))}
-              className="w-28"
-            >
-              {KEEP_OPTIONS.map((n) => (
-                <SelectOption key={n} value={String(n)}>
-                  {String(n)}
-                </SelectOption>
-              ))}
-            </Select>
-          }
-        />
-        <SettingRow
-          label={t('settings.sync.direction.title')}
-          description={t('settings.sync.direction.desc')}
-          control={
-            <Select
-              value={config?.direction ?? 'twoWay'}
-              onChange={(v) =>
-                void updateSyncSettings({
-                  direction: v as 'twoWay' | 'pushOnly' | 'pullOnly',
-                }).catch((e) => notify(describeError(e), 'error'))
-              }
-              className="w-40"
-            >
-              <SelectOption value="twoWay">{t('settings.sync.direction.twoWay')}</SelectOption>
-              <SelectOption value="pushOnly">{t('settings.sync.direction.pushOnly')}</SelectOption>
-              <SelectOption value="pullOnly">{t('settings.sync.direction.pullOnly')}</SelectOption>
-            </Select>
-          }
-        />
-      </SettingSection>
-
-      <SettingSection title={t('settings.sync.saves.title')} icon={<Cloud className="h-4 w-4" />}>
-        <p className="px-4 pb-2 text-xs text-muted-foreground">{t('settings.sync.saves.desc')}</p>
-        {instances.length === 0 && (
-          <p className="px-4 pb-3 text-xs text-muted-foreground">
-            {t('settings.sync.saves.noInstances')}
-          </p>
-        )}
-        {instances.map((inst) => (
+          </div>
+        }
+      >
+        {/* 关闭时置灰但保留可见：直接隐藏会让用户以为这些选项不存在。 */}
+        <div className={autoSyncOn ? '' : 'opacity-50 [&_button]:cursor-not-allowed'}>
+          <GroupHeading label={t('settings.sync.schedule.group.policy')} />
           <SettingRow
-            key={inst.id}
-            label={inst.name}
-            description={t('settings.sync.saves.instanceDesc')}
+            label={t('settings.sync.schedule.interval')}
+            description={t('settings.sync.schedule.intervalDesc')}
             control={
-              <Checkbox
-                checked={isSavesSynced(config?.instances, inst.id)}
-                onCheckedChange={(c) => void toggleInstanceSaves(inst.id, c === true)}
+              <Select
+                value={String(config?.schedule.intervalMinutes ?? 30)}
+                onChange={(v) => void patchSchedule('intervalMinutes', Number(v))}
+                className="w-36"
+                disabled={!autoSyncOn}
+              >
+                {INTERVAL_OPTIONS.map((m) => (
+                  <SelectOption key={m} value={String(m)}>
+                    {t('settings.sync.schedule.minutes', { count: m })}
+                  </SelectOption>
+                ))}
+              </Select>
+            }
+          />
+          <SettingRow
+            label={t('settings.sync.schedule.onlyWhenChanged')}
+            description={t('settings.sync.schedule.onlyWhenChangedDesc')}
+            control={
+              <Switch
+                checked={config?.schedule.onlyWhenChanged ?? true}
+                onCheckedChange={(v) => void patchSchedule('onlyWhenChanged', v === true)}
+                disabled={!autoSyncOn}
               />
             }
           />
-        ))}
+          <SettingRow
+            label={t('settings.sync.schedule.keepSnapshots')}
+            description={t('settings.sync.schedule.keepSnapshotsDesc')}
+            control={
+              <Select
+                value={String(config?.schedule.keepSnapshots ?? 10)}
+                onChange={(v) => void patchSchedule('keepSnapshots', Number(v))}
+                className="w-24"
+                disabled={!autoSyncOn}
+              >
+                {KEEP_OPTIONS.map((n) => (
+                  <SelectOption key={n} value={String(n)}>
+                    {String(n)}
+                  </SelectOption>
+                ))}
+              </Select>
+            }
+          />
+
+          <div className="mx-4 my-1 border-t border-border/50" />
+
+          <GroupHeading label={t('settings.sync.schedule.group.safety')} />
+          <SettingRow
+            label={t('settings.sync.schedule.skipRunning')}
+            description={t('settings.sync.schedule.skipRunningDesc')}
+            control={
+              <Switch
+                checked={config?.schedule.skipSavesWhileRunning ?? true}
+                onCheckedChange={(v) => void patchSchedule('skipSavesWhileRunning', v === true)}
+              />
+            }
+          />
+
+          <div className="mx-4 my-1 border-t border-border/50" />
+
+          <GroupHeading label={t('settings.sync.schedule.group.mode')} />
+          <SettingRow
+            label={t('settings.sync.direction.title')}
+            description={t('settings.sync.direction.desc')}
+            control={
+              <Select
+                value={config?.direction ?? 'twoWay'}
+                onChange={(v) =>
+                  void updateSyncSettings({
+                    direction: v as 'twoWay' | 'pushOnly' | 'pullOnly',
+                  }).catch((e) => notify(describeError(e), 'error'))
+                }
+                className="w-36"
+              >
+                <SelectOption value="twoWay">{t('settings.sync.direction.twoWay')}</SelectOption>
+                <SelectOption value="pushOnly">
+                  {t('settings.sync.direction.pushOnly')}
+                </SelectOption>
+                <SelectOption value="pullOnly">
+                  {t('settings.sync.direction.pullOnly')}
+                </SelectOption>
+              </Select>
+            }
+          />
+        </div>
       </SettingSection>
 
+      {/* ── 存档同步 ───────────────────────────────────────────── */}
+      <SettingSection
+        title={t('settings.sync.saves.title')}
+        icon={<Cloud className="h-4 w-4" />}
+        action={
+          <span className="text-[11px] text-muted-foreground">
+            {t('settings.sync.saves.headerCount', {
+              selected: selectedInstanceIds.size,
+              total: instances.length,
+            })}
+          </span>
+        }
+      >
+        <SaveInstancePicker
+          instances={instances}
+          selectedIds={selectedInstanceIds}
+          onToggle={(id, include) => void toggleInstanceSaves(id, include)}
+          onToggleMany={(ids, include) => void toggleInstancesMany(ids, include)}
+        />
+      </SettingSection>
+
+      {/* ── 历史快照 ───────────────────────────────────────────── */}
       {snapshotProviderId && (
         <SettingSection
           title={t('settings.sync.snapshots.section')}
-          icon={<RefreshCw className="h-4 w-4" />}
-        >
-          <div className="px-4 py-3">
-            {enabledProviders.length > 1 && (
-              <div className="mb-3 flex items-center gap-2">
-                <Label className="text-xs text-muted-foreground">
+          icon={<History className="h-4 w-4" />}
+          action={
+            enabledProviders.length > 1 ? (
+              <div className="flex items-center gap-2">
+                <Label className="text-[11px] text-muted-foreground">
                   {t('settings.sync.snapshots.provider')}
                 </Label>
                 <Select
                   value={snapshotProviderId}
                   onChange={setSnapshotProviderId}
-                  className="w-48"
+                  className="w-40"
                 >
                   {enabledProviders.map((p) => (
                     <SelectOption key={p.id} value={p.id}>
@@ -428,7 +555,10 @@ export default function SyncTab() {
                   ))}
                 </Select>
               </div>
-            )}
+            ) : undefined
+          }
+        >
+          <div className="px-4 py-3">
             <SyncSnapshotList
               providerId={snapshotProviderId}
               providerName={providers.find((p) => p.id === snapshotProviderId)?.name ?? ''}

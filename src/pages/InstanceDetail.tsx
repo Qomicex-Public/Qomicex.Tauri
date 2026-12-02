@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowUp, Ban, Bot, Box, Camera, Check, ChevronDown, Clipboard, CopyPlus, Database, Download, Eye, FileOutput, FolderOpen, Gamepad2, ImagePlus, Info, Layers, LayoutList, List, ListChecks, MemoryStick, Monitor, Package, Pen, PenTool, Play, Plus, RotateCcw, RotateCw, Rows3, Save, Search, Server, Settings, ShieldCheck, SlidersHorizontal, SquareTerminal, Star, Sun, Trash2, TriangleAlert, User, Wifi, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Ban, Bot, Box, Camera, Check, ChevronDown, Clipboard, Cloud, CopyPlus, Database, Download, Eye, FileOutput, FolderOpen, Gamepad2, ImagePlus, Info, Layers, LayoutList, List, ListChecks, MemoryStick, Monitor, Package, Pen, PenTool, Play, Plus, RotateCcw, RotateCw, Rows3, Save, Search, Server, Settings, ShieldCheck, SlidersHorizontal, SquareTerminal, Star, Sun, Trash2, TriangleAlert, User, Wifi, X } from 'lucide-react'
 import { ArrowUp as ArrowUpData, RotateCw as RotateCwData, Upload as UploadData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { SettingRow, SettingSection } from '../components/settings/SettingRow.tsx'
@@ -32,6 +32,7 @@ import { openFolder, getSettings } from '../api/settings.ts'
 import { scanRuntimes, loadCustomRuntimes, hasAnyRuntimes, useJavaRuntimes } from '../stores/javaStore.ts'
 import { loadAccounts } from '../stores/accountsStore.ts'
 import { loadInstances, useInstancesStore } from '../stores/instancesStore.ts'
+import { isSavesSynced, loadSyncConfig, useSyncStore } from '../stores/syncStore.ts'
 import { getSystemInfo } from '../api/system.ts'
 import type { GameInstance, CreateInstanceRequest, Account, SystemInfo, ServerEntry, ServerState, LanGameEntry, GameSettingDto, FileEntry, GcOption } from '../types/index.ts'
 import { getServers, addServer, deleteServer, pingServer, getLanGames, getModsMetadata, enrichMods, getModsCount, getModsProgress, batchEnableMods, batchDisableMods, batchDeleteMods, getResourcePacksMetadata, getShadersMetadata, getSavesMetadata, getScreenshotsMetadata, getDataPacksMetadata, getModUpdatesCache, checkModUpdates, getSchematics, deleteSchematic, renameSchematic, importSchematic } from '../api/instance-files.ts'
@@ -208,6 +209,71 @@ function ResourceEmptyState({ icon, title, description, actionLabel, onAction }:
     </div>
   )
 }
+/**
+ * 存档同步状态提示。
+ *
+ * 只读展示，不提供开关（开关集中在设置页，避免两处入口状态不一致）：
+ * - 未配置任何同步目标 → 提示去设置页配置；
+ * - 本实例未参与存档同步 → 提示可在设置页勾选；
+ * - 已参与 → 显示启用状态与上次同步时间。
+ */
+function SavesSyncStatus({ instanceId }: { instanceId: string }) {
+  const { t } = useI18n()
+  const providers = useSyncStore((s) => s.providers)
+  const config = useSyncStore((s) => s.config)
+  const loaded = useSyncStore((s) => s.config !== null)
+
+  useEffect(() => {
+    if (!loaded) void loadSyncConfig()
+  }, [loaded])
+
+  const hasProvider = providers.some((p) => p.enabled)
+  const included = isSavesSynced(config?.instances, instanceId)
+  const lastSync = providers
+    .filter((p) => p.enabled && p.lastSyncAt)
+    .map((p) => p.lastSyncAt as string)
+    .sort()
+    .pop()
+
+  if (!loaded) return null
+
+  if (!hasProvider) {
+    return (
+      <span className="text-[11px] text-muted-foreground">
+        {t('instanceDetail.saves.syncNoProvider')}
+      </span>
+    )
+  }
+
+  if (!included) {
+    return (
+      <Tooltip content={t('instanceDetail.saves.syncOffHint')}>
+        <span className="rounded bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+          {t('instanceDetail.saves.syncOff')}
+        </span>
+      </Tooltip>
+    )
+  }
+
+  return (
+    <Tooltip content={t('instanceDetail.saves.syncOnHint')}>
+      <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary">
+          <Cloud className="h-3 w-3" />
+          {t('instanceDetail.saves.syncOn')}
+        </span>
+        {lastSync && (
+          <span className="text-[11px] text-muted-foreground">
+            {t('instanceDetail.saves.syncLast', {
+              time: new Date(lastSync).toLocaleDateString(),
+            })}
+          </span>
+        )}
+      </span>
+    </Tooltip>
+  )
+}
+
 function SavesTab({ instanceId, gameDir, refreshKey, onRefresh: _onRefresh, onQuickJoinWorld, gameVersion, running }: { instanceId: string; gameDir: string; refreshKey: number; onRefresh: () => void; onQuickJoinWorld: (name: string) => void; gameVersion: string | undefined; running: boolean }) {
   const { t } = useI18n()
   const { notify } = useMessageBox()
@@ -279,7 +345,7 @@ function SavesTab({ instanceId, gameDir, refreshKey, onRefresh: _onRefresh, onQu
   }, [instanceId, selected, load, notify, t, setSelected])
 
   return (
-    <SettingSection title={saves.length > 0 ? `${t('instanceDetail.tabs.saves')} (${saves.length})` : t('instanceDetail.tabs.saves')} icon={<Save className="h-4 w-4" />}>
+    <SettingSection title={saves.length > 0 ? `${t('instanceDetail.tabs.saves')} (${saves.length})` : t('instanceDetail.tabs.saves')} icon={<Save className="h-4 w-4" />} action={<SavesSyncStatus instanceId={instanceId} />}>
         <div className="mb-3 flex items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-2 flex-1 max-w-sm">
             <div className="relative flex-1">
