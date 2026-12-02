@@ -10,8 +10,9 @@
  *   2. 列表入场：实例列表容器首帧存在 opacity < 1 的卡片（玻璃卡只做 opacity）
  *   3. 骨架溶解：ContentTransition 先出骨架、再出内容（若接口返回慢于 400ms）
  *   4. 实例扫描失败：显示错误行、点重试恢复；列表不等远程版本清单
- *   5. 皮肤库抽屉：骨架与真实卡片同高、缩略图有占位、滚动到底自动续接第二页
- *   6. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
+ *   5. 资源详情：长不可断内容不撑破页面（单列 grid 轨道不被 min-content 撑开）
+ *   6. 皮肤库抽屉：骨架与真实卡片同高、缩略图有占位、滚动到底自动续接第二页
+ *   7. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
  *
  * 运行：node scripts/verify-anim.mjs [--headed]
  */
@@ -251,6 +252,99 @@ try {
   // 放行远程请求，别让挂起的路由拖到后面的场景。
   releaseRemote()
   await page.waitForTimeout(150)
+
+  // --- 场景 2c：资源详情里的宽内容不能撑破页面 ---
+  await page.route('**/api/resources/**', (route) => {
+    const url = new URL(route.request().url())
+    if (/^\/api\/resources\/[^/]+$/.test(url.pathname)) {
+      return route.fulfill({
+        json: {
+          id: 'wide', title: '宽内容', description: 'x', author: '', iconUrl: '',
+          downloadCount: 0, source: 'modrinth', categories: [], projectUrl: '',
+          slug: 'wide', latestVersion: '', category: 'mod',
+          // 不可断行的长串：曾经会把单列 grid 轨道撑开、把内容裁在窗口外。
+          // 再加多段正文，保证页面本身可滚动，用来验证滚轮不被正文框吞掉。
+          body:
+            '# 宽内容\n\n' +
+            'a'.repeat(400) +
+            '\n\n- 列表项一\n- 列表项二\n\n' +
+            Array.from({ length: 30 }, (_, i) => `段落 ${i}：` + '文字内容'.repeat(20)).join('\n\n'),
+        },
+      })
+    }
+    return route.fulfill({ json: [] })
+  })
+  await page.route('**/api/resource-favorites**', (route) => route.fulfill({ json: [] }))
+  await page.route('**/api/resource-favorite-folders**', (route) => route.fulfill({ json: [] }))
+  await page.setViewportSize({ width: 1100, height: 900 })
+  await page.goto(`${VITE_URL}/resource-center/wide?source=modrinth&category=mod`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('article', { timeout: 15000 })
+  // 首启动提示 / Java 警告是模态遮罩：不关掉的话滚轮打在被遮罩的对话框上。
+  for (let i = 0; i < 5; i++) {
+    if (!(await page.$('div.fixed.inset-0.z-50'))) break
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+  }
+  await page.waitForTimeout(300)
+  const wideLayout = await page.evaluate(() => {
+    const main = document.querySelector('main')
+    const article = document.querySelector('article')
+    return {
+      mainScroll: main?.scrollWidth ?? 0,
+      mainClient: main?.clientWidth ?? 0,
+      docScroll: document.documentElement.scrollWidth,
+      docClient: document.documentElement.clientWidth,
+      article: Math.round(article?.getBoundingClientRect().width ?? 0),
+    }
+  })
+  check(
+    '资源详情：宽内容不撑破页面',
+    wideLayout.mainScroll <= wideLayout.mainClient + 1 &&
+      wideLayout.docScroll <= wideLayout.docClient + 1 &&
+      wideLayout.article > 0 &&
+      wideLayout.article <= wideLayout.mainClient,
+    JSON.stringify(wideLayout),
+  )
+
+  // prose 类此前依赖未安装的 @tailwindcss/typography：列表圆点/缩进、段落间距全失效。
+  const typo = await page.evaluate(() => {
+    const li = document.querySelector('article li')
+    const p = document.querySelector('article p')
+    const pcs = p ? getComputedStyle(p) : null
+    return {
+      liStyle: li ? getComputedStyle(li).listStyleType : null,
+      liIndent: li ? Math.round(li.getBoundingClientRect().left - (li.parentElement?.getBoundingClientRect().left ?? 0)) : -1,
+      pMargin: pcs ? parseFloat(pcs.marginTop) + parseFloat(pcs.marginBottom) : 0,
+      fontSize: pcs ? parseFloat(pcs.fontSize) : 0,
+      lineHeight: pcs ? parseFloat(pcs.lineHeight) : 0,
+    }
+  })
+  check(
+    '资源详情：markdown 排版生效（列表圆点/缩进/段落间距/行高）',
+    typo.liStyle === 'disc' && typo.liIndent > 0 && typo.pMargin > 0 && typo.lineHeight > typo.fontSize,
+    JSON.stringify(typo),
+  )
+
+  // 正文框曾是 overflow-x-auto（横向滚动容器），会把垂直滚轮吞掉：鼠标停在正文上时页面滚不动。
+  const scrollerInfo = () => page.evaluate(() => {
+    const el = [...document.querySelectorAll('main div.overflow-y-auto')]
+      .find((node) => node.scrollHeight > node.clientHeight + 4)
+    return { top: el?.scrollTop ?? 0, max: el ? el.scrollHeight - el.clientHeight : 0 }
+  })
+  const wheelBefore = await scrollerInfo()
+  const articleBox = await page.$eval('article', (el) => {
+    const r = el.getBoundingClientRect()
+    return { x: r.x + r.width / 2, y: r.y + Math.min(60, r.height / 2) }
+  })
+  await page.mouse.move(articleBox.x, articleBox.y)
+  await page.mouse.wheel(0, 400)
+  await page.waitForTimeout(400)
+  const wheelAfter = await scrollerInfo()
+  check(
+    '资源详情：正文区域滚轮仍能滚动页面',
+    wheelBefore.max > 0 && wheelAfter.top > wheelBefore.top,
+    JSON.stringify({ wheelBefore, wheelAfter, articleBox }),
+  )
 
   // --- 场景 3：皮肤库抽屉（骨架尺寸、缩略图占位、滚动自动续接） ---
   // 视口压矮一点，让首屏 20 张卡必然超出「底部 + 300px 预取区」，
