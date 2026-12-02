@@ -263,7 +263,12 @@ try {
           downloadCount: 0, source: 'modrinth', categories: [], projectUrl: '',
           slug: 'wide', latestVersion: '', category: 'mod',
           // 不可断行的长串：曾经会把单列 grid 轨道撑开、把内容裁在窗口外。
-          body: '# 宽内容\n\n' + 'a'.repeat(400) + '\n',
+          // 再加多段正文，保证页面本身可滚动，用来验证滚轮不被正文框吞掉。
+          body:
+            '# 宽内容\n\n' +
+            'a'.repeat(400) +
+            '\n\n' +
+            Array.from({ length: 30 }, (_, i) => `段落 ${i}：` + '文字内容'.repeat(20)).join('\n\n'),
         },
       })
     }
@@ -274,6 +279,12 @@ try {
   await page.setViewportSize({ width: 1100, height: 900 })
   await page.goto(`${VITE_URL}/resource-center/wide?source=modrinth&category=mod`, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('article', { timeout: 15000 })
+  // 首启动提示 / Java 警告是模态遮罩：不关掉的话滚轮打在被遮罩的对话框上。
+  for (let i = 0; i < 5; i++) {
+    if (!(await page.$('div.fixed.inset-0.z-50'))) break
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+  }
   await page.waitForTimeout(300)
   const wideLayout = await page.evaluate(() => {
     const main = document.querySelector('main')
@@ -293,6 +304,27 @@ try {
       wideLayout.article > 0 &&
       wideLayout.article <= wideLayout.mainClient,
     JSON.stringify(wideLayout),
+  )
+
+  // 正文框曾是 overflow-x-auto（横向滚动容器），会把垂直滚轮吞掉：鼠标停在正文上时页面滚不动。
+  const scrollerInfo = () => page.evaluate(() => {
+    const el = [...document.querySelectorAll('main div.overflow-y-auto')]
+      .find((node) => node.scrollHeight > node.clientHeight + 4)
+    return { top: el?.scrollTop ?? 0, max: el ? el.scrollHeight - el.clientHeight : 0 }
+  })
+  const wheelBefore = await scrollerInfo()
+  const articleBox = await page.$eval('article', (el) => {
+    const r = el.getBoundingClientRect()
+    return { x: r.x + r.width / 2, y: r.y + Math.min(60, r.height / 2) }
+  })
+  await page.mouse.move(articleBox.x, articleBox.y)
+  await page.mouse.wheel(0, 400)
+  await page.waitForTimeout(400)
+  const wheelAfter = await scrollerInfo()
+  check(
+    '资源详情：正文区域滚轮仍能滚动页面',
+    wheelBefore.max > 0 && wheelAfter.top > wheelBefore.top,
+    JSON.stringify({ wheelBefore, wheelAfter, articleBox }),
   )
 
   // --- 场景 3：皮肤库抽屉（骨架尺寸、缩略图占位、滚动自动续接） ---
