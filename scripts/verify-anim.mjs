@@ -267,7 +267,7 @@ try {
           body:
             '# 宽内容\n\n' +
             'a'.repeat(400) +
-            '\n\n' +
+            '\n\n- 列表项一\n- 列表项二\n\n' +
             Array.from({ length: 30 }, (_, i) => `段落 ${i}：` + '文字内容'.repeat(20)).join('\n\n'),
         },
       })
@@ -304,6 +304,25 @@ try {
       wideLayout.article > 0 &&
       wideLayout.article <= wideLayout.mainClient,
     JSON.stringify(wideLayout),
+  )
+
+  // prose 类此前依赖未安装的 @tailwindcss/typography：列表圆点/缩进、段落间距全失效。
+  const typo = await page.evaluate(() => {
+    const li = document.querySelector('article li')
+    const p = document.querySelector('article p')
+    const pcs = p ? getComputedStyle(p) : null
+    return {
+      liStyle: li ? getComputedStyle(li).listStyleType : null,
+      liIndent: li ? Math.round(li.getBoundingClientRect().left - (li.parentElement?.getBoundingClientRect().left ?? 0)) : -1,
+      pMargin: pcs ? parseFloat(pcs.marginTop) + parseFloat(pcs.marginBottom) : 0,
+      fontSize: pcs ? parseFloat(pcs.fontSize) : 0,
+      lineHeight: pcs ? parseFloat(pcs.lineHeight) : 0,
+    }
+  })
+  check(
+    '资源详情：markdown 排版生效（列表圆点/缩进/段落间距/行高）',
+    typo.liStyle === 'disc' && typo.liIndent > 0 && typo.pMargin > 0 && typo.lineHeight > typo.fontSize,
+    JSON.stringify(typo),
   )
 
   // 正文框曾是 overflow-x-auto（横向滚动容器），会把垂直滚轮吞掉：鼠标停在正文上时页面滚不动。
