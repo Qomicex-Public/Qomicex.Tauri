@@ -10,8 +10,9 @@
  *   2. 列表入场：实例列表容器首帧存在 opacity < 1 的卡片（玻璃卡只做 opacity）
  *   3. 骨架溶解：ContentTransition 先出骨架、再出内容（若接口返回慢于 400ms）
  *   4. 实例扫描失败：显示错误行、点重试恢复；列表不等远程版本清单
- *   5. 皮肤库抽屉：骨架与真实卡片同高、缩略图有占位、滚动到底自动续接第二页
- *   6. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
+ *   5. 资源详情：长不可断内容不撑破页面（单列 grid 轨道不被 min-content 撑开）
+ *   6. 皮肤库抽屉：骨架与真实卡片同高、缩略图有占位、滚动到底自动续接第二页
+ *   7. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
  *
  * 运行：node scripts/verify-anim.mjs [--headed]
  */
@@ -251,6 +252,48 @@ try {
   // 放行远程请求，别让挂起的路由拖到后面的场景。
   releaseRemote()
   await page.waitForTimeout(150)
+
+  // --- 场景 2c：资源详情里的宽内容不能撑破页面 ---
+  await page.route('**/api/resources/**', (route) => {
+    const url = new URL(route.request().url())
+    if (/^\/api\/resources\/[^/]+$/.test(url.pathname)) {
+      return route.fulfill({
+        json: {
+          id: 'wide', title: '宽内容', description: 'x', author: '', iconUrl: '',
+          downloadCount: 0, source: 'modrinth', categories: [], projectUrl: '',
+          slug: 'wide', latestVersion: '', category: 'mod',
+          // 不可断行的长串：曾经会把单列 grid 轨道撑开、把内容裁在窗口外。
+          body: '# 宽内容\n\n' + 'a'.repeat(400) + '\n',
+        },
+      })
+    }
+    return route.fulfill({ json: [] })
+  })
+  await page.route('**/api/resource-favorites**', (route) => route.fulfill({ json: [] }))
+  await page.route('**/api/resource-favorite-folders**', (route) => route.fulfill({ json: [] }))
+  await page.setViewportSize({ width: 1100, height: 900 })
+  await page.goto(`${VITE_URL}/resource-center/wide?source=modrinth&category=mod`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('article', { timeout: 15000 })
+  await page.waitForTimeout(300)
+  const wideLayout = await page.evaluate(() => {
+    const main = document.querySelector('main')
+    const article = document.querySelector('article')
+    return {
+      mainScroll: main?.scrollWidth ?? 0,
+      mainClient: main?.clientWidth ?? 0,
+      docScroll: document.documentElement.scrollWidth,
+      docClient: document.documentElement.clientWidth,
+      article: Math.round(article?.getBoundingClientRect().width ?? 0),
+    }
+  })
+  check(
+    '资源详情：宽内容不撑破页面',
+    wideLayout.mainScroll <= wideLayout.mainClient + 1 &&
+      wideLayout.docScroll <= wideLayout.docClient + 1 &&
+      wideLayout.article > 0 &&
+      wideLayout.article <= wideLayout.mainClient,
+    JSON.stringify(wideLayout),
+  )
 
   // --- 场景 3：皮肤库抽屉（骨架尺寸、缩略图占位、滚动自动续接） ---
   // 视口压矮一点，让首屏 20 张卡必然超出「底部 + 300px 预取区」，
