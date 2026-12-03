@@ -177,6 +177,8 @@ import { x } from './baz'        // 错误 — Vite 会报错
 
 ### 状态层（关键，见 ADR-139）
 
+> 写法细则（判定树、模板、禁止清单、评审清单）见 [`7-调用规范/前端状态层规范.md`](docs/junsi-dev-docs/7-调用规范/前端状态层规范.md)。
+
 - 分层：`api/` 只做 HTTP 与错误映射；`lib/` 放纯逻辑；`stores/` 持有跨组件状态；`contexts/` 只放随组件树生命周期存在的状态与动作；`hooks/` 做组合。
 - 全局状态统一 zustand + selector。新增状态不要再写手写 pub-sub，也不要用 Context 承载服务端数据。
 - 服务端实体（实例 / 账户）由 `stores/instancesStore.ts` / `stores/accountsStore.ts` 唯一持有：页面与对话框用 `loadInstances()` / `loadAccounts()` / selector 读，**禁止直连** `getInstances()` / `getAccounts()`。写操作在 `api/` 里 `emit` 一个 `entityPatch` 变更，store 就地打补丁；只有无法从返回值推导的变更才用 `reload`。
