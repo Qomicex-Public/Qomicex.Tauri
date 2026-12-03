@@ -177,6 +177,8 @@ import { x } from './baz'        // 错误 — Vite 会报错
 
 ### 状态层（关键，见 ADR-139）
 
+> 写法细则（判定树、模板、禁止清单、评审清单）见 [`7-调用规范/前端状态层规范.md`](docs/junsi-dev-docs/7-调用规范/前端状态层规范.md)。
+
 - 分层：`api/` 只做 HTTP 与错误映射；`lib/` 放纯逻辑；`stores/` 持有跨组件状态；`contexts/` 只放随组件树生命周期存在的状态与动作；`hooks/` 做组合。
 - 全局状态统一 zustand + selector。新增状态不要再写手写 pub-sub，也不要用 Context 承载服务端数据。
 - 服务端实体（实例 / 账户）由 `stores/instancesStore.ts` / `stores/accountsStore.ts` 唯一持有：页面与对话框用 `loadInstances()` / `loadAccounts()` / selector 读，**禁止直连** `getInstances()` / `getAccounts()`。写操作在 `api/` 里 `emit` 一个 `entityPatch` 变更，store 就地打补丁；只有无法从返回值推导的变更才用 `reload`。
@@ -240,7 +242,7 @@ Windows / Linux / macOS 都要支持。
 
 ## 7. 文档（docs/）
 
-- **ADR 索引**：`docs/junsi-dev-docs/README.md`；编号由**文件名**承载，正文首行标题须与文件名一致；新增从 **127** 起（当前最大 126）。**注意存量编号异常**：`015` 与 `102` 各占两个文件；`003`/`041`/`056`/`057`/`058` 空缺 —— 立项新 ADR 前先核对文件名，不要只按"最大号 +1"
+- **ADR 索引**：`docs/junsi-dev-docs/README.md`；编号由**文件名**承载，正文首行标题须与文件名一致；新增从 **140** 起（当前最大 139）。**注意存量编号异常**：`015` 与 `102` 各占两个文件；`003`/`041`/`056`/`057`/`058` 空缺 —— 立项新 ADR 前先核对文件名，不要只按"最大号 +1"
 - **`4-编码规范/CSharp-规范.md` 已废止**（后端已重写为 Rust，仓库内无 `.cs`）
 - **`2-架构设计/技术选型.md`**：顶部是当前栈，`### 2026-08-09 更新` 是历史快照，改技术栈只改顶部
 - **Issue 模板字段名**改动前必读 `docs/junsi-dev-docs/8-部署运维/GitHub-Issue-模板与自动分类.md`（`issue-triage.yml` 是精确字符串匹配，改字段名会静默失效）
