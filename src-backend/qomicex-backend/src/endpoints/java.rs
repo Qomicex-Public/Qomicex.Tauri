@@ -232,6 +232,14 @@ struct JavaRuntimeStore {
     file_lock: Mutex<()>,
 }
 
+/// 扫描结果缓存。深扫（全盘 BFS）只在用户点「深度扫描」时跑；启动/安装没有扫描
+/// 预算，此前只能 Quick 扫一遍固定路径，看不到深扫找到的运行时（issue #426：
+/// 设置页显示 4 个 Java，启动自动选择却永远找不到）。
+const SCAN_CACHE_FILE: &str = "java-scan-cache.json";
+
+/// 缓存条目上限：全盘扫描可能扫出 IDE/Gradle 自带的一堆 JDK，没必要全留着。
+const SCAN_CACHE_LIMIT: usize = 64;
+
 impl JavaRuntimeStore {
     fn new(core: Arc<GameCore>) -> Arc<Self> {
         let data_dir = table_base_dir();
@@ -326,10 +334,46 @@ impl JavaRuntimeStore {
         for r in self.scan_java_download_dir().await {
             merged.entry(full_path(&r.path)).or_insert(r);
         }
+        // 用户显式扫描过的结果（含深扫）。启动/安装没有扫描预算，靠这份缓存复用，
+        // 不再为了一个已经扫描过的 Java 重新扫盘。
+        for r in self.load_scan_cache() {
+            merged.entry(full_path(&r.path)).or_insert(r);
+        }
         for r in self.get_custom().await {
             merged.insert(full_path(&r.path), r);
         }
         merged.into_values().collect()
+    }
+
+    /// 扫描缓存与 `java-runtimes.json` 同目录。
+    fn scan_cache_path(&self) -> PathBuf {
+        self.file_path.with_file_name(SCAN_CACHE_FILE)
+    }
+
+    /// 读扫描缓存。路径已不存在（Java 被卸载/挪走）的条目丢弃，否则会被推荐去启动。
+    fn load_scan_cache(&self) -> Vec<JavaRuntimeDto> {
+        let Ok(json) = std::fs::read_to_string(self.scan_cache_path()) else {
+            return Vec::new();
+        };
+        let Ok(entries) = serde_json::from_str::<Vec<JavaRuntimeDto>>(&json) else {
+            return Vec::new();
+        };
+        usable_scan_cache_entries(entries)
+    }
+
+    /// 写扫描缓存：与旧缓存合并，一次 Quick 扫描不会抹掉之前深扫的结果。
+    fn save_scan_cache(&self, scanned: &[JavaRuntimeDto]) {
+        let mut merged: Vec<JavaRuntimeDto> = Vec::new();
+        for r in scanned.iter().filter(|r| r.state == "Valid") {
+            push_unique_runtime(&mut merged, r.clone());
+        }
+        for r in self.load_scan_cache() {
+            push_unique_runtime(&mut merged, r);
+        }
+        merged.truncate(SCAN_CACHE_LIMIT);
+        if let Ok(json) = serde_json::to_string(&merged) {
+            let _ = std::fs::write(self.scan_cache_path(), json);
+        }
     }
 
     /// 扫描下载目录下的已装运行时（对应 ScanJavaDownloadDirAsync，DiscoveredBy="DownloadDir"）。
@@ -887,7 +931,10 @@ async fn search(
     for r in data.store.scan_java_download_dir().await {
         merged.entry(full_path(&r.path)).or_insert(r);
     }
-    Ok(Json(merged.into_values().collect()))
+    let list: Vec<JavaRuntimeDto> = merged.into_values().collect();
+    // 记下这次扫描结果：启动/安装等路径只读列表，不再自己扫盘（issue #426）。
+    data.store.save_scan_cache(&list);
+    Ok(Json(list))
 }
 
 async fn get_custom(State(s): State<SharedState>) -> ApiResult<Json<Vec<JavaRuntimeDto>>> {
@@ -1316,6 +1363,21 @@ fn path_eq(a: &str, b: &str) -> bool {
     }
 }
 
+/// 缓存条目只有路径仍存在才算可用：Java 被卸载后继续推荐会让启动直接失败。
+fn usable_scan_cache_entries(entries: Vec<JavaRuntimeDto>) -> Vec<JavaRuntimeDto> {
+    entries
+        .into_iter()
+        .filter(|e| e.state == "Valid" && Path::new(&e.path).is_file())
+        .collect()
+}
+
+fn push_unique_runtime(list: &mut Vec<JavaRuntimeDto>, runtime: JavaRuntimeDto) {
+    if list.iter().any(|e| path_eq(&e.path, &runtime.path)) {
+        return;
+    }
+    list.push(runtime);
+}
+
 /// 路径归一为 java 可执行文件：已是 exe 文件 → 原样；目录 → 递归找
 /// `bin/java(.exe)`（validate_path 目录输入兼容）。
 fn resolve_java_executable(p: &str) -> Option<String> {
@@ -1481,7 +1543,7 @@ fn log_download_dir_error(msg: &str) {
 /// Java 探测结果响应（复制 core `JavaResult`，但 `state`/`type` 按 C# 后端
 /// 全局 `UseStringEnumConverter` 序列化为字符串，`majorVersion` 保持数字），
 /// 与前端 `JavaRuntime` 期望一致（`type`/`state` 为 string）。
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct JavaRuntimeDto {
     path: String,
@@ -1491,7 +1553,7 @@ struct JavaRuntimeDto {
     arch: String,
     #[serde(rename = "type")]
     r#type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     discovered_by: Option<String>,
     name: String,
 }
@@ -1741,5 +1803,53 @@ mod tests {
         assert_eq!(back.state, JavaState::Valid);
         assert_eq!(back.r#type, JavaType::JRE);
         assert_eq!(back.discovered_by, "DownloadDir");
+    }
+
+    fn cached_dto(path: &str, state: &str) -> JavaRuntimeDto {
+        JavaRuntimeDto {
+            path: path.to_string(),
+            major_version: 21,
+            version: "21.0.1".to_string(),
+            state: state.to_string(),
+            arch: "x64".to_string(),
+            r#type: "JDK".to_string(),
+            discovered_by: Some("Scan".to_string()),
+            name: "Java 21.0.1".to_string(),
+        }
+    }
+
+    #[test]
+    fn scan_cache_drops_missing_paths_and_invalid_states() {
+        let root = std::env::temp_dir().join(format!("qomicex-java-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let live = root.join("java");
+        std::fs::write(&live, b"").unwrap();
+        let live_path = live.to_string_lossy().into_owned();
+        let gone_path = root.join("gone").to_string_lossy().into_owned();
+
+        let kept = usable_scan_cache_entries(vec![
+            cached_dto(&live_path, "Valid"),
+            cached_dto(&gone_path, "Valid"),
+            cached_dto(&live_path, "InvalidPath"),
+        ]);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].path, live_path);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_cache_round_trips_and_dedupes_by_path() {
+        // 缓存靠 serde 落盘再读回，字段必须能反序列化（DTO 原本只 derive Serialize）。
+        let json = serde_json::to_string(&vec![cached_dto("/opt/jdk/bin/java", "Valid")]).unwrap();
+        let back: Vec<JavaRuntimeDto> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back[0].path, "/opt/jdk/bin/java");
+        assert_eq!(back[0].major_version, 21);
+        assert_eq!(back[0].discovered_by.as_deref(), Some("Scan"));
+
+        let mut list = Vec::new();
+        push_unique_runtime(&mut list, cached_dto("/opt/jdk/bin/java", "Valid"));
+        push_unique_runtime(&mut list, cached_dto("/opt/jdk/bin/java", "Valid"));
+        assert_eq!(list.len(), 1);
     }
 }

@@ -238,8 +238,13 @@ export function RunningProvider({ children }: { children: ReactNode }) {
     } catch { return true }
     if (!required) return true
 
+    // 与后端 `satisfies` 一致：Java 8 必须恰好 8，更高版本跑不了 1.8 的实例
     const hasMatch = (list: { majorVersion?: number; versionID: number; state: string }[]) =>
-      list.some(r => r.state === 'Valid' && (r.majorVersion ?? r.versionID) >= required)
+      list.some(r => {
+        if (r.state !== 'Valid') return false
+        const major = r.majorVersion ?? r.versionID
+        return required === 8 ? major === 8 : major >= required
+      })
 
     let runtimes = await searchJava('quick').catch(() => [])
     if (hasMatch(runtimes)) return true
