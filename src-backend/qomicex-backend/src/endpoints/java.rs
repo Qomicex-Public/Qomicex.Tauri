@@ -233,8 +233,8 @@ struct JavaRuntimeStore {
 }
 
 /// 扫描结果缓存。深扫（全盘 BFS）只在用户点「深度扫描」时跑；启动/安装没有扫描
-/// 预算，此前只能 Quick 扫一遍固定路径，看不到深扫找到的运行时（issue #426：
-/// 设置页显示 4 个 Java，启动自动选择却永远找不到）。
+/// 预算，只能 Quick 扫一遍固定路径。把扫描结果落盘后，启动链路读列表就能看到
+/// 深扫找到的运行时，不必再为了它们扫一次盘。
 const SCAN_CACHE_FILE: &str = "java-scan-cache.json";
 
 /// 缓存条目上限：全盘扫描可能扫出 IDE/Gradle 自带的一堆 JDK，没必要全留着。
@@ -367,12 +367,14 @@ impl JavaRuntimeStore {
     /// 写临时文件再 rename，避免读取方看到半份 JSON。
     fn save_scan_cache(&self, scanned: &[JavaRuntimeDto]) {
         let _guard = self.file_lock.lock().unwrap();
-        let mut merged: Vec<JavaRuntimeDto> = Vec::new();
-        for r in scanned.iter().filter(|r| r.state == "Valid") {
-            push_unique_runtime(&mut merged, r.clone());
-        }
-        for r in self.load_scan_cache() {
-            push_unique_runtime(&mut merged, r);
+        let mut merged = self.load_scan_cache();
+        for r in scanned {
+            // 本次扫描把该路径判成不可用的：旧缓存条目必须一并失效，
+            // 否则它仍会以 Valid 出现在启动列表里
+            merged.retain(|e| !path_eq(&e.path, &r.path));
+            if r.state == "Valid" {
+                merged.insert(0, r.clone());
+            }
         }
         merged.truncate(SCAN_CACHE_LIMIT);
         let Ok(json) = serde_json::to_string(&merged) else {
@@ -380,8 +382,10 @@ impl JavaRuntimeStore {
         };
         let path = self.scan_cache_path();
         let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_err() || std::fs::rename(&tmp, &path).is_err() {
+        if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)) {
             let _ = std::fs::remove_file(&tmp);
+            // 缓存写不进去不影响本次扫描结果，但下次启动会看不到，必须留痕
+            tracing::warn!(error = %e, "Java 扫描缓存写入失败");
         }
     }
 
@@ -1386,13 +1390,6 @@ fn usable_scan_cache_entries(entries: Vec<JavaRuntimeDto>) -> Vec<JavaRuntimeDto
         .collect()
 }
 
-fn push_unique_runtime(list: &mut Vec<JavaRuntimeDto>, runtime: JavaRuntimeDto) {
-    if list.iter().any(|e| path_eq(&e.path, &runtime.path)) {
-        return;
-    }
-    list.push(runtime);
-}
-
 /// 路径归一为 java 可执行文件：已是 exe 文件 → 原样；目录 → 递归找
 /// `bin/java(.exe)`（validate_path 目录输入兼容）。
 fn resolve_java_executable(p: &str) -> Option<String> {
@@ -1854,18 +1851,13 @@ mod tests {
     }
 
     #[test]
-    fn scan_cache_round_trips_and_dedupes_by_path() {
+    fn scan_cache_round_trips_json() {
         // 缓存靠 serde 落盘再读回，字段必须能反序列化（DTO 原本只 derive Serialize）。
         let json = serde_json::to_string(&vec![cached_dto("/opt/jdk/bin/java", "Valid")]).unwrap();
         let back: Vec<JavaRuntimeDto> = serde_json::from_str(&json).unwrap();
         assert_eq!(back[0].path, "/opt/jdk/bin/java");
         assert_eq!(back[0].major_version, 21);
         assert_eq!(back[0].discovered_by.as_deref(), Some("Scan"));
-
-        let mut list = Vec::new();
-        push_unique_runtime(&mut list, cached_dto("/opt/jdk/bin/java", "Valid"));
-        push_unique_runtime(&mut list, cached_dto("/opt/jdk/bin/java", "Valid"));
-        assert_eq!(list.len(), 1);
     }
 
     #[test]
