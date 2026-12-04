@@ -261,6 +261,9 @@ function BackgroundPreview({ name, url, className }: { name: string; url: string
     return () => { img.onload = null }
   }, [kind, url])
 
+  // 同一个组件实例换了文件：失败状态跟着重置，否则同名替换后仍只显示图标
+  useEffect(() => { setVideoFailed(false) }, [url])
+
   if (kind === 'video') {
     return (
       <div
@@ -898,7 +901,6 @@ export default function Settings() {
   // 锚点滚动用：loadedRef 是给同步 handler 用的，effect 需要能触发重跑的状态
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [backgrounds, setBackgrounds] = useState<string[]>([])
-  const [backgroundsLoaded, setBackgroundsLoaded] = useState(false)
   const bgRequestRef = useRef(0)
   const [fontList, setFontList] = useState<string[]>([])
 
@@ -910,9 +912,8 @@ export default function Settings() {
       const list = await get<string[]>('/settings/backgrounds')
       if (seq !== bgRequestRef.current) return
       setBackgrounds(list)
-      setBackgroundsLoaded(true)
     } catch {
-      // 读取失败保持现状：失败不等于「列表里没有这个文件」，不能据此清设置
+      // 读取失败保持现状：失败不等于「列表里没有这个文件」
     }
   }, [])
 
@@ -924,17 +925,6 @@ export default function Settings() {
     void loadBackgrounds()
     getSystemFonts().then(setFontList).catch(() => {})
   }, [loadBackgrounds])
-
-  // 背景文件被改名/删除后，设置里仍留着旧文件名：每次启动都 404、背景一片空白（issue #426）。
-  // 只有列表**加载成功**（哪怕是空列表）且当前名字不在其中时才清空；加载失败保留原设置。
-  useEffect(() => {
-    if (!settingsLoaded || !backgroundsLoaded) return
-    const current = settingsRef.current.backgroundImage
-    if (!current || current === 'random' || backgrounds.includes(current)) return
-    const next = { ...settingsRef.current, backgroundImage: '' }
-    setSettings(next)
-    saveSettings(next)
-  }, [settingsLoaded, backgroundsLoaded, backgrounds])
 
   useEffect(() => {
     if (category === 'about') {

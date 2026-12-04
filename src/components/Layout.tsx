@@ -6,7 +6,7 @@ import { Outlet, useNavigate, useLocation } from 'react-router-dom'
 import Sidebar from './Sidebar.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import ScrollToTop from './ScrollToTop.tsx'
-import { getSettings, onSettingsChange } from '../api/settings.ts'
+import { getSettings, saveSettings, onSettingsChange } from '../api/settings.ts'
 import { applySettingsToDom } from '../lib/applySettingsToDom.ts'
 import { get, API_BASE } from '../api/client.ts'
 import { useMessageBox } from './ui'
@@ -129,6 +129,14 @@ export default function Layout() {
           randomBgRef.current = filename
         }
       } catch { filename = '' }
+    } else if (filename) {
+      // 背景文件被改名/删除后设置仍指向旧名字：每次启动都会 404 且背景空白。
+      // 在启动链路里校验（不依赖设置页挂载），失效则清掉，让用户重新选。
+      const list = await get<string[]>('/settings/backgrounds').catch(() => null)
+      if (list && !list.includes(filename)) {
+        filename = ''
+        void saveSettings({ ...s, backgroundImage: '' })
+      }
     }
     const url = filename ? `${API_BASE}/settings/backgrounds/${encodeURIComponent(filename)}` : ''
     setBg(url)

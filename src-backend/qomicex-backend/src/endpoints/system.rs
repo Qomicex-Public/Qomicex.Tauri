@@ -5,6 +5,7 @@
 //! 自包含切片：无需额外服务注入，用于验证框架/错误封装/设置持久化/CORS/HTTP ping。
 
 use std::convert::Infallible;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -384,25 +385,25 @@ async fn get_background(
             "Background image not found",
         ));
     }
-    let bytes = std::fs::read(&path)?;
-    let total = bytes.len() as u64;
+    // 视频文件可有几十 MB：Range 命中时只读请求的那一段，不整份读进内存再切片。
+    let total = std::fs::metadata(&path)?.len();
     let mime = background_content_type(&name);
-    let full = |bytes: Vec<u8>| {
-        let mut resp = (StatusCode::OK, bytes).into_response();
+    let full = |path: &std::path::Path| -> ApiResult<Response> {
+        let mut resp = (StatusCode::OK, std::fs::read(path)?).into_response();
         resp.headers_mut()
             .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
         resp.headers_mut()
             .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-        resp
+        Ok(resp)
     };
     // `<video>` 会先发 `Range: bytes=0-`，忽略 Range 就得整份 200 响应，
-    // loop/seek 每次都重下整个文件（issue #426）。
+    // loop/seek 每次都重下并重读整个文件。
     let Some(spec) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
-        return Ok(full(bytes));
+        return full(&path);
     };
     let (start, end) = match parse_range(spec, total) {
         // 单位不认识：按 RFC 7233 §3.1 忽略整个 Range 头，返回完整 200
-        RangeSpec::Ignore => return Ok(full(bytes)),
+        RangeSpec::Ignore => return full(&path),
         RangeSpec::Unsatisfiable => {
             let mut resp = (StatusCode::RANGE_NOT_SATISFIABLE, "").into_response();
             resp.headers_mut().insert(
@@ -414,7 +415,10 @@ async fn get_background(
         }
         RangeSpec::Bytes(start, end) => (start, end),
     };
-    let slice = bytes[start as usize..=end as usize].to_vec();
+    let mut slice = vec![0u8; (end - start + 1) as usize];
+    let mut file = std::fs::File::open(&path)?;
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut slice)?;
     let mut resp = (StatusCode::PARTIAL_CONTENT, slice).into_response();
     resp.headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
@@ -921,7 +925,7 @@ mod tests {
     #[test]
     fn background_content_type_serves_video_for_mkv() {
         assert_eq!(background_content_type("a.mp4"), "video/mp4");
-        // issue #426：mkv 回退 octet-stream 时前端按图片渲染，视频永远加载不出来
+        // mkv 回退 octet-stream 时前端按图片渲染，视频永远加载不出来
         assert_eq!(background_content_type("A.MKV"), "video/x-matroska");
         assert_eq!(background_content_type("a.png"), "image/png");
     }
