@@ -112,6 +112,7 @@ export default function Layout() {
   const [bgAnim, setBgAnim] = useState(() => getSettings().backgroundAnimationsEnabled !== false)
   const [bgVideo, setBgVideo] = useState(() => getSettings().backgroundVideoEnabled === true)
   const randomBgRef = useRef('')
+  const bgResolveRef = useRef(0)
   const prevBgRef = useRef({ image: '', random: false })
   const { confirm: msgConfirm } = useMessageBox()
   const { t } = useI18n()
@@ -120,6 +121,7 @@ export default function Layout() {
   useGlassRepaint(location.pathname)
 
   async function resolveBg(s = getSettings()) {
+    const seq = ++bgResolveRef.current
     let filename = s.backgroundImage || randomBgRef.current || ''
     if (s.backgroundRandom && !randomBgRef.current) {
       try {
@@ -133,11 +135,20 @@ export default function Layout() {
       // 背景文件被改名/删除后设置仍指向旧名字：每次启动都会 404 且背景空白。
       // 在启动链路里校验（不依赖设置页挂载），失效则清掉，让用户重新选。
       const list = await get<string[]>('/settings/backgrounds').catch(() => null)
+      // 等列表期间用户可能已经换了背景：迟到的响应不能覆盖新选择
+      if (seq !== bgResolveRef.current) return
       if (list && !list.includes(filename)) {
-        filename = ''
-        void saveSettings({ ...s, backgroundImage: '' })
+        // 清理前重读设置：等待期间改动（透明度等）不能被旧快照覆盖；
+        // 背景已被用户换成别的就不要再清。
+        const latest = getSettings()
+        if (latest.backgroundImage === filename) {
+          filename = ''
+          saveSettings({ ...latest, backgroundImage: '' }, { throwOnError: true })
+            .catch(e => logWarn('appearance.background.clear', e))
+        }
       }
     }
+    if (seq !== bgResolveRef.current) return
     const url = filename ? `${API_BASE}/settings/backgrounds/${encodeURIComponent(filename)}` : ''
     setBg(url)
     setBgFailed(false)

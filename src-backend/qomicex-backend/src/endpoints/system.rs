@@ -454,6 +454,11 @@ fn parse_range(spec: &str, total: u64) -> RangeSpec {
     if total == 0 {
         return RangeSpec::Unsatisfiable;
     }
+    // 只实现单段：多段请求按 RFC 7233 允许的方式整体忽略，返回完整 200，
+    // 避免「首段越界但后面有可满足区间」被误判成 416。
+    if value.contains(',') {
+        return RangeSpec::Ignore;
+    }
     let first = value.split(',').next().unwrap_or("").trim();
     let Some((a, b)) = first.split_once('-') else {
         return RangeSpec::Unsatisfiable;
@@ -941,6 +946,9 @@ mod tests {
         // 不认识的单位：忽略整个 Range 头，交给调用方回 200
         assert_eq!(parse_range("items=0-1", 100), RangeSpec::Ignore);
         assert_eq!(parse_range("bytes", 100), RangeSpec::Ignore);
+        // 多段：只支持单段，整体忽略（首段越界但后面可满足时不能误判 416）
+        assert_eq!(parse_range("bytes=100-199,0-1", 100), RangeSpec::Ignore);
+        assert_eq!(parse_range("bytes=0-1,5-9", 100), RangeSpec::Ignore);
         // 语法错误 / 越界：416
         assert_eq!(parse_range("bytes=-0", 100), RangeSpec::Unsatisfiable);
         assert_eq!(parse_range("bytes=100-", 100), RangeSpec::Unsatisfiable);

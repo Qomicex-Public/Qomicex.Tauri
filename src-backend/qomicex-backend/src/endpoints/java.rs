@@ -335,8 +335,8 @@ impl JavaRuntimeStore {
             merged.entry(full_path(&r.path)).or_insert(r);
         }
         // 用户显式扫描过的结果（含深扫）。启动/安装没有扫描预算，靠这份缓存复用，
-        // 不再为了一个已经扫描过的 Java 重新扫盘。
-        for r in self.load_scan_cache() {
+        // 不再为了一个已经扫描过的 Java 重新扫盘。条目在读取时重新探测，坏运行时不会入选。
+        for r in self.load_scan_cache().await {
             merged.entry(full_path(&r.path)).or_insert(r);
         }
         for r in self.get_custom().await {
@@ -350,15 +350,26 @@ impl JavaRuntimeStore {
         self.file_path.with_file_name(SCAN_CACHE_FILE)
     }
 
-    /// 读扫描缓存。路径已不存在（Java 被卸载/挪走）的条目丢弃，否则会被推荐去启动。
-    fn load_scan_cache(&self) -> Vec<JavaRuntimeDto> {
+    /// 读原始缓存条目（不做探测）。合并写回时用它：写锁内不能跑子进程。
+    fn read_scan_cache_raw(&self) -> Vec<JavaRuntimeDto> {
         let Ok(json) = std::fs::read_to_string(self.scan_cache_path()) else {
             return Vec::new();
         };
-        let Ok(entries) = serde_json::from_str::<Vec<JavaRuntimeDto>>(&json) else {
-            return Vec::new();
-        };
-        usable_scan_cache_entries(entries)
+        serde_json::from_str::<Vec<JavaRuntimeDto>>(&json).unwrap_or_default()
+    }
+
+    /// 缓存里真正可用的运行时。路径存在 + `release` 大版本没漂移只是廉价过滤，
+    /// 文件在但 JRE 损坏只有探测才能发现——否则启动会选中一个跑不起来的 Java。
+    async fn load_scan_cache(&self) -> Vec<JavaRuntimeDto> {
+        let mut out = Vec::new();
+        for entry in usable_scan_cache_entries(self.read_scan_cache_raw()) {
+            if let Some(rt) = self.validate_path(&entry.path).await {
+                if rt.state == "Valid" {
+                    out.push(with_discovered_by(rt, "ScanCache"));
+                }
+            }
+        }
+        out
     }
 
     /// 写扫描缓存：与旧缓存合并，一次 Quick 扫描不会抹掉之前深扫的结果。
@@ -367,7 +378,7 @@ impl JavaRuntimeStore {
     /// 写临时文件再 rename，避免读取方看到半份 JSON。
     fn save_scan_cache(&self, scanned: &[JavaRuntimeDto]) {
         let _guard = self.file_lock.lock().unwrap();
-        let mut merged = self.load_scan_cache();
+        let mut merged = self.read_scan_cache_raw();
         for r in scanned {
             // 本次扫描把该路径判成不可用的：旧缓存条目必须一并失效，
             // 否则它仍会以 Valid 出现在启动列表里

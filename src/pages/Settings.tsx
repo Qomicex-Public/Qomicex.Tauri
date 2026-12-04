@@ -241,7 +241,7 @@ function bgKind(name: string): 'video' | 'animation' | 'image' {
  * - 动图（GIF/APNG/WebP）：静态首帧 canvas，鼠标悬停时切换为 `<img>` 播放
  * - 静态图：直接 `<img>`
  */
-function BackgroundPreview({ name, url, className }: { name: string; url: string; className?: string }) {
+function BackgroundPreview({ name, url, generation, className }: { name: string; url: string; generation: number; className?: string }) {
   const kind = bgKind(name)
   const [hover, setHover] = useState(false)
   const [videoFailed, setVideoFailed] = useState(false)
@@ -261,8 +261,8 @@ function BackgroundPreview({ name, url, className }: { name: string; url: string
     return () => { img.onload = null }
   }, [kind, url])
 
-  // 同一个组件实例换了文件：失败状态跟着重置，否则同名替换后仍只显示图标
-  useEffect(() => { setVideoFailed(false) }, [url])
+  // 同名文件被替换后 url 不变：显式刷新会推进 generation，据此重试预览
+  useEffect(() => { setVideoFailed(false) }, [url, generation])
 
   if (kind === 'video') {
     return (
@@ -901,6 +901,7 @@ export default function Settings() {
   // 锚点滚动用：loadedRef 是给同步 handler 用的，effect 需要能触发重跑的状态
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [backgrounds, setBackgrounds] = useState<string[]>([])
+  const [backgroundsGeneration, setBackgroundsGeneration] = useState(0)
   const bgRequestRef = useRef(0)
   const [fontList, setFontList] = useState<string[]>([])
 
@@ -912,6 +913,8 @@ export default function Settings() {
       const list = await get<string[]>('/settings/backgrounds')
       if (seq !== bgRequestRef.current) return
       setBackgrounds(list)
+      // 文件可能被同名覆盖，推进代次让预览重新尝试解码
+      setBackgroundsGeneration((g) => g + 1)
     } catch {
       // 读取失败保持现状：失败不等于「列表里没有这个文件」
     }
@@ -2605,6 +2608,7 @@ export default function Settings() {
                           <BackgroundPreview
                             name={name}
                             url={`${API_BASE}/settings/backgrounds/${encodeURIComponent(name)}`}
+                            generation={backgroundsGeneration}
                             className="h-full w-full object-cover transition-opacity group-hover:opacity-80"
                           />
                           <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/60 to-transparent px-1 pb-0.5 pt-3 text-[10px] leading-tight text-white">
