@@ -55,6 +55,7 @@ export default function LogTab() {
   const [previewSearch, setPreviewSearch] = useState('')
   const [previewLevel, setPreviewLevel] = useState<'all' | 'ERROR' | 'WARN' | 'INFO'>('all')
   const [previewExpanded, setPreviewExpanded] = useState(false)
+  const logsRequestRef = useRef(0)
   const previewRef = useRef<HTMLDivElement>(null)
 
   const openPreview = useCallback(async (entry: LogEntry) => {
@@ -73,15 +74,19 @@ export default function LogTab() {
   }, [notify, t])
 
   const fetchLogs = useCallback(async () => {
+    // 序号丢弃迟到响应：导出后的刷新先返回、旧的列表请求后返回时，
+    // 不能让旧快照把刚导出的 zip 从列表里抹掉。
+    const seq = ++logsRequestRef.current
     setLoading(true)
     try {
-      setLogs(await listLogs())
+      const list = await listLogs()
+      if (seq === logsRequestRef.current) setLogs(list)
     } catch {
       notify(t('tools.logs.loadFailed'), 'error')
     } finally {
-      setLoading(false)
+      if (seq === logsRequestRef.current) setLoading(false)
     }
-  }, [notify])
+  }, [notify, t])
 
   useEffect(() => { fetchLogs() }, [fetchLogs])
 

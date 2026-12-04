@@ -407,7 +407,7 @@ struct ExportRequest {
 #[serde(rename_all = "camelCase")]
 struct ExportAllRequest {
     /// 省略时写到 `{logs}/logs-<时间戳>.zip`：Linux 上 `save()` 依赖 xdg-portal，
-    /// 门户不可用时「导出全部」会静默失败（issue #426）。
+    /// 门户不可用时「导出全部」的保存对话框根本不会出现。
     #[serde(default)]
     dest: Option<String>,
 }

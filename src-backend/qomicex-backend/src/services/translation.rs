@@ -395,9 +395,8 @@ mod tests {
 
     #[test]
     fn protect_keeps_text_before_html_tags() {
-        // issue #426 日志：这里以「end byte index 4977 is out of bounds」panic 打死
-        // worker。`tail[..rel]` 取的是「标签之后的部分」的前 rel 字节——前缀比剩余
-        // 部分长时越界，短时又把正文替换成标签开头几个字符。
+        // 旧实现按字节切分，前缀比剩余部分长时越界 panic 打死 worker
+        // （`end byte index ... is out of bounds`），短时又把正文换成标签开头。
         let padded = "x".repeat(64);
         let (out, map) = protect(&format!("{padded}<details>body</details>"));
         assert!(out.starts_with(&padded), "标签前正文丢失: {out}");
