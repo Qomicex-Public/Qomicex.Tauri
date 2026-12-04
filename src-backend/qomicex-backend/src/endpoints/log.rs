@@ -206,10 +206,19 @@ async fn export_all_to(
         .as_deref()
         .map(str::trim)
         .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            log_dir.join(format!("logs-{}.zip", Local::now().format("%Y%m%d-%H%M%S")))
-        });
+        .map(PathBuf::from);
+    // 显式 dest 保持覆盖语义（用户选的位置）；默认路径加毫秒并排他创建，
+    // 同一秒内连续导出不会互相覆盖。
+    let (dest, exclusive) = match dest {
+        Some(dest) => (dest, false),
+        None => (
+            log_dir.join(format!(
+                "logs-{}.zip",
+                Local::now().format("%Y%m%d-%H%M%S%3f")
+            )),
+            true,
+        ),
+    };
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
             if let Err(e) = std::fs::create_dir_all(parent) {
@@ -221,7 +230,16 @@ async fn export_all_to(
         Ok(b) => b,
         Err(e) => return Err(ApiError::bad_request("ZIP_FAILED", e.to_string())),
     };
-    if let Err(e) = std::fs::write(&dest, zip_bytes) {
+    let written = if exclusive {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .and_then(|mut f| f.write_all(&zip_bytes))
+    } else {
+        std::fs::write(&dest, &zip_bytes)
+    };
+    if let Err(e) = written {
         return Err(ApiError::bad_request("ZIP_FAILED", e.to_string()));
     }
     Ok(Json(OpenPathResponse {
@@ -558,6 +576,14 @@ fn dos_now() -> (u16, u16) {
     (time, date)
 }
 
+/// `export_all_to` 默认产物名（`logs-<时间戳>.zip`，仅日志根目录）。
+fn is_exported_archive(rel: &str) -> bool {
+    match rel.strip_prefix("logs-") {
+        Some(name) => name.ends_with(".zip") && !name.contains('/'),
+        None => false,
+    }
+}
+
 /// Recursively read every file under `dir` into memory with a `/`-relative name.
 fn collect_zip_files(dir: &Path) -> IoResult<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::new();
@@ -580,6 +606,10 @@ fn collect_zip_files(dir: &Path) -> IoResult<Vec<(String, Vec<u8>)>> {
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .replace('\\', "/");
+            // 自动导出的归档就落在 logs 目录里：不能再打包进下一份导出，否则每导一次翻倍
+            if is_exported_archive(&rel) {
+                continue;
+            }
             if !rel.is_empty() {
                 out.push((rel, std::fs::read(&p)?));
             }
@@ -674,6 +704,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qomicex-log-gzip-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn build_zip_skips_previously_exported_archives() {
+        // 默认导出写到 logs 目录里；打包时必须跳过这些归档，否则每导一次翻倍。
+        let dir = temp_dir();
+        std::fs::write(dir.join("a.log"), b"log").unwrap();
+        std::fs::write(dir.join("logs-20260101-000000.zip"), b"old").unwrap();
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("nested").join("logs-nested.zip"), b"keep").unwrap();
+
+        let zip = build_zip(&dir).unwrap();
+        let raw = String::from_utf8_lossy(&zip);
+        assert!(raw.contains("a.log"));
+        assert!(
+            !raw.contains("logs-20260101-000000.zip"),
+            "导出的归档被再次打包"
+        );
+        // 只在日志根目录排除：嵌套目录里的同名文件不是本端点产物
+        assert!(raw.contains("nested/logs-nested.zip"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
