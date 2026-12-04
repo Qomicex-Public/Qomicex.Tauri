@@ -72,6 +72,8 @@ pub fn protect(text: &str) -> (String, HashMap<String, String>) {
             next.push_str(&key);
             rest = &tail[end..];
         } else {
+            // 普通 `<` 不是标签：它前面的正文也要保留（`a < b` 不能丢掉 `a `）
+            next.push_str(&rest[..rel]);
             next.push_str(&tail[..1]);
             rest = &tail[1..];
         }
@@ -144,7 +146,9 @@ fn protect_markdown(
     let mut search_from = 0usize;
     while let Some(rel) = rest[search_from..].find(prefix) {
         let abs = search_from + rel;
-        if prefix == "[" && abs > 0 && &rest[abs - 1..abs] == "!" {
+        // 前一字符必须是 `!` 才算图片。用字符判断，`rest[abs - 1..abs]` 会切在
+        // 多字节字符中间 panic（`中[x](url)`）。
+        if prefix == "[" && abs > 0 && rest[..abs].ends_with('!') {
             // 链接正则 `(?<!!)\[` —— 图片已被保护，跳过已占位的 `![...]`
             let end = rest[abs..]
                 .find(']')
@@ -404,5 +408,13 @@ mod tests {
         let cn = "中文正文".repeat(32);
         let (out, _) = protect(&format!("{cn}<b>x</b>"));
         assert!(out.starts_with(&cn), "多字节正文被破坏: {out}");
+
+        // 非标签的 `<` 前的正文同样不能丢（`a < b`）
+        let (out, _) = protect("a < b <b>x</b>");
+        assert!(out.starts_with("a < b "), "非标签 < 前正文丢失: {out}");
+
+        // 中文紧贴 Markdown 链接：上一字符检查必须按字符边界
+        let (out, _) = protect("中[x](https://example.com)<b>1</b>");
+        assert!(out.starts_with('中'), "多字节前缀被破坏: {out}");
     }
 }
