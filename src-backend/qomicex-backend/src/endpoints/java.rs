@@ -362,7 +362,11 @@ impl JavaRuntimeStore {
     }
 
     /// 写扫描缓存：与旧缓存合并，一次 Quick 扫描不会抹掉之前深扫的结果。
+    ///
+    /// 与自定义列表共用 `file_lock`：并发扫描是读-改-写，不串行会互相覆盖。
+    /// 写临时文件再 rename，避免读取方看到半份 JSON。
     fn save_scan_cache(&self, scanned: &[JavaRuntimeDto]) {
+        let _guard = self.file_lock.lock().unwrap();
         let mut merged: Vec<JavaRuntimeDto> = Vec::new();
         for r in scanned.iter().filter(|r| r.state == "Valid") {
             push_unique_runtime(&mut merged, r.clone());
@@ -371,8 +375,13 @@ impl JavaRuntimeStore {
             push_unique_runtime(&mut merged, r);
         }
         merged.truncate(SCAN_CACHE_LIMIT);
-        if let Ok(json) = serde_json::to_string(&merged) {
-            let _ = std::fs::write(self.scan_cache_path(), json);
+        let Ok(json) = serde_json::to_string(&merged) else {
+            return;
+        };
+        let path = self.scan_cache_path();
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_err() || std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 
@@ -1363,11 +1372,17 @@ fn path_eq(a: &str, b: &str) -> bool {
     }
 }
 
-/// 缓存条目只有路径仍存在才算可用：Java 被卸载后继续推荐会让启动直接失败。
+/// 缓存条目只有路径仍存在、且实际大版本仍与记录一致才算可用：
+/// Java 被卸载后继续推荐会让启动直接失败，原地升级（25 → 21）后版本号会撒谎。
+/// 读不到 `release`（部分精简 JRE）时保留记录值，不做猜测。
 fn usable_scan_cache_entries(entries: Vec<JavaRuntimeDto>) -> Vec<JavaRuntimeDto> {
     entries
         .into_iter()
         .filter(|e| e.state == "Valid" && Path::new(&e.path).is_file())
+        .filter(|e| match java_major_from_path(Path::new(&e.path)) {
+            Some(major) => major == e.major_version,
+            None => true,
+        })
         .collect()
 }
 
@@ -1851,5 +1866,25 @@ mod tests {
         push_unique_runtime(&mut list, cached_dto("/opt/jdk/bin/java", "Valid"));
         push_unique_runtime(&mut list, cached_dto("/opt/jdk/bin/java", "Valid"));
         assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn scan_cache_drops_entries_whose_actual_major_changed() {
+        // 原地替换 JDK（25 → 21）后路径不变、缓存里的 majorVersion 会撒谎。
+        let root =
+            std::env::temp_dir().join(format!("qomicex-java-cache-major-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let exe = root.join("bin").join("java");
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(root.join("release"), "JAVA_VERSION=\"17.0.9\"\n").unwrap();
+
+        // cached_dto 记录的是 21，实际 release 已是 17
+        let entries = usable_scan_cache_entries(vec![cached_dto(&exe.to_string_lossy(), "Valid")]);
+        assert!(
+            entries.is_empty(),
+            "版本已变的缓存条目仍在推荐: {entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

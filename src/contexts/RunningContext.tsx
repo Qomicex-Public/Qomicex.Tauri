@@ -7,7 +7,7 @@ import { launchInstance as apiLaunchInstance, getLaunchProgress, cancelLaunch as
 import type { LaunchInstanceOptions } from '../api/instance.ts'
 import { getSettings } from '../api/settings.ts'
 import { resolveGameWindowArgs } from '../lib/gameWindow.ts'
-import { getJavaRequirement, searchJava, getJavaDownloadCatalog, startJavaDownload, getJavaDownloadProgress, cancelJavaDownload } from '../api/java.ts'
+import { getJavaRequirement, getJavaList, getJavaDownloadCatalog, startJavaDownload, getJavaDownloadProgress, cancelJavaDownload } from '../api/java.ts'
 import { getProcessResourceUsage } from '../api/system.ts'
 import { ApiError } from '../api/client.ts'
 import { analyzeCrash } from '../api/crashDiagnostics.ts'
@@ -246,7 +246,9 @@ export function RunningProvider({ children }: { children: ReactNode }) {
         return required === 8 ? major === 8 : major >= required
       })
 
-    let runtimes = await searchJava('quick').catch(() => [])
+    // 预检必须用合并列表（`/java/list`）：后端启动选 Java 用的就是它，含深扫缓存
+    // 与下载目录。用 `/java/search` 看不到缓存条目，会为了一个已经扫到的 Java 白下载。
+    let runtimes = await getJavaList('quick').catch(() => [])
     if (hasMatch(runtimes)) return true
 
     setLaunchProgress({
@@ -285,9 +287,12 @@ export function RunningProvider({ children }: { children: ReactNode }) {
         if (p.status === 'completed') break
         if (p.status === 'failed' || p.status === 'cancelled') throw new Error(p.status)
       }
-      runtimes = await searchJava('quick').catch(() => [])
+      // 下载期间用户取消了启动：不能再往下走，否则会先起进程再补救取消
+      if (launchSeqRef.current.get(id) !== seq) return false
+      runtimes = await getJavaList('quick').catch(() => [])
       if (!hasMatch(runtimes)) throw new Error('not registered')
     } catch {
+      if (launchSeqRef.current.get(id) !== seq) return false
       // 下载失败：警告后继续尝试启动（后端会推荐替代运行时或报错）
       notifyRef.current?.(tRef.current('running.javaAutoDownloadFailed', { version: required }), 'warning')
     }
