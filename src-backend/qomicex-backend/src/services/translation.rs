@@ -68,7 +68,7 @@ pub fn protect(text: &str) -> (String, HashMap<String, String>) {
             let key = format!("ZMTAG{index:04}");
             index += 1;
             map.insert(key.clone(), tail[..end].to_string());
-            next.push_str(&tail[..rel]);
+            next.push_str(&rest[..rel]);
             next.push_str(&key);
             rest = &tail[end..];
         } else {
@@ -382,5 +382,27 @@ pub fn create_provider(provider: &str, bing_api_key: Option<String>) -> Translat
         "google" => TranslationProvider::Google,
         "bing" => TranslationProvider::Bing(bing_api_key),
         _ => TranslationProvider::MyMemory,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protect_keeps_text_before_html_tags() {
+        // issue #426 日志：这里以「end byte index 4977 is out of bounds」panic 打死
+        // worker。`tail[..rel]` 取的是「标签之后的部分」的前 rel 字节——前缀比剩余
+        // 部分长时越界，短时又把正文替换成标签开头几个字符。
+        let padded = "x".repeat(64);
+        let (out, map) = protect(&format!("{padded}<details>body</details>"));
+        assert!(out.starts_with(&padded), "标签前正文丢失: {out}");
+        assert!(out.contains("body"), "标签间正文丢失: {out}");
+        assert_eq!(map.len(), 2, "两个标签都应被保护: {map:?}");
+
+        // 多字节正文（中文）：字节下标必须是字符边界，否则会 panic 在切分处
+        let cn = "中文正文".repeat(32);
+        let (out, _) = protect(&format!("{cn}<b>x</b>"));
+        assert!(out.starts_with(&cn), "多字节正文被破坏: {out}");
     }
 }
