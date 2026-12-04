@@ -49,22 +49,57 @@ find "$LIB_ROOT" -name 'libwayland-*.so*' -print -delete
 # 捆绑的 libgstreamer 编译期插件目录是构建机的 /usr/lib/<multiarch>/gstreamer-1.0，
 # 在 Arch/Fedora 上不存在 → WebKit 找不到 appsink/autoaudiosink，媒体管线建不出来，
 # WebProcess 在 g_signal_connect_data 拿到 NULL 后挂死（视频背景/预览卡死）。
-# 这里把构建机的插件与扫描器一起打进去，并用 apprun hook 指向 AppImage 内部。
+# 这里把构建机的插件、编解码依赖与扫描器一起打进去，并用 apprun hook 指向包内。
 GST_PLUGIN_SRC=$(ls -d /usr/lib/*-linux-gnu/gstreamer-1.0 2>/dev/null | head -1 || true)
 if [ -n "${GST_PLUGIN_SRC:-}" ] && [ -d "$GST_PLUGIN_SRC" ]; then
+  MULTIARCH_DIR="$(dirname "$GST_PLUGIN_SRC")"
   mkdir -p "$LIB_ROOT/gstreamer-1.0"
   cp -a "$GST_PLUGIN_SRC"/libgst*.so "$LIB_ROOT/gstreamer-1.0/"
-  SCANNER_DIR="$(dirname "$GST_PLUGIN_SRC")/gstreamer1.0"
-  if [ -x "$SCANNER_DIR/gst-plugin-scanner" ]; then
+  # 插件自身依赖的编解码库（libgstlibav.so → libavcodec 等）不属于系统基础库，
+  # 不一起打包的话目标机上插件加载失败，H.264 仍然解不了。
+  for pattern in \
+    'libavcodec*.so*' 'libavformat*.so*' 'libavutil*.so*' \
+    'libswscale*.so*' 'libswresample*.so*' \
+    'libx264*.so*' 'libx265*.so*' 'libvpx*.so*' 'libdav1d*.so*' 'libaom*.so*' \
+    'libopus*.so*' 'libvorbis*.so*'; do
+    for lib in "$MULTIARCH_DIR"/$pattern; do
+      [ -e "$lib" ] || continue
+      cp -a "$lib" "$LIB_ROOT/"
+    done
+  done
+  # 扫描器目录在不同 Ubuntu 版本有两层/三层两种布局
+  SCANNER=""
+  for candidate in \
+    "$MULTIARCH_DIR/gstreamer1.0/gst-plugin-scanner" \
+    "$MULTIARCH_DIR/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"; do
+    if [ -x "$candidate" ]; then
+      SCANNER="$candidate"
+      break
+    fi
+  done
+  if [ -n "$SCANNER" ]; then
     mkdir -p "$LIB_ROOT/gstreamer1.0"
-    cp -a "$SCANNER_DIR/gst-plugin-scanner" "$LIB_ROOT/gstreamer1.0/"
+    cp -a "$SCANNER" "$LIB_ROOT/gstreamer1.0/gst-plugin-scanner"
   fi
-  cat > "$WORK/extract/squashfs-root/apprun-hooks/99-qomicex-gstreamer.sh" <<'GSTEOF'
-# 用 AppImage 自带的 GStreamer 插件（宿主可能没有对应目录或版本不匹配）
-export GST_PLUGIN_SYSTEM_PATH_1_0="$APPDIR/usr/lib/gstreamer-1.0"
-export GST_PLUGIN_SYSTEM_PATH="$APPDIR/usr/lib/gstreamer-1.0"
-GSTEOF
+  {
+    echo '# 用 AppImage 自带的 GStreamer 插件（宿主可能没有对应目录或版本不匹配）'
+    echo 'export GST_PLUGIN_SYSTEM_PATH_1_0="$APPDIR/usr/lib/gstreamer-1.0"'
+    echo 'export GST_PLUGIN_SYSTEM_PATH="$APPDIR/usr/lib/gstreamer-1.0"'
+    if [ -n "$SCANNER" ]; then
+      echo 'export GST_PLUGIN_SCANNER_1_0="$APPDIR/usr/lib/gstreamer1.0/gst-plugin-scanner"'
+      echo 'export GST_PLUGIN_SCANNER="$APPDIR/usr/lib/gstreamer1.0/gst-plugin-scanner"'
+    fi
+  } > "$WORK/extract/squashfs-root/apprun-hooks/99-qomicex-gstreamer.sh"
   echo "fix-appimage: bundled $(find "$LIB_ROOT/gstreamer-1.0" -name 'libgst*.so' | wc -l) gstreamer plugins"
+  # 打了 libgstlibav 却没带 libav* 依赖是最容易漏的一种，直接判失败
+  if [ -e "$LIB_ROOT/gstreamer-1.0/libgstlibav.so" ]; then
+    for need in libavcodec libavformat libavutil libswscale libswresample; do
+      if ! find "$LIB_ROOT" -maxdepth 1 -name "$need.so*" -print -quit | grep -q .; then
+        echo "fix-appimage: libgstlibav.so bundled but $need is missing" >&2
+        exit 1
+      fi
+    done
+  fi
 else
   echo "fix-appimage: no gstreamer plugin dir on this host; video playback will depend on the system plugins" >&2
 fi
