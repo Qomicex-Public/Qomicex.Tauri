@@ -45,6 +45,30 @@ if [ -z "$(find "$LIB_ROOT" -name 'libwayland-*.so*' -print -quit)" ]; then
 fi
 find "$LIB_ROOT" -name 'libwayland-*.so*' -print -delete
 
+# GStreamer 插件：Tauri 只把 libgstreamer/libgstapp 等库打进 AppImage，**不含插件**。
+# 捆绑的 libgstreamer 编译期插件目录是构建机的 /usr/lib/<multiarch>/gstreamer-1.0，
+# 在 Arch/Fedora 上不存在 → WebKit 找不到 appsink/autoaudiosink，媒体管线建不出来，
+# WebProcess 在 g_signal_connect_data 拿到 NULL 后挂死（视频背景/预览卡死）。
+# 这里把构建机的插件与扫描器一起打进去，并用 apprun hook 指向 AppImage 内部。
+GST_PLUGIN_SRC=$(ls -d /usr/lib/*-linux-gnu/gstreamer-1.0 2>/dev/null | head -1 || true)
+if [ -n "${GST_PLUGIN_SRC:-}" ] && [ -d "$GST_PLUGIN_SRC" ]; then
+  mkdir -p "$LIB_ROOT/gstreamer-1.0"
+  cp -a "$GST_PLUGIN_SRC"/libgst*.so "$LIB_ROOT/gstreamer-1.0/"
+  SCANNER_DIR="$(dirname "$GST_PLUGIN_SRC")/gstreamer1.0"
+  if [ -x "$SCANNER_DIR/gst-plugin-scanner" ]; then
+    mkdir -p "$LIB_ROOT/gstreamer1.0"
+    cp -a "$SCANNER_DIR/gst-plugin-scanner" "$LIB_ROOT/gstreamer1.0/"
+  fi
+  cat > "$WORK/extract/squashfs-root/apprun-hooks/99-qomicex-gstreamer.sh" <<'GSTEOF'
+# 用 AppImage 自带的 GStreamer 插件（宿主可能没有对应目录或版本不匹配）
+export GST_PLUGIN_SYSTEM_PATH_1_0="$APPDIR/usr/lib/gstreamer-1.0"
+export GST_PLUGIN_SYSTEM_PATH="$APPDIR/usr/lib/gstreamer-1.0"
+GSTEOF
+  echo "fix-appimage: bundled $(find "$LIB_ROOT/gstreamer-1.0" -name 'libgst*.so' | wc -l) gstreamer plugins"
+else
+  echo "fix-appimage: no gstreamer plugin dir on this host; video playback will depend on the system plugins" >&2
+fi
+
 case "$ARCH" in
 x86_64)
   TOOL_ASSET=appimagetool-x86_64.AppImage

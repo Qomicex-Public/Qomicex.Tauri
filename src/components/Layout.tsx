@@ -21,6 +21,7 @@ import { setThemeBackground } from '../lib/themeColor.ts'
 import { applyScrollContainment } from '@qomicex/plugin-ui'
 import { useGlassRepaint } from '../hooks/useGlassRepaint.ts'
 import { logWarn } from '../lib/frontendLog.ts'
+import { MEDIA_PLAYBACK_SUPPORTED } from '../lib/mediaSupport.ts'
 
 /** 动图关闭时用 canvas 截取首帧静态渲染（GIF/APNG/WebP 无原生停帧能力）。
     跨源图片 drawImage 合法（仅读取像素受限），故无需 crossOrigin。 */
@@ -217,8 +218,9 @@ export default function Layout() {
   // 渲染背景：静态图恒显示；视频仅在「播放视频」开启时显示（关闭则不渲染，仅留遮罩底色）；
   // 动图在「播放动图」开启时显示，关闭时用 canvas 截首帧静态渲染。
   // 解码失败（宿主缺编解码器 / 文件损坏）后不再挂载，避免 <video> 反复重试。
+  // 媒体后端整体不可用时不挂任何视频：WebKit 建管线失败会挂死 WebProcess。
   const renderBg =
-    !(bgType === 'video' && bgFailed) &&
+    !(bgType === 'video' && (bgFailed || !MEDIA_PLAYBACK_SUPPORTED)) &&
     (bgType === 'image' || (bgType === 'video' && bgVideo) || bgType === 'animation')
 
   return (

@@ -46,6 +46,7 @@ import { cn } from '../lib/utils.ts'
 import { normalizeHex, THEME_COLOR_MODE_BACKGROUND } from '../lib/themeColor.ts'
 import { applySettingsToDom } from '../lib/applySettingsToDom.ts'
 import { logError, logWarn } from '../lib/frontendLog.ts'
+import { MEDIA_PLAYBACK_SUPPORTED } from '../lib/mediaSupport.ts'
 import type { SystemInfo, JavaDownloadVendorInfo, DownloadTask } from '../types/index.ts'
 import {
   addCustomJavaRuntime,
@@ -275,6 +276,14 @@ function BackgroundPreview({ name, url, generation, index, className }: { name: 
   useEffect(() => { setVideoFailed(false) }, [url, generation])
 
   if (kind === 'video') {
+    // 宿主没有可用的媒体后端时不挂解码器：WebKit 建管线失败会挂死整个窗口
+    if (!MEDIA_PLAYBACK_SUPPORTED) {
+      return (
+        <div className={cn('relative flex items-center justify-center bg-muted/40', className)}>
+          <Film className="h-4 w-4 text-muted-foreground" />
+        </div>
+      )
+    }
     // 首帧缩略图直接由 <video> 渲染（`#t=0.1` 强制定位到第一帧，部分引擎
     // preload=metadata 下会黑屏）。这是唯一能把视频与视频区分开的信息，
     // 只做静态首帧，不自动播放；解码失败才退回图标。
