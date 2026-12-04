@@ -387,25 +387,32 @@ async fn get_background(
     let bytes = std::fs::read(&path)?;
     let total = bytes.len() as u64;
     let mime = background_content_type(&name);
-    // `<video>` 会先发 `Range: bytes=0-`，忽略 Range 就得整份 200 响应，
-    // loop/seek 每次都重下整个文件（issue #426）。
-    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    let Some(spec) = range else {
+    let full = |bytes: Vec<u8>| {
         let mut resp = (StatusCode::OK, bytes).into_response();
         resp.headers_mut()
             .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
         resp.headers_mut()
             .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-        return Ok(resp);
+        resp
     };
-    let Some((start, end)) = parse_range(spec, total) else {
-        let mut resp = (StatusCode::RANGE_NOT_SATISFIABLE, "").into_response();
-        resp.headers_mut().insert(
-            header::CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes */{total}"))
-                .unwrap_or_else(|_| HeaderValue::from_static("bytes */*")),
-        );
-        return Ok(resp);
+    // `<video>` 会先发 `Range: bytes=0-`，忽略 Range 就得整份 200 响应，
+    // loop/seek 每次都重下整个文件（issue #426）。
+    let Some(spec) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        return Ok(full(bytes));
+    };
+    let (start, end) = match parse_range(spec, total) {
+        // 单位不认识：按 RFC 7233 §3.1 忽略整个 Range 头，返回完整 200
+        RangeSpec::Ignore => return Ok(full(bytes)),
+        RangeSpec::Unsatisfiable => {
+            let mut resp = (StatusCode::RANGE_NOT_SATISFIABLE, "").into_response();
+            resp.headers_mut().insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes */{total}"))
+                    .unwrap_or_else(|_| HeaderValue::from_static("bytes */*")),
+            );
+            return Ok(resp);
+        }
+        RangeSpec::Bytes(start, end) => (start, end),
     };
     let slice = bytes[start as usize..=end as usize].to_vec();
     let mut resp = (StatusCode::PARTIAL_CONTENT, slice).into_response();
@@ -421,34 +428,59 @@ async fn get_background(
     Ok(resp)
 }
 
-/// 解析单段 `Range: bytes=a-b`，返回闭区间。多段只取第一段；语法错误或越界 → `None`（416）。
-fn parse_range(spec: &str, total: u64) -> Option<(u64, u64)> {
+/// 单段 `Range` 的解析结果。
+#[derive(Debug, PartialEq)]
+enum RangeSpec {
+    /// 单位不认识 / 头无法解释：按 RFC 7233 忽略 Range，返回完整 200。
+    Ignore,
+    /// 单位是 `bytes` 但范围越界：416。
+    Unsatisfiable,
+    /// 闭区间。
+    Bytes(u64, u64),
+}
+
+/// 解析单段 `Range: bytes=a-b`。多段只取第一段。单位大小写不敏感。
+fn parse_range(spec: &str, total: u64) -> RangeSpec {
+    let Some((unit, value)) = spec.trim().split_once('=') else {
+        return RangeSpec::Ignore;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return RangeSpec::Ignore;
+    }
     if total == 0 {
-        return None;
+        return RangeSpec::Unsatisfiable;
     }
-    let spec = spec.trim().strip_prefix("bytes=")?;
-    let first = spec.split(',').next()?.trim();
-    let (a, b) = first.split_once('-')?;
+    let first = value.split(',').next().unwrap_or("").trim();
+    let Some((a, b)) = first.split_once('-') else {
+        return RangeSpec::Unsatisfiable;
+    };
     if a.is_empty() {
-        let n: u64 = b.parse().ok()?;
+        let Ok(n) = b.parse::<u64>() else {
+            return RangeSpec::Unsatisfiable;
+        };
         if n == 0 {
-            return None;
+            return RangeSpec::Unsatisfiable;
         }
-        return Some((total.saturating_sub(n), total - 1));
+        return RangeSpec::Bytes(total.saturating_sub(n), total - 1);
     }
-    let start: u64 = a.parse().ok()?;
+    let Ok(start) = a.parse::<u64>() else {
+        return RangeSpec::Unsatisfiable;
+    };
     if start >= total {
-        return None;
+        return RangeSpec::Unsatisfiable;
     }
     let end = if b.is_empty() {
         total - 1
     } else {
-        b.parse::<u64>().ok()?.min(total - 1)
+        match b.parse::<u64>() {
+            Ok(end) => end.min(total - 1),
+            Err(_) => return RangeSpec::Unsatisfiable,
+        }
     };
     if end < start {
-        return None;
+        return RangeSpec::Unsatisfiable;
     }
-    Some((start, end))
+    RangeSpec::Bytes(start, end)
 }
 
 /// 按扩展名返回背景资源的 MIME 类型。支持静态图片、动图（GIF/APNG/动态 WebP）
@@ -896,15 +928,20 @@ mod tests {
 
     #[test]
     fn parse_range_handles_open_closed_suffix_and_invalid() {
-        assert_eq!(parse_range("bytes=0-", 100), Some((0, 99)));
-        assert_eq!(parse_range("bytes=10-19", 100), Some((10, 19)));
-        assert_eq!(parse_range("bytes=90-200", 100), Some((90, 99)));
-        assert_eq!(parse_range("bytes=-10", 100), Some((90, 99)));
-        assert_eq!(parse_range("bytes=-0", 100), None);
-        assert_eq!(parse_range("bytes=100-", 100), None);
-        assert_eq!(parse_range("bytes=9-1", 100), None);
-        assert_eq!(parse_range("bytes=abc", 100), None);
-        assert_eq!(parse_range("items=0-1", 100), None);
-        assert_eq!(parse_range("bytes=0-", 0), None);
+        assert_eq!(parse_range("bytes=0-", 100), RangeSpec::Bytes(0, 99));
+        assert_eq!(parse_range("bytes=10-19", 100), RangeSpec::Bytes(10, 19));
+        assert_eq!(parse_range("bytes=90-200", 100), RangeSpec::Bytes(90, 99));
+        assert_eq!(parse_range("bytes=-10", 100), RangeSpec::Bytes(90, 99));
+        // 单位大小写不敏感（RFC 7233 的 range-unit 是大小写不敏感的 token）
+        assert_eq!(parse_range("Bytes=10-19", 100), RangeSpec::Bytes(10, 19));
+        // 不认识的单位：忽略整个 Range 头，交给调用方回 200
+        assert_eq!(parse_range("items=0-1", 100), RangeSpec::Ignore);
+        assert_eq!(parse_range("bytes", 100), RangeSpec::Ignore);
+        // 语法错误 / 越界：416
+        assert_eq!(parse_range("bytes=-0", 100), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range("bytes=100-", 100), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range("bytes=9-1", 100), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range("bytes=abc", 100), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range("bytes=0-", 0), RangeSpec::Unsatisfiable);
     }
 }

@@ -898,27 +898,43 @@ export default function Settings() {
   // 锚点滚动用：loadedRef 是给同步 handler 用的，effect 需要能触发重跑的状态
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [backgrounds, setBackgrounds] = useState<string[]>([])
+  const [backgroundsLoaded, setBackgroundsLoaded] = useState(false)
+  const bgRequestRef = useRef(0)
   const [fontList, setFontList] = useState<string[]>([])
+
+  // 背景列表只有一个加载入口：初始加载与「刷新」按钮共用。
+  // 请求序号丢弃迟到响应，避免旧列表覆盖刚刷新出来的结果。
+  const loadBackgrounds = useCallback(async () => {
+    const seq = ++bgRequestRef.current
+    try {
+      const list = await get<string[]>('/settings/backgrounds')
+      if (seq !== bgRequestRef.current) return
+      setBackgrounds(list)
+      setBackgroundsLoaded(true)
+    } catch {
+      // 读取失败保持现状：失败不等于「列表里没有这个文件」，不能据此清设置
+    }
+  }, [])
 
   useEffect(() => {
     apiLoadSettings().then((s) => {
       setSettings(s)
       loadedRef.current = true
     }).catch(() => {}).finally(() => setSettingsLoaded(true))
-    get<string[]>('/settings/backgrounds').then(setBackgrounds).catch(() => {})
+    void loadBackgrounds()
     getSystemFonts().then(setFontList).catch(() => {})
-  }, [])
+  }, [loadBackgrounds])
 
   // 背景文件被改名/删除后，设置里仍留着旧文件名：每次启动都 404、背景一片空白（issue #426）。
-  // 列表加载成功且当前名字不在其中时清空，让用户重新选，而不是永远指向不存在的文件。
+  // 只有列表**加载成功**（哪怕是空列表）且当前名字不在其中时才清空；加载失败保留原设置。
   useEffect(() => {
-    if (!settingsLoaded || backgrounds.length === 0) return
+    if (!settingsLoaded || !backgroundsLoaded) return
     const current = settingsRef.current.backgroundImage
     if (!current || current === 'random' || backgrounds.includes(current)) return
     const next = { ...settingsRef.current, backgroundImage: '' }
     setSettings(next)
     saveSettings(next)
-  }, [settingsLoaded, backgrounds])
+  }, [settingsLoaded, backgroundsLoaded, backgrounds])
 
   useEffect(() => {
     if (category === 'about') {
@@ -2572,7 +2588,7 @@ export default function Settings() {
                 <div className="space-y-2 px-4 py-3">
                   <div className="flex items-center justify-between">
                     <Label>{t('settings.appearance.backgroundImage')}</Label>
-                    <Button variant="ghost" size="sm" onClick={() => get<string[]>('/settings/backgrounds').then(setBackgrounds).catch(() => {})}>
+                    <Button variant="ghost" size="sm" onClick={() => void loadBackgrounds()}>
                       <RotateCw className="h-3 w-3" />
                     </Button>
                   </div>
