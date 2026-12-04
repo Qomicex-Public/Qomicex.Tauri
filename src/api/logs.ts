@@ -15,20 +15,18 @@ export function listLogs(): Promise<LogEntry[]> {
   return get<LogEntry[]>('/logs')
 }
 
-export function getExportUrl(path: string): string {
-  return `${API_BASE}/logs/export?path=${btoa(path)}`
-}
-
 export function exportLogTo(path: string, dest: string): Promise<{ path: string }> {
   return post('/logs/export-to', { path, dest })
 }
 
-export function exportAllLogsTo(dest: string): Promise<{ path: string }> {
-  return post('/logs/export-all-to', { dest })
-}
-
-export function getExportAllUrl(): string {
-  return `${API_BASE}/logs/export-all`
+/**
+ * 打包导出整个日志目录。
+ *
+ * 不传 `dest` 时由后端写到 `{logs}/logs-<时间戳>.zip` 并返回实际路径——Linux 上
+ * `save()` 依赖 xdg-desktop-portal，门户不可用时对话框根本不出现（issue #426）。
+ */
+export function exportAllLogsTo(dest?: string): Promise<{ path: string }> {
+  return post('/logs/export-all-to', dest ? { dest } : {})
 }
 
 export function deleteLog(path: string): Promise<void> {

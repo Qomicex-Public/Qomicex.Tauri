@@ -930,10 +930,18 @@ Yggdrasil.MinecraftToken.Create Yggdrasil.Server.Join`。
 
 ### POST `/api/logs/export-all-to`
 
-打包所有日志到指定路径。
+打包所有日志为 zip。
+
+`dest` 可选：省略（或传空串）时后端写到 `{数据目录}/logs/logs-<时间戳>.zip`
+（毫秒精度，排他创建），并在响应的 `path` 里返回实际写入位置；传 `dest` 时
+写入该路径（覆盖同名文件）。自动导出的归档不会再被打进后续导出包。
 
 ```json
 { "dest": "C:\\logs.zip" }
+```
+
+```json
+{ "path": "C:\\Users\\me\\AppData\\Local\\qomicex-launcher\\logs\\logs-20261204-162157577.zip" }
 ```
 
 ### GET `/api/logs/export-all`
@@ -1843,7 +1851,9 @@ data: [plugin:com.example.demo:info] hello
 
 ### GET `/api/settings/backgrounds/{name}`
 
-获取背景图片（image/png）。
+获取背景资源。按扩展名返回 MIME（图片 / 视频，含 `video/x-matroska`）；
+支持单段 `Range`（`bytes`，大小写不敏感）→ `206 + Content-Range`，
+越界 → `416`，不认识的单位忽略 Range 返回完整 `200`。
 
 ### GET `/api/settings/download-sources/ping`
 

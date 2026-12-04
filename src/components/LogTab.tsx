@@ -14,9 +14,10 @@ import { cn } from '../lib/utils.ts'
 import { useMessageBox } from './ui'
 import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
 import {
-  listLogs, getExportUrl, getExportAllUrl, exportLogTo, exportAllLogsTo, deleteLog, openLog, openLogDir, getLogContent,
+  listLogs, exportLogTo, exportAllLogsTo, deleteLog, openLog, openLogDir, getLogContent,
 } from '../api/logs.ts'
 import type { LogEntry, LogContent } from '../api/logs.ts'
+import { logError } from '../lib/frontendLog.ts'
 import { save } from '@tauri-apps/plugin-dialog'
 import { SettingSection } from './settings/SettingRow.tsx'
 import { useI18n } from '../i18n/index.tsx'
@@ -54,6 +55,7 @@ export default function LogTab() {
   const [previewSearch, setPreviewSearch] = useState('')
   const [previewLevel, setPreviewLevel] = useState<'all' | 'ERROR' | 'WARN' | 'INFO'>('all')
   const [previewExpanded, setPreviewExpanded] = useState(false)
+  const logsRequestRef = useRef(0)
   const previewRef = useRef<HTMLDivElement>(null)
 
   const openPreview = useCallback(async (entry: LogEntry) => {
@@ -72,15 +74,19 @@ export default function LogTab() {
   }, [notify, t])
 
   const fetchLogs = useCallback(async () => {
+    // 序号丢弃迟到响应：导出后的刷新先返回、旧的列表请求后返回时，
+    // 不能让旧快照把刚导出的 zip 从列表里抹掉。
+    const seq = ++logsRequestRef.current
     setLoading(true)
     try {
-      setLogs(await listLogs())
+      const list = await listLogs()
+      if (seq === logsRequestRef.current) setLogs(list)
     } catch {
       notify(t('tools.logs.loadFailed'), 'error')
     } finally {
-      setLoading(false)
+      if (seq === logsRequestRef.current) setLoading(false)
     }
-  }, [notify])
+  }, [notify, t])
 
   useEffect(() => { fetchLogs() }, [fetchLogs])
 
@@ -103,25 +109,23 @@ export default function LogTab() {
       if (!dest) return
       await exportLogTo(entry.path, dest)
       notify(t('tools.logs.exportedTo', { dest }), 'success')
-    } catch {
-      const a = document.createElement('a')
-      a.href = getExportUrl(entry.path)
-      a.click()
-      notify(t('tools.logs.downloadStarted'), 'success')
+    } catch (e) {
+      // 不再退回 <a download>：WebKitGTK 不接管下载请求，点了没有任何反应（issue #426）
+      logError('tools.logs.export', e)
+      notify(t('common.failed'), 'error')
     }
   }
 
   const handleExportAll = async () => {
     try {
-      const dest = await save({ defaultPath: `logs-${Date.now()}.zip`, filters: [{ name: 'Zip', extensions: ['zip'] }] })
-      if (!dest) return
-      await exportAllLogsTo(dest)
-      notify(t('tools.logs.exportedTo', { dest }), 'success')
-    } catch {
-      const a = document.createElement('a')
-      a.href = getExportAllUrl()
-      a.click()
-      notify(t('tools.logs.downloadStarted'), 'success')
+      // 不弹保存对话框：Linux 上 save() 依赖 xdg-desktop-portal，门户不可用时点击
+      // 毫无反应（issue #426 录屏）。后端直接写到日志目录，成功后刷新列表即可看到。
+      const res = await exportAllLogsTo()
+      notify(t('tools.logs.exportedTo', { dest: res.path }), 'success')
+      fetchLogs()
+    } catch (e) {
+      logError('tools.logs.exportAll', e)
+      notify(t('common.failed'), 'error')
     }
   }
 
