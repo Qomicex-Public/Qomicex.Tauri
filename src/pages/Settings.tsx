@@ -241,11 +241,21 @@ function bgKind(name: string): 'video' | 'animation' | 'image' {
  * - 动图（GIF/APNG/WebP）：静态首帧 canvas，鼠标悬停时切换为 `<img>` 播放
  * - 静态图：直接 `<img>`
  */
-function BackgroundPreview({ name, url, generation, className }: { name: string; url: string; generation: number; className?: string }) {
+function BackgroundPreview({ name, url, generation, index, className }: { name: string; url: string; generation: number; index: number; className?: string }) {
   const kind = bgKind(name)
   const [hover, setHover] = useState(false)
   const [videoFailed, setVideoFailed] = useState(false)
+  // 缩略图错峰挂载：一次创建 N 个视频解码管线会在弱机上把 WebView 顶住，
+  // 按索引每个隔 100ms 挂一个（最多错开 2s）。
+  const [armed, setArmed] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+
+  useEffect(() => {
+    if (kind !== 'video') return
+    setArmed(false)
+    const timer = setTimeout(() => setArmed(true), Math.min(index, 20) * 100)
+    return () => clearTimeout(timer)
+  }, [kind, url, generation, index])
 
   useEffect(() => {
     if (kind !== 'animation') return
@@ -265,25 +275,23 @@ function BackgroundPreview({ name, url, generation, className }: { name: string;
   useEffect(() => { setVideoFailed(false) }, [url, generation])
 
   if (kind === 'video') {
+    // 首帧缩略图直接由 <video> 渲染（`#t=0.1` 强制定位到第一帧，部分引擎
+    // preload=metadata 下会黑屏）。这是唯一能把视频与视频区分开的信息，
+    // 只做静态首帧，不自动播放；解码失败才退回图标。
     return (
-      <div
-        className={cn('relative flex items-center justify-center bg-muted/40', className)}
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => setHover(false)}
-      >
-        <Film className="h-4 w-4 text-muted-foreground" />
-        {hover && !videoFailed && (
+      <div className={cn('relative flex items-center justify-center bg-muted/40', className)}>
+        <Film className="absolute h-4 w-4 text-muted-foreground" />
+        {armed && !videoFailed && (
           <video
-            src={url}
-            autoPlay
+            src={`${url}#t=0.1`}
             muted
-            loop
+            preload="metadata"
             playsInline
             onError={() => {
               setVideoFailed(true)
-              logWarn('appearance.background.preview', new Error('背景预览无法播放'), { name })
+              logWarn('appearance.background.preview', new Error('背景预览无法解码'), { name })
             }}
-            className="absolute inset-0 h-full w-full object-cover"
+            className="relative h-full w-full object-cover"
           />
         )}
       </div>
@@ -2589,7 +2597,7 @@ export default function Settings() {
                     {backgrounds.length === 0 ? (
                       <p className="w-full text-xs text-muted-foreground">{t('settings.appearance.noBackgrounds')}</p>
                     ) : (
-                      backgrounds.map((name) => (
+                      backgrounds.map((name, index) => (
                         <button
                           key={name}
                           onClick={() => {
@@ -2609,6 +2617,7 @@ export default function Settings() {
                             name={name}
                             url={`${API_BASE}/settings/backgrounds/${encodeURIComponent(name)}`}
                             generation={backgroundsGeneration}
+                            index={index}
                             className="h-full w-full object-cover transition-opacity group-hover:opacity-80"
                           />
                           <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/60 to-transparent px-1 pb-0.5 pt-3 text-[10px] leading-tight text-white">
