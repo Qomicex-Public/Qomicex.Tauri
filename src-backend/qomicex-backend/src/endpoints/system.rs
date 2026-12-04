@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -373,7 +373,10 @@ async fn list_backgrounds() -> ApiResult<Json<Vec<String>>> {
     Ok(Json(files))
 }
 
-async fn get_background(AxumPath(name): AxumPath<String>) -> ApiResult<Response> {
+async fn get_background(
+    AxumPath(name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Response> {
     let path = backgrounds_dir().join(&name);
     if !path.is_file() {
         return Err(ApiError::not_found(
@@ -382,16 +385,74 @@ async fn get_background(AxumPath(name): AxumPath<String>) -> ApiResult<Response>
         ));
     }
     let bytes = std::fs::read(&path)?;
-    Ok((
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, background_content_type(&name))],
-        bytes,
-    )
-        .into_response())
+    let total = bytes.len() as u64;
+    let mime = background_content_type(&name);
+    // `<video>` 会先发 `Range: bytes=0-`，忽略 Range 就得整份 200 响应，
+    // loop/seek 每次都重下整个文件（issue #426）。
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let Some(spec) = range else {
+        let mut resp = (StatusCode::OK, bytes).into_response();
+        resp.headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+        resp.headers_mut()
+            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        return Ok(resp);
+    };
+    let Some((start, end)) = parse_range(spec, total) else {
+        let mut resp = (StatusCode::RANGE_NOT_SATISFIABLE, "").into_response();
+        resp.headers_mut().insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes */{total}"))
+                .unwrap_or_else(|_| HeaderValue::from_static("bytes */*")),
+        );
+        return Ok(resp);
+    };
+    let slice = bytes[start as usize..=end as usize].to_vec();
+    let mut resp = (StatusCode::PARTIAL_CONTENT, slice).into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    resp.headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    resp.headers_mut().insert(
+        header::CONTENT_RANGE,
+        HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
+            .unwrap_or_else(|_| HeaderValue::from_static("bytes */*")),
+    );
+    Ok(resp)
+}
+
+/// 解析单段 `Range: bytes=a-b`，返回闭区间。多段只取第一段；语法错误或越界 → `None`（416）。
+fn parse_range(spec: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = spec.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (a, b) = first.split_once('-')?;
+    if a.is_empty() {
+        let n: u64 = b.parse().ok()?;
+        if n == 0 {
+            return None;
+        }
+        return Some((total.saturating_sub(n), total - 1));
+    }
+    let start: u64 = a.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if b.is_empty() {
+        total - 1
+    } else {
+        b.parse::<u64>().ok()?.min(total - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
 }
 
 /// 按扩展名返回背景资源的 MIME 类型。支持静态图片、动图（GIF/APNG/动态 WebP）
-/// 与视频（MP4/WebM）；未知扩展名回退 `application/octet-stream`。
+/// 与视频（MP4/WebM/MKV）；未知扩展名回退 `application/octet-stream`。
 fn background_content_type(name: &str) -> &'static str {
     let ext = std::path::Path::new(name)
         .extension()
@@ -409,6 +470,7 @@ fn background_content_type(name: &str) -> &'static str {
         "svg" => "image/svg+xml",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
         "ogv" | "ogg" => "video/ogg",
         "mov" => "video/quicktime",
         _ => "application/octet-stream",
@@ -822,5 +884,27 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert!(ensure_dir_for_open(&target).is_err());
         assert!(!root.exists(), "missing parent must not be recreated");
+    }
+
+    #[test]
+    fn background_content_type_serves_video_for_mkv() {
+        assert_eq!(background_content_type("a.mp4"), "video/mp4");
+        // issue #426：mkv 回退 octet-stream 时前端按图片渲染，视频永远加载不出来
+        assert_eq!(background_content_type("A.MKV"), "video/x-matroska");
+        assert_eq!(background_content_type("a.png"), "image/png");
+    }
+
+    #[test]
+    fn parse_range_handles_open_closed_suffix_and_invalid() {
+        assert_eq!(parse_range("bytes=0-", 100), Some((0, 99)));
+        assert_eq!(parse_range("bytes=10-19", 100), Some((10, 19)));
+        assert_eq!(parse_range("bytes=90-200", 100), Some((90, 99)));
+        assert_eq!(parse_range("bytes=-10", 100), Some((90, 99)));
+        assert_eq!(parse_range("bytes=-0", 100), None);
+        assert_eq!(parse_range("bytes=100-", 100), None);
+        assert_eq!(parse_range("bytes=9-1", 100), None);
+        assert_eq!(parse_range("bytes=abc", 100), None);
+        assert_eq!(parse_range("items=0-1", 100), None);
+        assert_eq!(parse_range("bytes=0-", 0), None);
     }
 }

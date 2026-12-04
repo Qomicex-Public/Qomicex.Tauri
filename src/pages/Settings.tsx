@@ -4,7 +4,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faGithub, faJava } from '@fortawesome/free-brands-svg-icons'
-import { ArrowUp, BookOpen, Boxes, Bot, Bug, Check, CheckCircle2, ChevronRight, Coffee, Database, Download, ExternalLink, FileText, Folder, FolderOpen, Globe, Heart, Image, Info, Key, Loader2, Minus, Monitor, Palette, Plus, Puzzle, Rocket, RotateCw, Scale, Search, Server, Settings as SettingsIcon, ShieldHalf, SlidersHorizontal, Tag, Trash2, TriangleAlert, Users, Zap } from 'lucide-react'
+import { ArrowUp, BookOpen, Boxes, Bot, Bug, Check, CheckCircle2, ChevronRight, Coffee, Database, Download, ExternalLink, FileText, Film, Folder, FolderOpen, Globe, Heart, Image, Info, Key, Loader2, Minus, Monitor, Palette, Plus, Puzzle, Rocket, RotateCw, Scale, Search, Server, Settings as SettingsIcon, ShieldHalf, SlidersHorizontal, Tag, Trash2, TriangleAlert, Users, Zap } from 'lucide-react'
 import { ArrowUp as ArrowUpData, ChevronDown as ChevronDownData, ChevronRight as ChevronRightData, RotateCw as RotateCwData, Search as SearchData, Trash2 as Trash2Data, Zap as ZapData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { CopyActionIcon } from '../components/CopyActionIcon.tsx'
@@ -45,7 +45,7 @@ import type { LangChoice } from '../i18n/lang.ts'
 import { cn } from '../lib/utils.ts'
 import { normalizeHex, THEME_COLOR_MODE_BACKGROUND } from '../lib/themeColor.ts'
 import { applySettingsToDom } from '../lib/applySettingsToDom.ts'
-import { logError } from '../lib/frontendLog.ts'
+import { logError, logWarn } from '../lib/frontendLog.ts'
 import type { SystemInfo, JavaDownloadVendorInfo, DownloadTask } from '../types/index.ts'
 import {
   addCustomJavaRuntime,
@@ -229,20 +229,22 @@ function saveSettings(settings: AppSettings, throwOnError = false): Promise<void
 /** 背景资源类型：按扩展名判定 */
 function bgKind(name: string): 'video' | 'animation' | 'image' {
   const ext = name.split('?')[0].split('.').pop()?.toLowerCase() ?? ''
-  if (['mp4', 'webm', 'ogv', 'ogg', 'mov'].includes(ext)) return 'video'
+  if (['mp4', 'webm', 'mkv', 'ogv', 'ogg', 'mov'].includes(ext)) return 'video'
   if (['gif', 'webp', 'apng'].includes(ext)) return 'animation'
   return 'image'
 }
 
 /**
  * 背景预览缩略图：
- * - 视频：`<video preload="metadata">` 显示首帧（浏览器自动渲染第一帧）
+ * - 视频：默认只画图标，鼠标悬停才挂 `<video>` 播放。列表里每个文件各挂一个解码器，
+ *   宿主媒体栈异常时会把整页卡死（issue #426：背景文件夹放一个 mp4 就进不了「外观」）。
  * - 动图（GIF/APNG/WebP）：静态首帧 canvas，鼠标悬停时切换为 `<img>` 播放
  * - 静态图：直接 `<img>`
  */
 function BackgroundPreview({ name, url, className }: { name: string; url: string; className?: string }) {
   const kind = bgKind(name)
   const [hover, setHover] = useState(false)
+  const [videoFailed, setVideoFailed] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
@@ -260,15 +262,28 @@ function BackgroundPreview({ name, url, className }: { name: string; url: string
   }, [kind, url])
 
   if (kind === 'video') {
-    // `#t=0.1` 片段强制解码定位到首帧，避免 preload=metadata 下部分引擎显示黑屏
     return (
-      <video
-        src={`${url}#t=0.1`}
-        muted
-        preload="metadata"
-        playsInline
-        className={className}
-      />
+      <div
+        className={cn('relative flex items-center justify-center bg-muted/40', className)}
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+      >
+        <Film className="h-4 w-4 text-muted-foreground" />
+        {hover && !videoFailed && (
+          <video
+            src={url}
+            autoPlay
+            muted
+            loop
+            playsInline
+            onError={() => {
+              setVideoFailed(true)
+              logWarn('appearance.background.preview', new Error('背景预览无法播放'), { name })
+            }}
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        )}
+      </div>
     )
   }
   if (kind === 'animation') {
@@ -893,6 +908,17 @@ export default function Settings() {
     get<string[]>('/settings/backgrounds').then(setBackgrounds).catch(() => {})
     getSystemFonts().then(setFontList).catch(() => {})
   }, [])
+
+  // 背景文件被改名/删除后，设置里仍留着旧文件名：每次启动都 404、背景一片空白（issue #426）。
+  // 列表加载成功且当前名字不在其中时清空，让用户重新选，而不是永远指向不存在的文件。
+  useEffect(() => {
+    if (!settingsLoaded || backgrounds.length === 0) return
+    const current = settingsRef.current.backgroundImage
+    if (!current || current === 'random' || backgrounds.includes(current)) return
+    const next = { ...settingsRef.current, backgroundImage: '' }
+    setSettings(next)
+    saveSettings(next)
+  }, [settingsLoaded, backgrounds])
 
   useEffect(() => {
     if (category === 'about') {

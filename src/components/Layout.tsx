@@ -20,6 +20,7 @@ import { useI18n } from '../i18n/index.tsx'
 import { setThemeBackground } from '../lib/themeColor.ts'
 import { applyScrollContainment } from '@qomicex/plugin-ui'
 import { useGlassRepaint } from '../hooks/useGlassRepaint.ts'
+import { logWarn } from '../lib/frontendLog.ts'
 
 /** 动图关闭时用 canvas 截取首帧静态渲染（GIF/APNG/WebP 无原生停帧能力）。
     跨源图片 drawImage 合法（仅读取像素受限），故无需 crossOrigin。 */
@@ -105,6 +106,7 @@ function DebugEffects() {
 
 export default function Layout() {
   const [bg, setBg] = useState('')
+  const [bgFailed, setBgFailed] = useState(false)
   const [opacity, setOpacity] = useState(() => getSettings().bgOverlayOpacity ?? 78)
   const [blur, setBlur] = useState(() => getSettings().bgBlur ?? 0)
   const [bgAnim, setBgAnim] = useState(() => getSettings().backgroundAnimationsEnabled !== false)
@@ -130,6 +132,7 @@ export default function Layout() {
     }
     const url = filename ? `${API_BASE}/settings/backgrounds/${encodeURIComponent(filename)}` : ''
     setBg(url)
+    setBgFailed(false)
     setThemeBackground(url)
   }
 
@@ -186,7 +189,7 @@ export default function Layout() {
   const bgType = useMemo<'video' | 'animation' | 'image' | 'none'>(() => {
     if (!bg) return 'none'
     const ext = bg.split('?')[0].split('.').pop()?.toLowerCase() ?? ''
-    if (['mp4', 'webm', 'ogv', 'ogg', 'mov'].includes(ext)) return 'video'
+    if (['mp4', 'webm', 'mkv', 'ogv', 'ogg', 'mov'].includes(ext)) return 'video'
     if (['gif', 'webp', 'apng'].includes(ext)) return 'animation'
     return 'image'
   }, [bg])
@@ -194,7 +197,10 @@ export default function Layout() {
   const bgFilter = blur > 0 ? `blur(${blur}px)` : undefined
   // 渲染背景：静态图恒显示；视频仅在「播放视频」开启时显示（关闭则不渲染，仅留遮罩底色）；
   // 动图在「播放动图」开启时显示，关闭时用 canvas 截首帧静态渲染。
-  const renderBg = bgType === 'image' || (bgType === 'video' && bgVideo) || bgType === 'animation'
+  // 解码失败（宿主缺编解码器 / 文件损坏）后不再挂载，避免 <video> 反复重试。
+  const renderBg =
+    !(bgType === 'video' && bgFailed) &&
+    (bgType === 'image' || (bgType === 'video' && bgVideo) || bgType === 'animation')
 
   return (
     <DebugProvider>
@@ -212,6 +218,11 @@ export default function Layout() {
               muted
               loop
               playsInline
+              onError={() => {
+                // 不在这里弹提示：背景是装饰层，日志里留证据即可（issue #426 的卡死排查入口）
+                setBgFailed(true)
+                logWarn('appearance.background.video', new Error('背景视频无法播放'), { src: bg })
+              }}
               className="fixed inset-0 z-0 h-full w-full object-cover"
               style={{ filter: bgFilter }}
             />
