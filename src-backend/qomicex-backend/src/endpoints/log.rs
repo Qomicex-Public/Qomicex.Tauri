@@ -194,14 +194,23 @@ fn content_disposition(path: &Path) -> String {
     }
 }
 
-/// POST /api/logs/export-all-to  { dest }  ->  zip the whole logs dir to dest
+/// POST /api/logs/export-all-to  { dest? }  ->  zip the whole logs dir to dest
 async fn export_all_to(
     State(state): State<SharedState>,
     Json(body): Json<ExportAllRequest>,
 ) -> ApiResult<Json<OpenPathResponse>> {
     let log_dir = state.data_dir.join("logs");
     let _ = std::fs::create_dir_all(&log_dir);
-    if let Some(parent) = Path::new(&body.dest).parent() {
+    let dest = body
+        .dest
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            log_dir.join(format!("logs-{}.zip", Local::now().format("%Y%m%d-%H%M%S")))
+        });
+    if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
             if let Err(e) = std::fs::create_dir_all(parent) {
                 return Err(ApiError::bad_request("ZIP_FAILED", e.to_string()));
@@ -212,10 +221,12 @@ async fn export_all_to(
         Ok(b) => b,
         Err(e) => return Err(ApiError::bad_request("ZIP_FAILED", e.to_string())),
     };
-    if let Err(e) = std::fs::write(&body.dest, zip_bytes) {
+    if let Err(e) = std::fs::write(&dest, zip_bytes) {
         return Err(ApiError::bad_request("ZIP_FAILED", e.to_string()));
     }
-    Ok(Json(OpenPathResponse { path: body.dest }))
+    Ok(Json(OpenPathResponse {
+        path: dest.to_string_lossy().into_owned(),
+    }))
 }
 
 /// GET /api/logs/export-all  ->  download a zip of the whole logs dir
@@ -377,7 +388,10 @@ struct ExportRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportAllRequest {
-    dest: String,
+    /// 省略时写到 `{logs}/logs-<时间戳>.zip`：Linux 上 `save()` 依赖 xdg-portal，
+    /// 门户不可用时「导出全部」会静默失败（issue #426）。
+    #[serde(default)]
+    dest: Option<String>,
 }
 
 #[derive(Serialize)]
