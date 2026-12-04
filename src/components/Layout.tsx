@@ -123,30 +123,30 @@ export default function Layout() {
 
   async function resolveBg(s = getSettings()) {
     const seq = ++bgResolveRef.current
-    let filename = s.backgroundImage || randomBgRef.current || ''
-    if (s.backgroundRandom && !randomBgRef.current) {
-      try {
-        const list = await get<string[]>('/settings/backgrounds')
-        if (list.length > 0) {
-          filename = list[Math.floor(Math.random() * list.length)]
-          randomBgRef.current = filename
-        }
-      } catch { filename = '' }
-    } else if (filename) {
+    // 随机模式下 backgroundImage 是占位符 'random'，不能当文件名用
+    const explicit = s.backgroundImage && s.backgroundImage !== 'random' ? s.backgroundImage : ''
+    let filename = s.backgroundRandom ? randomBgRef.current || '' : explicit
+    const list = s.backgroundRandom || explicit
+      ? await get<string[]>('/settings/backgrounds').catch(() => null)
+      : null
+    // 等列表期间用户可能已经换了背景：迟到的响应不能覆盖新选择
+    if (seq !== bgResolveRef.current) return
+
+    if (s.backgroundRandom) {
+      // 抽中的文件被删掉后必须重抽，否则整场会话都指向 404
+      if (list && (list.length === 0 || !list.includes(filename))) {
+        filename = list.length > 0 ? list[Math.floor(Math.random() * list.length)] : ''
+        randomBgRef.current = filename
+      }
+    } else if (filename && list && !list.includes(filename)) {
       // 背景文件被改名/删除后设置仍指向旧名字：每次启动都会 404 且背景空白。
-      // 在启动链路里校验（不依赖设置页挂载），失效则清掉，让用户重新选。
-      const list = await get<string[]>('/settings/backgrounds').catch(() => null)
-      // 等列表期间用户可能已经换了背景：迟到的响应不能覆盖新选择
-      if (seq !== bgResolveRef.current) return
-      if (list && !list.includes(filename)) {
-        // 清理前重读设置：等待期间改动（透明度等）不能被旧快照覆盖；
-        // 背景已被用户换成别的就不要再清。
-        const latest = getSettings()
-        if (latest.backgroundImage === filename) {
-          filename = ''
-          saveSettings({ ...latest, backgroundImage: '' }, { throwOnError: true })
-            .catch(e => logWarn('appearance.background.clear', e))
-        }
+      // 清理前重读设置：等待期间改动（透明度等）不能被旧快照覆盖；
+      // 背景已被用户换成别的就不要再清。
+      const latest = getSettings()
+      if (latest.backgroundImage === filename) {
+        filename = ''
+        saveSettings({ ...latest, backgroundImage: '' }, { throwOnError: true })
+          .catch(e => logWarn('appearance.background.clear', e))
       }
     }
     if (seq !== bgResolveRef.current) return

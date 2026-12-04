@@ -237,8 +237,8 @@ function bgKind(name: string): 'video' | 'animation' | 'image' {
 
 /**
  * 背景预览缩略图：
- * - 视频：默认只画图标，鼠标悬停才挂 `<video>` 播放。列表里每个文件各挂一个解码器，
- *   宿主媒体栈异常时会把整页卡死（issue #426：背景文件夹放一个 mp4 就进不了「外观」）。
+ * - 视频：按索引逐个错峰挂载 `<video>` 渲染静态首帧（不自动播放、不循环）。
+ *   一次创建 N 个解码管线会把弱机上的 WebView 顶住，所以每个隔 120ms 挂一个。
  * - 动图（GIF/APNG/WebP）：静态首帧 canvas，鼠标悬停时切换为 `<img>` 播放
  * - 静态图：直接 `<img>`
  */
@@ -246,15 +246,15 @@ function BackgroundPreview({ name, url, generation, index, className }: { name: 
   const kind = bgKind(name)
   const [hover, setHover] = useState(false)
   const [videoFailed, setVideoFailed] = useState(false)
-  // 缩略图错峰挂载：一次创建 N 个视频解码管线会在弱机上把 WebView 顶住，
-  // 按索引每个隔 100ms 挂一个（最多错开 2s）。
+  // 逐个错峰挂载（第 N 个延迟 N×120ms）：不用 Math.min 封顶，否则索引 20 之后
+  // 会在同一时刻一起挂载，弱机上又变成一次创建 N 个解码管线。
   const [armed, setArmed] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
     if (kind !== 'video') return
     setArmed(false)
-    const timer = setTimeout(() => setArmed(true), Math.min(index, 20) * 100)
+    const timer = setTimeout(() => setArmed(true), index * 120)
     return () => clearTimeout(timer)
   }, [kind, url, generation, index])
 
