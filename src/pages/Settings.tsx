@@ -2609,6 +2609,11 @@ export default function Settings() {
                       backgrounds.map((name, index) => (
                         <button
                           key={name}
+                          title={
+                            bgKind(name) === 'video' && !MEDIA_PLAYBACK_SUPPORTED
+                              ? t('settings.appearance.videoUnsupported')
+                              : undefined
+                          }
                           onClick={() => {
                             const next = { ...settings, backgroundImage: name, backgroundRandom: false }
                             setSettings(next)
@@ -2671,12 +2676,28 @@ export default function Settings() {
 
                 <SettingRow
                   label={t('settings.appearance.backgroundVideo')}
-                  description={t('settings.appearance.backgroundVideoDesc')}
+                  // 没有解码后端时直接把原因写在行里，开关同时禁用（否则打开也没反应）
+                  description={
+                    MEDIA_PLAYBACK_SUPPORTED
+                      ? t('settings.appearance.backgroundVideoDesc')
+                      : t('settings.appearance.videoUnsupported')
+                  }
                   control={
-                    <Switch
-                      checked={settings.backgroundVideoEnabled === true}
-                      onCheckedChange={(c) => update('backgroundVideoEnabled', c === true)}
-                    />
+                    <Tooltip
+                      content={
+                        MEDIA_PLAYBACK_SUPPORTED
+                          ? t('settings.appearance.backgroundVideoDesc')
+                          : t('settings.appearance.videoUnsupported')
+                      }
+                    >
+                      <span className="inline-flex">
+                        <Switch
+                          checked={MEDIA_PLAYBACK_SUPPORTED && settings.backgroundVideoEnabled === true}
+                          disabled={!MEDIA_PLAYBACK_SUPPORTED}
+                          onCheckedChange={(c) => update('backgroundVideoEnabled', c === true)}
+                        />
+                      </span>
+                    </Tooltip>
                   }
                 />
 
