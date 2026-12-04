@@ -262,13 +262,17 @@ export async function activatePlugin(plugin: PluginInfo) {
           registerSlot(
             plugin.manifest.id,
             'sidebar:bottom',
-            () => <OverlaySidebarButton pluginId={plugin.manifest.id} item={item} overlay={overlay} />
+            () => <OverlaySidebarButton pluginId={plugin.manifest.id} item={item} overlay={overlay} />,
+            undefined,
+            item.label,
           )
         } else {
           registerSlot(
             plugin.manifest.id,
             'sidebar:bottom',
-            () => <NavItem to={`/plugins/p/${plugin.manifest.id}`} label={item.label} icon={<PluginIcon pluginId={plugin.manifest.id} icon={resolvePluginAssetUrl(plugin.manifest.id, item.icon ?? '')} fallback={item.label[0]} />} />
+            () => <NavItem to={`/plugins/p/${plugin.manifest.id}`} label={item.label} icon={<PluginIcon pluginId={plugin.manifest.id} icon={resolvePluginAssetUrl(plugin.manifest.id, item.icon ?? '')} fallback={item.label[0]} />} />,
+            undefined,
+            item.label,
           )
         }
       }
@@ -286,7 +290,9 @@ export async function activatePlugin(plugin: PluginInfo) {
           registerSlot(
             plugin.manifest.id,
             slot.slot as SlotId,
-            () => <PluginSlot slotId={slot.slot} sandbox={sandbox} width={slot.width} height={slot.height} />
+            () => <PluginSlot slotId={slot.slot} sandbox={sandbox} width={slot.width} height={slot.height} />,
+            undefined,
+            plugin.manifest.name,
           )
         } catch (e) {
           console.error(`[plugin] 槽位 ${slot.slot} 挂载失败 ${plugin.manifest.id}`, e)

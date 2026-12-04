@@ -3,25 +3,27 @@
 
 import { NavLink } from 'react-router-dom'
 import type { ReactNode } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap'
 import { Box, Compass, Download, FileText, Gamepad2, House, Menu, Network, Settings, User, type LucideIcon } from 'lucide-react'
 import { Button, Tooltip } from './ui'
 import { useHasRunningInstances } from '../stores/runningStore.ts'
 import { useI18n } from '../i18n/index.tsx'
 import { cn } from '../lib/utils.ts'
-import { PluginSidebarItems } from './PluginSidebarItems.tsx'
+import { useSlotContent } from '../plugins/slots.tsx'
+import { useSidebarOrderStore } from '../stores/sidebarOrderStore.ts'
+import { pluginEntryIds, sortByStoredOrder } from '../lib/sidebar-order.ts'
 import { getSettings } from '../api/settings.ts'
 import { SidebarExpansionContext, loadSidebarExpanded, saveSidebarExpanded, useSidebarExpanded } from './sidebarExpansion.tsx'
 
-interface NavLinkDef {
+export interface NavLinkDef {
   to: string
   key: 'home' | 'instances' | 'downloads' | 'accounts' | 'resourceCenter' | 'connect' | 'logAnalysis'
   icon: ReactNode
   end?: boolean
 }
 
-const NAV_LINKS: readonly NavLinkDef[] = [
+export const NAV_LINKS: readonly NavLinkDef[] = [
   { to: '/', key: 'home', icon: <House className="h-5 w-5" />, end: true },
   { to: '/instances', key: 'instances', icon: <Box className="h-5 w-5" /> },
   { to: '/downloads', key: 'downloads', icon: <Download className="h-5 w-5" /> },
@@ -130,6 +132,8 @@ export default function Sidebar() {
   const { t } = useI18n()
   const [expanded, setExpanded] = useState(() => loadSidebarExpanded())
   const links = NAV_LINKS.map(l => ({ ...l, label: t(`layout.sidebar.${l.key}`) }))
+  const order = useSidebarOrderStore((s) => s.order)
+  const pluginRegistrations = useSlotContent('sidebar:bottom')
   const navRef = useRef<HTMLUListElement>(null)
 
   // 切换回调同时更新 state 与 localStorage；不在 mount effect 里写入。
@@ -175,6 +179,21 @@ export default function Sidebar() {
     )
   }, [])
 
+  const pluginIds = pluginEntryIds(pluginRegistrations)
+  const entries = sortByStoredOrder(
+    [
+      ...links.map((link) => ({
+        id: link.key,
+        node: <NavItem to={link.to} label={link.label} icon={link.icon} end={link.end} />,
+      })),
+      ...pluginRegistrations.map((registration, index) => ({
+        id: pluginIds[index],
+        node: registration.render(),
+      })),
+    ],
+    order,
+  )
+
   return (
     <nav
       className={cn(
@@ -209,10 +228,9 @@ export default function Sidebar() {
         </div>
 
         <ul id={NAV_LIST_ID} ref={navRef} className="flex w-full flex-1 flex-col items-center gap-0.5 px-2.5 py-2">
-          {links.map((link) => (
-            <NavItem key={link.to} to={link.to} label={link.label} icon={link.icon} end={link.end} />
+          {entries.map((entry) => (
+            <Fragment key={entry.id}>{entry.node}</Fragment>
           ))}
-          <PluginSidebarItems />
         </ul>
 
         <div className="flex w-full flex-col items-center border-t border-border px-2.5 py-2 pb-4 gap-1">

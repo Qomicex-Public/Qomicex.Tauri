@@ -1,0 +1,161 @@
+// Copyright (C) 2026 Qomicex Launcher Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useRef, useState } from 'react'
+import { ChevronDown, ChevronUp, GripVertical, Menu } from 'lucide-react'
+import { Button, Tooltip } from '../ui'
+import { useI18n } from '../../i18n/index.tsx'
+import { cn } from '../../lib/utils.ts'
+import { useAnimatedList } from '../../hooks/useGsapAnimations.ts'
+import { moveToIndex, moveWithinOrder, pluginEntryIds, sortByStoredOrder } from '../../lib/sidebar-order.ts'
+import { useSlotContent } from '../../plugins/slots.tsx'
+import { useSidebarOrderStore } from '../../stores/sidebarOrderStore.ts'
+import { NAV_LINKS } from '../Sidebar.tsx'
+import { SettingSection } from './SettingRow.tsx'
+
+export function SidebarOrderSection() {
+  const { t } = useI18n()
+  const order = useSidebarOrderStore((s) => s.order)
+  const setOrder = useSidebarOrderStore((s) => s.setOrder)
+  const reset = useSidebarOrderStore((s) => s.reset)
+  const pluginRegistrations = useSlotContent('sidebar:bottom')
+  const [draggingId, setDraggingId] = useState<string | null>(null)
+  const listRef = useAnimatedList<HTMLUListElement>()
+  const draggingIdRef = useRef<string | null>(null)
+
+  const pluginIds = pluginEntryIds(pluginRegistrations)
+  const entries = sortByStoredOrder(
+    [
+      ...NAV_LINKS.map((link) => ({ id: link.key, label: t(`layout.sidebar.${link.key}`) })),
+      ...pluginRegistrations.map((registration, index) => ({
+        id: pluginIds[index],
+        label: registration.label || registration.pluginId,
+      })),
+    ],
+    order,
+  )
+
+  const move = (movingId: string, targetId: string) => {
+    const current = entries.map((entry) => entry.id)
+    const next = moveWithinOrder(current, movingId, targetId)
+    if (next.join('\n') !== current.join('\n')) setOrder(next)
+  }
+
+  // 用指针事件而不是 HTML5 拖放：WebView2 下原生 dragstart 不触发。
+  const beginDrag = (e: React.PointerEvent<HTMLElement>, id: string) => {
+    e.preventDefault()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    draggingIdRef.current = id
+    setDraggingId(id)
+  }
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLUListElement>) => {
+    const movingId = draggingIdRef.current
+    if (!movingId) return
+    const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-sidebar-order-id]') ?? [])
+    const currentIds = rows.map((row) => row.dataset.sidebarOrderId ?? '')
+    const movingIndex = currentIds.indexOf(movingId)
+    for (let i = 0; i < rows.length; i++) {
+      // 跳过被拖行：换位后它可能滑到指针下方，继续处理会自己多走一格。
+      if (i === movingIndex) continue
+      const rect = rows[i].getBoundingClientRect()
+      if (e.clientY < rect.top || e.clientY > rect.bottom) continue
+      let insertAt = i
+      if (movingIndex >= 0 && movingIndex < insertAt) insertAt -= 1
+      if (e.clientY > rect.top + rect.height / 2) insertAt += 1
+      const next = moveToIndex(currentIds, movingId, insertAt)
+      if (next.join('\n') !== currentIds.join('\n')) setOrder(next)
+      break
+    }
+  }
+
+  const endDrag = () => {
+    draggingIdRef.current = null
+    setDraggingId(null)
+  }
+
+  return (
+    <SettingSection
+      id="sidebar-order"
+      title={t('settings.appearance.sidebarOrder')}
+      icon={<Menu className="h-4 w-4" />}
+      action={
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={reset}
+          disabled={order.length === 0}
+        >
+          {t('settings.appearance.sidebarOrderReset')}
+        </Button>
+      }
+    >
+      <div className="px-3 py-3">
+        <p className="px-1 pb-2 text-xs text-muted-foreground">
+          {t('settings.appearance.sidebarOrderDesc')}
+        </p>
+        <ul
+          ref={listRef}
+          className="space-y-0.5"
+          onPointerMove={handlePointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+        >
+          {entries.map((entry, index) => {
+            const dragging = draggingId === entry.id
+            const moveUpLabel = t('settings.appearance.sidebarOrderMoveUp')
+            const moveDownLabel = t('settings.appearance.sidebarOrderMoveDown')
+            return (
+              <li
+                key={entry.id}
+                data-key={entry.id}
+                data-sidebar-order-id={entry.id}
+                className={cn(
+                  'flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors anim-transition',
+                  dragging ? 'z-10 bg-primary/10 shadow-md ring-1 ring-primary/40' : 'hover:bg-accent/50',
+                )}
+              >
+                <span
+                  aria-hidden
+                  data-sidebar-order-grip
+                  className="touch-none cursor-grab text-muted-foreground active:cursor-grabbing"
+                  onPointerDown={(e) => beginDrag(e, entry.id)}
+                >
+                  <GripVertical className="h-4 w-4 shrink-0" />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-sm">{entry.label}</span>
+                <Tooltip content={moveUpLabel}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    disabled={index === 0}
+                    onClick={() => index > 0 && move(entry.id, entries[index - 1].id)}
+                    aria-label={moveUpLabel}
+                  >
+                    <ChevronUp className="h-4 w-4" />
+                  </Button>
+                </Tooltip>
+                <Tooltip content={moveDownLabel}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    disabled={index === entries.length - 1}
+                    onClick={() => index < entries.length - 1 && move(entry.id, entries[index + 1].id)}
+                    aria-label={moveDownLabel}
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </Button>
+                </Tooltip>
+              </li>
+            )
+          })}
+        </ul>
+      </div>
+    </SettingSection>
+  )
+}

@@ -22,6 +22,7 @@ import { Switch } from '../components/ui'
 import { PageHeader } from '../components/PageHeader.tsx'
 import { PageShell } from '../components/PageShell.tsx'
 import { SettingRow, SettingSection } from '../components/settings/SettingRow.tsx'
+import { SidebarOrderSection } from '../components/settings/SidebarOrderSection.tsx'
 import RelayNodesSection from '../components/settings/RelayNodesSection.tsx'
 import DebugTab from '../components/DebugTab.tsx'
 import DeepLinkSection from '../components/DeepLinkSection.tsx'
@@ -2367,6 +2368,7 @@ export default function Settings() {
                   }
                 />
               </SettingSection>
+              <SidebarOrderSection />
               <SettingSection title={t('settings.appearance.themeMode')} icon={<Palette className="h-4 w-4" />}>
                 <SettingRow
                   label={t('settings.appearance.themeMode')}
