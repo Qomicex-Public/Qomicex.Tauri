@@ -47,6 +47,9 @@ import { useI18n } from '../i18n/index.tsx'
 import { ShareLinkDialog } from '../components/ShareLinkDialog.tsx'
 import { buildResourceShareUrl, normalizeShareSource, shareProjectId } from '../lib/share.ts'
 
+/** 资源详情 Markdown 正文与译文的统一排版。 */
+const MARKDOWN_PROSE_CLASS = 'prose max-w-none dark:prose-invert prose-headings:mt-5 prose-headings:mb-3 prose-headings:font-semibold prose-headings:text-foreground prose-h1:text-2xl prose-h2:text-xl prose-h3:text-lg prose-p:my-3 prose-p:leading-7 prose-ul:my-3 prose-ul:list-disc prose-ul:pl-5 prose-ol:my-3 prose-ol:pl-5 prose-li:my-1.5 prose-strong:text-foreground prose-code:rounded prose-code:bg-background prose-code:px-1 prose-code:py-0.5 prose-code:text-foreground prose-pre:whitespace-pre-wrap prose-pre:break-words prose-pre:rounded-xl prose-pre:border prose-pre:border-border/60 prose-pre:bg-background prose-a:text-primary hover:prose-a:text-primary/80 prose-img:max-w-full prose-img:h-auto prose-img:rounded-xl prose-img:border prose-img:border-border/60 prose-img:shadow-sm prose-hr:border-border/60 prose-blockquote:border-l-primary prose-blockquote:text-muted-foreground break-words [overflow-wrap:anywhere]'
+
 /**
  * 解析一个资源的 mcmod 词条：优先用标题精确匹配（CurseForge 标题常带括号后缀，
  * 后端 lookup 已对末尾括号后缀做剥离 fallback），标题未命中时退回用 slug。
@@ -250,10 +253,13 @@ export default function ResourceDetailPage() {
   const [nameCopied, setNameCopied] = useState(false)
   /** 勾选态复位定时器句柄（连点时先清旧的，避免旧定时器提前抹掉新状态）。 */
   const copiedTimerRef = useRef<number | null>(null)
-  const [translation, setTranslation] = useState<{ original: string; translated: string; translatedAt: string } | null>(null)
+  const [translation, setTranslation] = useState<string | null>(null)
   const [translating, setTranslating] = useState(false)
   const [bodyTranslation, setBodyTranslation] = useState<string | null>(null)
   const [translatingBody, setTranslatingBody] = useState(false)
+  /** 翻译请求序号：简介与正文各自独立，切资源时都作废，避免旧结果覆盖当前资源。 */
+  const introSeq = useRef(0)
+  const bodySeq = useRef(0)
   const [visibleCount, setVisibleCount] = useState(0)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
   const PAGE_SIZE = 30
@@ -310,6 +316,15 @@ export default function ResourceDetailPage() {
     normalizeShareSource(detail.source) !== null
 
   useEffect(() => { void loadFavorites() }, [loadFavorites])
+  // 切换资源时作废在途翻译，并清掉上一个资源的译文与加载态。
+  useEffect(() => {
+    introSeq.current += 1
+    bodySeq.current += 1
+    setTranslating(false)
+    setTranslatingBody(false)
+    setTranslation(null)
+    setBodyTranslation(null)
+  }, [resourceId])
   // 收藏夹列表只在「已收藏」时才需要（未收藏时没有编辑入口，不产生额外请求）。
   useEffect(() => {
     if (isFavorited) void loadFolders()
@@ -864,12 +879,25 @@ export default function ResourceDetailPage() {
                               setTranslation(null)
                               return
                             }
+                            const seq = ++introSeq.current
                             setTranslating(true)
                             try {
-                              const data = await get<{ original: string; translated: string; translatedAt: string }>(`/resources/${resourceId}/translate?source=${detail.source}`)
-                              setTranslation(data)
+                              const data = await get<{ translated: string | null }>(`/resources/${resourceId}/translate?source=${detail.source}`).catch(() => null)
+                              let text = data?.translated?.trim() ?? ''
+                              // 镜像只覆盖部分资源：缺译文时用设置里的翻译接口兜底。
+                              if (!text) {
+                                const description = detail.description?.trim()
+                                if (description) {
+                                  const fallback = await post<{ translated: string | null }>('/resources/translate-text', { text: description }, { timeoutMs: 240_000 })
+                                  text = fallback?.translated?.trim() ?? ''
+                                }
+                              }
+                              if (seq !== introSeq.current) return
+                              if (text) setTranslation(text)
+                              else notify(t('resourceDetail.translateFailed'), 'error')
                             } catch {
-                              setTranslation(null)
+                              if (seq !== introSeq.current) return
+                              notify(t('resourceDetail.translateFailed'), 'error')
                             }
                             setTranslating(false)
                           }}
@@ -881,7 +909,11 @@ export default function ResourceDetailPage() {
                         {translation && (
                           <div className="rounded-lg border border-border/60 bg-muted/20 p-3 text-sm leading-7 text-foreground">
                             <span className="mr-1.5 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">{t('resourceDetail.translatedMark')}</span>
-                            {translation.translated}
+                            <article className={MARKDOWN_PROSE_CLASS}>
+                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                {translation}
+                              </ReactMarkdown>
+                            </article>
                           </div>
                         )}
                       </div>
@@ -981,11 +1013,16 @@ export default function ResourceDetailPage() {
                         const bodyText = detail.body?.trim() || detail.description
                         if (!bodyText) return
                         setTranslatingBody(true)
+                        const seq = ++bodySeq.current
                         try {
-                          const data = await post<{ original: string; translated: string }>('/resources/translate-text', { text: bodyText })
-                          setBodyTranslation(data.translated)
+                          const data = await post<{ translated: string | null }>('/resources/translate-text', { text: bodyText }, { timeoutMs: 240_000 })
+                          const text = data?.translated?.trim() ?? ''
+                          if (seq !== bodySeq.current) return
+                          if (text) setBodyTranslation(text)
+                          else notify(t('resourceDetail.translateFailed'), 'error')
                         } catch {
-                          setBodyTranslation(null)
+                          if (seq !== bodySeq.current) return
+                          notify(t('resourceDetail.translateFailed'), 'error')
                         }
                         setTranslatingBody(false)
                       }}
@@ -1003,13 +1040,13 @@ export default function ResourceDetailPage() {
                 <div className={cn('rounded-xl border border-border/60 bg-muted/20 p-4 overflow-hidden transition-all', bodyCollapsed ? 'max-h-[180px] relative' : '')}>
                   {bodyCollapsed && <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-muted/20 to-transparent pointer-events-none" />}
                   {bodyTranslation ? (
-                    <article className="prose max-w-none dark:prose-invert prose-headings:mt-5 prose-headings:mb-3 prose-headings:font-semibold prose-headings:text-foreground prose-h1:text-2xl prose-h2:text-xl prose-h3:text-lg prose-p:my-3 prose-p:leading-7 prose-ul:my-3 prose-ul:list-disc prose-ul:pl-5 prose-ol:my-3 prose-ol:pl-5 prose-li:my-1.5 prose-strong:text-foreground prose-code:rounded prose-code:bg-background prose-code:px-1 prose-code:py-0.5 prose-code:text-foreground prose-pre:whitespace-pre-wrap prose-pre:break-words prose-pre:rounded-xl prose-pre:border prose-pre:border-border/60 prose-pre:bg-background prose-a:text-primary hover:prose-a:text-primary/80 prose-img:max-w-full prose-img:h-auto prose-img:rounded-xl prose-img:border prose-img:border-border/60 prose-img:shadow-sm prose-hr:border-border/60 prose-blockquote:border-l-primary prose-blockquote:text-muted-foreground break-words [overflow-wrap:anywhere]">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
+                    <article className={MARKDOWN_PROSE_CLASS}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
                         {bodyTranslation}
                       </ReactMarkdown>
                     </article>
                   ) : (
-                    <article className="prose max-w-none dark:prose-invert prose-headings:mt-5 prose-headings:mb-3 prose-headings:font-semibold prose-headings:text-foreground prose-h1:text-2xl prose-h2:text-xl prose-h3:text-lg prose-p:my-3 prose-p:leading-7 prose-ul:my-3 prose-ul:list-disc prose-ul:pl-5 prose-ol:my-3 prose-ol:pl-5 prose-li:my-1.5 prose-strong:text-foreground prose-code:rounded prose-code:bg-background prose-code:px-1 prose-code:py-0.5 prose-code:text-foreground prose-pre:whitespace-pre-wrap prose-pre:break-words prose-pre:rounded-xl prose-pre:border prose-pre:border-border/60 prose-pre:bg-background prose-a:text-primary hover:prose-a:text-primary/80 prose-img:max-w-full prose-img:h-auto prose-img:rounded-xl prose-img:border prose-img:border-border/60 prose-img:shadow-sm prose-hr:border-border/60 prose-blockquote:border-l-primary prose-blockquote:text-muted-foreground break-words [overflow-wrap:anywhere]">
+                    <article className={MARKDOWN_PROSE_CLASS}>
                       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
                         {detail.body?.trim() || detail.description || t('resourceDetail.noMoreContent')}
                       </ReactMarkdown>

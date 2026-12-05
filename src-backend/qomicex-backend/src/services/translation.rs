@@ -4,25 +4,191 @@
 //! 翻译服务（对应 C# Neo `Services/Translation/`：ITranslationService + 三个实现 +
 //! TextProtector）。
 //!
-//! - `MyMemory`：`api.mymemory.translated.net`，免费无需 key，文本超过 480 字符按句
-//!   分块、块间延迟 1s（源 Task.Delay(1000)）。
+//! - `Index-Translate`（默认）：bilibili 官方免费公共 API，OpenAI 兼容、无需 key。
+//!   整段文本一次交给模型翻译并要求保留 Markdown 结构；只有超出上下文（4xx /
+//!   `finish_reason=length`）才按段落回退分块。
+//! - `MyMemory`：`api.mymemory.translated.net`，免费无需 key，按段/句分块（块间
+//!   延迟 1s），块间的换行原样拼回。
 //! - `Google`：`translate.googleapis.com`（client=gtx），翻译后做全角标点修正
 //!   （源 FixMarkdownPunctuation）。
 //! - `Bing`：Microsoft Translator v3，需要 API key；无 key 直接返回未翻译
 //!   （源判空即 null）。
 //!
-//! 文本保护（TextProtector）：翻译前把 HTML 注释/标签、图片、链接、裸 URL、软换行
-//! 替换为占位符，翻译完成后再还原，避免翻译器破坏 Markdown 结构。
+//! 占位符保护（TextProtector）只用于非 AI 接口：把 HTML 注释/标签、图片、链接、
+//! 裸 URL、围栏代码块替换为占位符，翻译完成后再还原；Index-Translate 由提示词
+//! 约束格式，不经占位符。
 
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde_json::{json, Value};
+
+/// Index-Translate 官方免费公共 API（OpenAI 兼容，无需 key）。
+const INDEX_API_BASE: &str = "https://index-translate.bilibili.com/v1";
+const INDEX_MODEL: &str = "Index-Translate-35B-A3B";
+/// 整段翻译的字符上限；超过才直接走分块（模型上下文约 32k token）。
+const INDEX_MAX_CHARS: usize = 24_000;
+/// 超上下文回退分块时的单块上限（UTF-8 字节）。
+const INDEX_CHUNK_BYTES: usize = 6_000;
+/// 分块总预算：必须小于前端 240s 超时，否则前端会先中止，失败归因于网络。
+const INDEX_CHUNK_TOTAL: std::time::Duration = std::time::Duration::from_secs(200);
 
 /// 翻译提供商（源：`ITranslationService` + Program.cs 按 settings 分派）。
 pub enum TranslationProvider {
+    Index,
     MyMemory,
     Google,
     Bing(Option<String>),
+}
+
+/// 翻译入口：`None` 表示失败，调用方据此提示「翻译失败」，不伪造失败译文。
+pub async fn translate_markdown(
+    http: &reqwest::Client,
+    provider: &TranslationProvider,
+    text: &str,
+) -> Option<String> {
+    let normalized = text.replace("\r\n", "\n");
+    let text = normalized.trim();
+    if text.is_empty() {
+        return None;
+    }
+    match provider {
+        TranslationProvider::Index => index_translate(http, text).await,
+        _ => {
+            let (protected, map) = protect(text);
+            let translated = match provider {
+                TranslationProvider::Google => google_translate(http, &protected).await,
+                TranslationProvider::Bing(key) => {
+                    bing_translate(http, key.as_deref(), &protected).await
+                }
+                _ => mymemory_translate(http, &protected, 480).await,
+            }?;
+            Some(restore(&translated, &map))
+        }
+    }
+}
+
+/// Index-Translate 整段翻译；只有超出上下文才按段落回退分块。
+async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + INDEX_CHUNK_TOTAL;
+    if text.chars().count() <= INDEX_MAX_CHARS {
+        match index_request(http, text).await {
+            IndexOutcome::Done(t) => return Some(t),
+            IndexOutcome::Failed => return None,
+            IndexOutcome::TooLong => {}
+        }
+    }
+    let chunks = split_text(text, INDEX_CHUNK_BYTES);
+    let mut out = String::new();
+    for chunk in &chunks {
+        let (body, tail) = split_trailing_whitespace(chunk);
+        if body.trim().is_empty() {
+            out.push_str(tail);
+            continue;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let outcome = match tokio::time::timeout(remaining, index_request(http, body)).await {
+            Ok(outcome) => outcome,
+            Err(_) => return None,
+        };
+        match outcome {
+            IndexOutcome::Done(t) => {
+                out.push_str(t.trim_end());
+                out.push_str(tail);
+            }
+            IndexOutcome::TooLong | IndexOutcome::Failed => return None,
+        }
+    }
+    if out.trim().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+enum IndexOutcome {
+    Done(String),
+    /// 超上下文或输出被截断，调用方应回退分块。
+    TooLong,
+    Failed,
+}
+
+async fn index_request(http: &reqwest::Client, text: &str) -> IndexOutcome {
+    let prompt = format!(
+        "请将以下 Markdown 文本完整翻译为简体中文，保留原文的 Markdown 语法与结构（标题层级、列表、表格、链接地址、图片、代码块、HTML 标签），只输出译文，不要任何解释。\n\n{text}"
+    );
+    let body = json!({
+        "model": INDEX_MODEL,
+        "messages": [{ "role": "user", "content": prompt }],
+        "temperature": 0.0,
+        "max_tokens": 16384,
+        "stream": false,
+        "chat_template_kwargs": { "enable_thinking": false },
+    });
+    let resp = match http
+        .post(format!("{INDEX_API_BASE}/chat/completions"))
+        .header("User-Agent", "Index-Translate-Client/1.0")
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(120))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return IndexOutcome::Failed,
+    };
+    let status = resp.status();
+    let raw = match resp.text().await {
+        Ok(t) => t,
+        Err(_) => return IndexOutcome::Failed,
+    };
+    // 400/413 多为上下文超限，交给分块重试；其它失败直接返回。
+    if matches!(status.as_u16(), 400 | 413) {
+        return IndexOutcome::TooLong;
+    }
+    if !status.is_success() {
+        return IndexOutcome::Failed;
+    }
+    let doc: Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return IndexOutcome::Failed,
+    };
+    let Some(choice) = doc
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+    else {
+        return IndexOutcome::Failed;
+    };
+    if choice.get("finish_reason").and_then(|v| v.as_str()) == Some("length") {
+        return IndexOutcome::TooLong;
+    }
+    let content = choice
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
+    let content = strip_think(content);
+    if content.is_empty() {
+        IndexOutcome::Failed
+    } else {
+        IndexOutcome::Done(content)
+    }
+}
+
+/// 去掉 CoT 思考块：只在响应以 `<think...>` 开头时剥掉对应封装，避免正文里的
+/// `</think>`（例如代码示例）导致后半段译文被截断。
+fn strip_think(text: &str) -> String {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with("<think") {
+        if let Some(pos) = trimmed.find("</think") {
+            if let Some(end) = trimmed[pos..].find('>') {
+                return trimmed[pos + end + 1..].trim().to_string();
+            }
+        }
+    }
+    text.trim().to_string()
 }
 
 /// 文本保护占位符映射（源：TextProtector.Protect / Restore）。
@@ -30,7 +196,8 @@ pub fn protect(text: &str) -> (String, HashMap<String, String>) {
     let mut map = HashMap::new();
     let mut index = 0usize;
 
-    let mut result = String::from(text);
+    // 0. 围栏代码块整块保护：代码内容不该被翻译（AI 接口另有提示词约束）。
+    let mut result = protect_fenced_code(text, &mut index, &mut map);
 
     // 1. HTML 注释 `<!-- ... -->`（Singleline：`.*` 跨行）
     let mut next = String::new();
@@ -123,6 +290,58 @@ pub fn protect(text: &str) -> (String, HashMap<String, String>) {
     (result, map)
 }
 
+/// 围栏代码块 ```` ``` ```` / `~~~` 整块替换为占位符（未闭合时保护到文末）。
+fn protect_fenced_code(text: &str, index: &mut usize, map: &mut HashMap<String, String>) -> String {
+    let mut out = String::new();
+    let mut block = String::new();
+    let mut fence: Option<(char, usize)> = None;
+
+    for line in text.split_inclusive('\n') {
+        if let Some((marker, len)) = fence {
+            block.push_str(line);
+            let trimmed = line.trim();
+            let marker_count = trimmed.chars().take_while(|c| *c == marker).count();
+            if marker_count >= len && trimmed.chars().all(|c| c == marker) {
+                let key = format!("ZMCODE{index:04}");
+                *index += 1;
+                map.insert(key.clone(), std::mem::take(&mut block));
+                out.push_str(&key);
+                fence = None;
+            }
+            continue;
+        }
+
+        let trimmed = line.trim_start();
+        let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~');
+        let Some(marker) = marker else {
+            out.push_str(line);
+            continue;
+        };
+        if !trimmed.starts_with("```") && !trimmed.starts_with("~~~") {
+            out.push_str(line);
+            continue;
+        }
+        let len = trimmed.chars().take_while(|c| *c == marker).count();
+        // CommonMark：反引号围栏的信息串不能包含反引号，否则该行是行内代码，
+        // 不能当作围栏起点（否则后续正文会被一直保护到文末）。
+        let info = &trimmed[len..];
+        if marker == '`' && info.contains('`') {
+            out.push_str(line);
+            continue;
+        }
+        fence = Some((marker, len));
+        block.push_str(line);
+    }
+
+    if !block.is_empty() {
+        let key = format!("ZMCODE{index:04}");
+        *index += 1;
+        map.insert(key.clone(), block);
+        out.push_str(&key);
+    }
+    out
+}
+
 /// 还原占位符（源：Restore —— 逐项 Replace）。
 pub fn restore(text: &str, map: &HashMap<String, String>) -> String {
     let mut result = String::from(text);
@@ -190,23 +409,11 @@ fn find_url(s: &str) -> Option<(usize, usize)> {
     Some((start, start + end))
 }
 
-/// 翻译入口（源：TranslateAsync + provider 分派）。
-pub async fn translate(
-    http: &reqwest::Client,
-    provider: &TranslationProvider,
-    text: &str,
-) -> Option<String> {
-    match provider {
-        TranslationProvider::Google => google_translate(http, text).await,
-        TranslationProvider::Bing(key) => bing_translate(http, key.as_deref(), text).await,
-        TranslationProvider::MyMemory => mymemory_translate(http, text, 480).await,
-    }
-}
-
 /// MyMemory 免费翻译（源：MyMemoryTranslationService）。
 ///
-/// `langpair=en|zh-CN`；每块最长 `max_chunk` 字符（源 MaxChunkLength=480），按
-/// `.` `!` `?` `\n` 切句（源 SplitText），块间 sleep 1s（源 Task.Delay(1000)）。
+/// `langpair=en|zh-CN`；按段落分块（单块最长 `max_chunk` 字节，源
+/// MaxChunkLength=480），块间 sleep 1s（源 Task.Delay(1000)）；任一块失败或
+/// 命中配额告警则整体判失败。
 async fn mymemory_translate(
     http: &reqwest::Client,
     text: &str,
@@ -215,23 +422,27 @@ async fn mymemory_translate(
     if text.trim().is_empty() {
         return None;
     }
-    if text.len() <= max_chunk {
-        return mymemory_chunk(http, text).await;
-    }
     let chunks = split_text(text, max_chunk);
-    let mut results = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        if i > 0 {
+    let mut out = String::new();
+    let mut sent = 0usize;
+    for chunk in &chunks {
+        let (body, tail) = split_trailing_whitespace(chunk);
+        if body.trim().is_empty() {
+            out.push_str(tail);
+            continue;
+        }
+        if sent > 0 {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
-        if let Some(t) = mymemory_chunk(http, chunk).await {
-            results.push(t);
-        }
+        sent += 1;
+        let translated = mymemory_chunk(http, body).await?;
+        out.push_str(translated.trim_end());
+        out.push_str(tail);
     }
-    if results.is_empty() {
+    if out.trim().is_empty() {
         None
     } else {
-        Some(results.join("\n\n"))
+        Some(out)
     }
 }
 
@@ -241,11 +452,25 @@ async fn mymemory_chunk(http: &reqwest::Client, chunk: &str) -> Option<String> {
         urlencode(chunk)
     );
     let body = http.get(&url).send().await.ok()?.text().await.ok()?;
-    let doc: Value = serde_json::from_str(&body).ok()?;
-    doc.get("responseData")?
-        .get("translatedText")?
-        .as_str()
-        .map(String::from)
+    parse_mymemory_response(&body)
+}
+
+/// 解析 MyMemory 响应：非 200 或配额告警文本（`MYMEMORY WARNING...`）都算失败，
+/// 不能把告警当成译文返回。
+fn parse_mymemory_response(body: &str) -> Option<String> {
+    let doc: Value = serde_json::from_str(body).ok()?;
+    let status = doc.get("responseStatus").and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+    });
+    if status != Some(200) {
+        return None;
+    }
+    let text = doc.get("responseData")?.get("translatedText")?.as_str()?;
+    if text.trim().is_empty() || text.to_ascii_uppercase().contains("MYMEMORY WARNING") {
+        return None;
+    }
+    Some(text.to_string())
 }
 
 /// Google 免费翻译（源：GoogleTranslationService）。
@@ -321,28 +546,140 @@ async fn bing_translate(
         .map(String::from)
 }
 
-/// 源 SplitText：按 `.` `!` `?` `\n` 切句、trim、跳过空句，超长则新开块。
+/// 按空行分段、段内按行/句切块；块按顺序拼接即为原文（分隔符保留在块内）。
+/// `max_length` 是 UTF-8 字节预算（MyMemory 的 `q` 上限 500 字节）。
+/// 围栏代码块视为不可分割：块内不切、也不把代码切开。
 fn split_text(text: &str, max_length: usize) -> Vec<String> {
-    let mut chunks: Vec<String> = Vec::new();
-    let mut sb = String::new();
-    for part in text.split(['.', '!', '?', '\n']) {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut fence: Option<(char, usize)> = None;
+
+    for paragraph in text.split_inclusive("\n\n") {
+        let (body, sep) = match paragraph.strip_suffix("\n\n") {
+            Some(b) => (b, "\n\n"),
+            None => (paragraph, ""),
+        };
+        let was_in_fence = fence.is_some();
+        let mut fence_touched = false;
+        for line in body.split_inclusive('\n') {
+            fence_touched |= update_fence_state(line, &mut fence);
+        }
+
+        // 围栏可能在本段开启、在靠后的段落里才闭合（代码块内有空行）。
+        // 这种段必须和后续代码一起进入同一块，否则模型会收到不成对的围栏。
+        let opens_unclosed_fence = !was_in_fence && fence.is_some();
+        if was_in_fence || opens_unclosed_fence {
+            if opens_unclosed_fence && !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            current.push_str(body);
+            current.push_str(sep);
             continue;
         }
-        if sb.len() + trimmed.len() > max_length && !sb.is_empty() {
-            chunks.push(sb.trim().to_string());
-            sb.clear();
+        if body.len() <= max_length {
+            if !current.is_empty() && current.len() + body.len() + sep.len() > max_length {
+                chunks.push(std::mem::take(&mut current));
+            }
+            current.push_str(body);
+            current.push_str(sep);
+            continue;
         }
-        if !sb.is_empty() {
-            sb.push(' ');
+
+        if !current.is_empty() {
+            chunks.push(std::mem::take(&mut current));
         }
-        sb.push_str(trimmed);
+        if fence_touched {
+            // 超长段里含围栏代码块：整段保留，不按句切。
+            chunks.push(format!("{body}{sep}"));
+            continue;
+        }
+        let pieces = split_long_paragraph(body, max_length);
+        let last = pieces.len().saturating_sub(1);
+        for (i, piece) in pieces.into_iter().enumerate() {
+            if i == last {
+                chunks.push(format!("{piece}{sep}"));
+            } else {
+                chunks.push(piece);
+            }
+        }
     }
-    if !sb.is_empty() {
-        chunks.push(sb.trim().to_string());
+
+    if !current.is_empty() {
+        chunks.push(current);
     }
     chunks
+}
+
+/// 更新围栏代码块状态；返回状态是否发生变化。
+fn update_fence_state(line: &str, fence: &mut Option<(char, usize)>) -> bool {
+    let before = *fence;
+    if let Some((marker, len)) = *fence {
+        let trimmed = line.trim();
+        let count = trimmed.chars().take_while(|c| *c == marker).count();
+        if count >= len && trimmed.chars().all(|c| c == marker) {
+            *fence = None;
+        }
+    } else {
+        let trimmed = line.trim_start();
+        let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~');
+        if let Some(marker) = marker {
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                let len = trimmed.chars().take_while(|c| *c == marker).count();
+                let info = &trimmed[len..];
+                if !(marker == '`' && info.contains('`')) {
+                    *fence = Some((marker, len));
+                }
+            }
+        }
+    }
+    *fence != before
+}
+
+/// 超长段落切块：优先在换行/句末标点后切，找不到边界时按字节预算硬切；
+/// 各块拼接严格等于入参（不增删字符）。
+fn split_long_paragraph(body: &str, max_bytes: usize) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut rest = body;
+    while rest.len() > max_bytes {
+        let mut bytes = 0usize;
+        let mut best: Option<usize> = None;
+        for (idx, ch) in rest.char_indices() {
+            if bytes + ch.len_utf8() > max_bytes {
+                break;
+            }
+            bytes += ch.len_utf8();
+            if ch == '\n' || matches!(ch, '.' | '!' | '?' | '。' | '！' | '？' | '；' | ';') {
+                best = Some(idx + ch.len_utf8());
+            }
+        }
+        let cut = best.unwrap_or_else(|| {
+            let mut end = 0usize;
+            let mut used = 0usize;
+            for (idx, ch) in rest.char_indices() {
+                if used + ch.len_utf8() > max_bytes {
+                    break;
+                }
+                used += ch.len_utf8();
+                end = idx + ch.len_utf8();
+            }
+            end
+        });
+        if cut == 0 {
+            // 单字符就超预算（异常输入）：剩余整体作为一块，保证有进展。
+            break;
+        }
+        pieces.push(rest[..cut].to_string());
+        rest = &rest[cut..];
+    }
+    pieces.push(rest.to_string());
+    pieces
+}
+
+/// 拆出块尾空白（换行与行尾空格）：翻译器常吞掉行尾空白，拼回时按原文补上，
+/// 否则 Markdown 硬换行（行尾两空格）会退化成软换行。
+fn split_trailing_whitespace(s: &str) -> (&str, &str) {
+    let trimmed = s.trim_end();
+    (trimmed, &s[trimmed.len()..])
 }
 
 /// 源 FixMarkdownPunctuation：全角标点 → 半角（保 Markdown 语法）。
@@ -383,6 +720,7 @@ fn urlencode(s: &str) -> String {
 /// 按 settings 的 translation_provider 选择服务（源 Program.cs 注入 + switch）。
 pub fn create_provider(provider: &str, bing_api_key: Option<String>) -> TranslationProvider {
     match provider {
+        "index" => TranslationProvider::Index,
         "google" => TranslationProvider::Google,
         "bing" => TranslationProvider::Bing(bing_api_key),
         _ => TranslationProvider::MyMemory,
@@ -415,5 +753,109 @@ mod tests {
         // 中文紧贴 Markdown 链接：上一字符检查必须按字符边界
         let (out, _) = protect("中[x](https://example.com)<b>1</b>");
         assert!(out.starts_with('中'), "多字节前缀被破坏: {out}");
+    }
+
+    #[test]
+    fn fenced_code_is_protected_and_restored() {
+        let src = "# 标题\n\n```rust\nfn main() {\n    // <b>not a tag</b>\n}\n```\n\n正文";
+        let (out, map) = protect(src);
+        assert!(!out.contains("fn main"), "代码内容不应进入翻译文本: {out}");
+        assert!(out.contains("正文"), "代码块后的正文不能丢: {out}");
+        assert_eq!(restore(&out, &map), src, "代码块必须原样还原");
+    }
+
+    #[test]
+    fn split_text_keeps_markdown_structure() {
+        let text = "# 标题\n\n第一段。\n\n- 一\n- 二\n\n```\ncode\n```\n";
+        let chunks = split_text(text, 20);
+        assert_eq!(chunks.concat(), text, "分块拼接必须还原原文");
+        assert!(chunks.len() > 1, "应切成多块: {chunks:?}");
+
+        let long = "Sentence. ".repeat(40);
+        let chunks = split_text(&long, 40);
+        assert_eq!(chunks.concat(), long, "长段分块拼接必须还原原文");
+        assert!(
+            chunks.iter().all(|c| c.len() <= 40),
+            "切块不应超长: {chunks:?}"
+        );
+    }
+
+    #[test]
+    fn mymemory_quota_warning_is_not_translation() {
+        assert_eq!(
+            parse_mymemory_response(
+                r#"{"responseData":{"translatedText":"你好"},"responseStatus":200}"#
+            ),
+            Some("你好".to_string())
+        );
+        assert_eq!(
+            parse_mymemory_response(
+                r#"{"responseData":{"translatedText":"MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY"},"responseStatus":429}"#
+            ),
+            None
+        );
+        assert_eq!(
+            parse_mymemory_response(
+                r#"{"responseData":{"translatedText":"x"},"responseStatus":"429"}"#
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn split_text_never_breaks_inside_fence() {
+        let text = "para\n\n```\ncode\n\nmore code\n```\n\nend";
+        let chunks = split_text(text, 20);
+        assert_eq!(chunks.concat(), text, "分块拼接必须还原原文");
+        for chunk in &chunks {
+            assert_eq!(
+                chunk.matches("```").count() % 2,
+                0,
+                "围栏代码块被拆开: {chunk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn split_text_respects_byte_budget_for_multibyte() {
+        // MyMemory 的 q 上限按 UTF-8 字节算：400 个 é 是 800 字节，必须切成两块。
+        let text = "é".repeat(400);
+        let chunks = split_text(&text, 480);
+        assert_eq!(chunks.concat(), text, "分块拼接必须还原原文");
+        assert!(chunks.len() >= 2, "应按字节切块: {chunks:?}");
+        for chunk in &chunks {
+            assert!(chunk.len() <= 480, "单块超出字节预算: {}", chunk.len());
+        }
+    }
+
+    #[test]
+    fn chunk_budget_finishes_before_frontend_timeout() {
+        assert!(INDEX_CHUNK_TOTAL < std::time::Duration::from_secs(240));
+    }
+
+    #[test]
+    fn split_text_keeps_unclosed_fence_with_its_body() {
+        // 围栏在超长段内开启、在下一段（代码块内的空行之后）才闭合：
+        // 两段必须落在同一块，否则模型收到不成对的围栏。
+        let text = format!("```\n{}\n\ncode\n```\n\nafter", "a".repeat(7000));
+        let chunks = split_text(&text, 6000);
+        assert_eq!(chunks.concat(), text, "分块拼接必须还原原文");
+        for chunk in &chunks {
+            assert_eq!(chunk.matches("```").count() % 2, 0, "围栏被拆开: {chunk:?}");
+        }
+    }
+
+    #[test]
+    fn trailing_hard_break_is_preserved() {
+        let (body, tail) = split_trailing_whitespace("line  \n\n");
+        assert_eq!(body, "line");
+        assert_eq!(tail, "  \n\n", "Markdown 硬换行的行尾空格必须保留");
+    }
+
+    #[test]
+    fn think_block_only_stripped_at_prefix() {
+        let body = "译文 </think > 后续";
+        assert_eq!(strip_think(body), body, "正文中的 </think> 不能截断译文");
+        assert_eq!(strip_think("<think r>xx</think >译文"), "译文");
     }
 }

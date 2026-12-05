@@ -1419,6 +1419,7 @@ export default function Settings() {
                     onChange={(v) => update('translationProvider', v)}
                     className="w-48"
                   >
+                    <SelectOption value="index">{t('settings.launcher.translationIndex')}</SelectOption>
                     <SelectOption value="mymemory">{t('settings.launcher.translationDefault')}</SelectOption>
                     <SelectOption value="google">{t('settings.launcher.translationGoogle')}</SelectOption>
                     <SelectOption value="bing">Bing Translator</SelectOption>
