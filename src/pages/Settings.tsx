@@ -4,7 +4,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faGithub, faJava } from '@fortawesome/free-brands-svg-icons'
-import { ArrowUp, BookOpen, Boxes, Bot, Bug, Check, CheckCircle2, ChevronRight, Coffee, Database, Download, ExternalLink, FileText, Film, Folder, FolderOpen, Globe, Heart, Image, Info, Key, Loader2, Minus, Monitor, Palette, Plus, Puzzle, Rocket, RotateCw, Scale, Search, Server, Settings as SettingsIcon, ShieldHalf, SlidersHorizontal, Tag, Trash2, TriangleAlert, Users, Zap } from 'lucide-react'
+import { ArrowUp, BookOpen, Boxes, Bot, Bug, Check, CheckCircle2, ChevronRight, Cloud, Coffee, Database, Download, ExternalLink, FileText, Film, Folder, FolderOpen, Globe, Heart, Image, Info, Key, Loader2, Minus, Monitor, Palette, Plus, Puzzle, Rocket, RotateCw, Scale, Search, Server, Settings as SettingsIcon, ShieldHalf, SlidersHorizontal, Tag, Trash2, TriangleAlert, Users, Zap } from 'lucide-react'
 import { ArrowUp as ArrowUpData, ChevronDown as ChevronDownData, ChevronRight as ChevronRightData, RotateCw as RotateCwData, Search as SearchData, Trash2 as Trash2Data, Zap as ZapData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { CopyActionIcon } from '../components/CopyActionIcon.tsx'
@@ -28,6 +28,7 @@ import DebugTab from '../components/DebugTab.tsx'
 import DeepLinkSection from '../components/DeepLinkSection.tsx'
 import LogTab from '../components/LogTab.tsx'
 import ToolboxTab from '../components/ToolboxTab.tsx'
+import SyncTab from '../components/SyncTab.tsx'
 import PluginStoreTab from '../components/PluginStoreTab.tsx'
 import LicenseActivationDialog from '../components/LicenseActivationDialog.tsx'
 import { fetchLicenseStatus, getCachedLicenseStatus } from '../api/license.ts'
@@ -76,6 +77,7 @@ const CATEGORIES = [
   { id: 'launcher', icon: Rocket },
   { id: 'java', icon: Coffee },
   { id: 'plugins', icon: Puzzle },
+  { id: 'sync', icon: Cloud },
   { id: 'appearance', icon: Palette },
   { id: 'toolbox', icon: Download },
   { id: 'logs', icon: FileText },
@@ -2771,6 +2773,7 @@ export default function Settings() {
           </TabContent>
 
           <TabContent direction="vertical" activeTab={category} tabId="toolbox"><ToolboxTab /></TabContent>
+          <TabContent direction="vertical" activeTab={category} tabId="sync"><SyncTab /></TabContent>
           <TabContent direction="vertical" activeTab={category} tabId="plugins"><PluginStoreTab /></TabContent>
           <TabContent direction="vertical" activeTab={category} tabId="about"><AboutTab sysInfo={sysInfo} licenseStatus={licenseStatus} onOpenLicenseDialog={() => setLicenseDialogOpen(true)} autoInstall={settings.updateAutoInstall !== false} onAutoInstallChange={(next) => update('updateAutoInstall', next)} /></TabContent>
           <TabContent direction="vertical" activeTab={category} tabId="logs"><LogTab /></TabContent>

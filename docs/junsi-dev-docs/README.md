@@ -144,6 +144,8 @@
 - [ADR-140 日志管道统一：startup_id、启动边界事件与字段字典](1-决策记录/ADR-140-日志管道统一-startup_id与启动边界事件.md)
 - [ADR-141 毛玻璃改为整页预模糊底，移除卡片级 backdrop-filter](1-决策记录/ADR-141-毛玻璃改为整页预模糊底并移除卡片级-backdrop-filter.md)
 - [ADR-142 离线账户本地 Yggdrasil 皮肤服务与内嵌 authlib-injector](1-决策记录/ADR-142-离线账户本地-Yggdrasil-皮肤服务与内嵌-authlib-injector.md)
+- [ADR-142 离线账户本地 Yggdrasil 皮肤服务与内嵌 authlib-injector（issue #413）](1-决策记录/ADR-142-离线账户本地-Yggdrasil-皮肤服务与内嵌-authlib-injector.md)
+- [ADR-143 启动器配置与存档云同步：Provider 抽象与快照回滚（issue #403）](1-决策记录/ADR-143-启动器配置与存档云同步-Provider-抽象与快照回滚-issue-403.md)
 - [Batch Plan: Full Migration C# → Rust + Axum→IPC](1-决策记录/BATCH-PLAN-CSharp到Rust迁移批次计划.md)
 - [复测记录：connector 房主身份解析修复 + host_port game_info/game_mods 增强](1-决策记录/VERIFICATION_LOG-联机房主解析复测.md)
 

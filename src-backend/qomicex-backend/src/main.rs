@@ -212,6 +212,9 @@ async fn main() {
     if rolled_back > 0 {
         tracing::warn!(count = rolled_back, "启动时已回滚未完成的整合包更新");
     }
+    // 同步写入的回滚同理：必须早于开始监听，否则用户可能读到半截的
+    // 存档或配置。顺带补完上次没清掉的凭据残留。
+    crate::services::sync::service::recover_startup(&state);
 
     // 联机中继节点：有自定义节点时，初始客户端只用「自定义 + 内建默认官方节点」
     // （`OnceLock` 初始化不能 await）。这里在 async 上下文里后台换成带**线上最新
@@ -230,7 +233,8 @@ async fn main() {
 
     // 离线账户皮肤服务：独立监听 127.0.0.1 动态端口，不依赖主 TCP 监听
     // （release 用 QOMICEX_NO_TCP=1 关掉主监听）。失败只影响皮肤，不阻断启动。
-    if let Err(error) = endpoints::local_yggdrasil::spawn(state, shutdown_rx.clone()).await {
+    if let Err(error) = endpoints::local_yggdrasil::spawn(state.clone(), shutdown_rx.clone()).await
+    {
         tracing::warn!(%error, "本地 Yggdrasil 服务启动失败，离线账户自定义皮肤不可用");
     }
 
@@ -311,6 +315,22 @@ async fn main() {
         std::process::exit(1);
     }
     startup.ready(&listen);
+
+    // 同步调度器：读取 `QML/sync.json` 的计划，到点在后台起同步任务。
+    // 启动时先做一次 journal 自愈（回滚上次被强杀的写入），
+    // 因此必须在 `app_ready` 之后、进程退出之前运行。
+    {
+        let state = state.clone();
+        let sync_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            crate::services::sync::service::scheduler_loop(
+                state.sync.clone(),
+                state,
+                sync_shutdown,
+            )
+            .await;
+        });
+    }
 
     drop(app);
 

@@ -7,6 +7,12 @@
 //! 跨站请求；跨站请求必带 `Origin`，应用内请求只来自本机地址与 Tauri 自定义协议。
 //! 会写用户文件（任意路径写盘、删暂存区）的端点必须先用它筛掉外来来源。
 
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
+
+use crate::error::ApiError;
+
 /// 浏览器同源来源白名单。
 pub fn is_local_origin(origin: &str) -> bool {
     let o = origin.trim().to_ascii_lowercase();
@@ -15,6 +21,27 @@ pub fn is_local_origin(origin: &str) -> bool {
         || matches_origin(&o, "http", "tauri.localhost")
         || matches_origin(&o, "https", "tauri.localhost")
         || matches_origin(&o, "tauri", "localhost")
+}
+
+/// 整个路由树的来源守卫：带外来 `Origin` 的请求一律拒绝。
+///
+/// 与各端点内联的校验不同，这里不区分方法——`GET` 同样会回配置与凭据掩码，
+/// 读也是泄露面。不带 `Origin` 的请求放行：非浏览器客户端（前端 `client.ts`
+/// 直连、Tauri 内请求、curl）本就不受跨站约束。
+pub async fn guard_origin(request: Request, next: Next) -> Result<Response, ApiError> {
+    if let Some(origin) = request
+        .headers()
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    {
+        if !is_local_origin(origin) {
+            return Err(ApiError::forbidden(
+                "ORIGIN_REJECTED",
+                "cross-origin request rejected",
+            ));
+        }
+    }
+    Ok(next.run(request).await)
 }
 
 /// scheme + 完整主机名 + 可选数字端口；前缀相似域名（`tauri.localhost.evil`）不能通过。
