@@ -17,6 +17,7 @@
     "dev:backend": "cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml",
     "harness": "node scripts/harness/run.mjs",
     "harness:verify-settings-scroll": "node scripts/harness/verify-settings-scroll.mjs",
+    "harness:verify-sidebar-order": "node scripts/harness/verify-sidebar-order.mjs",
     "test:update-channel": "node scripts/test-update-channel.mjs",
     "test:update-history": "node scripts/test-update-history.mjs",
     "test:deep-link": "node scripts/test-deep-link-parse.mjs",
@@ -46,6 +47,7 @@
     "test:icon-catalog": "node scripts/test-icon-catalog.mjs",
     "test:plugin-permission-parity": "node scripts/test-plugin-permission-parity.mjs",
     "test:drop-instance-route": "node scripts/test-drop-instance-route.mjs",
+    "test:sidebar-order": "node scripts/test-sidebar-order.mjs",
     "test:widget-schema": "node scripts/test-widget-schema.mjs",
     "test:pr-policy": "node scripts/test-pr-policy.mjs"
   },
