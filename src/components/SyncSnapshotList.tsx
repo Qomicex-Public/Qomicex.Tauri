@@ -96,10 +96,12 @@ export function SyncSnapshotList({ providerId, providerName }: Props) {
           : t('settings.sync.snapshots.restoreDone', { count: res.restored.length }),
         res.warnings.length > 0 ? 'info' : 'success',
       )
-      try {
-        // `force`：必须拿到恢复**之后**的列表，不能复用恢复前发出的那次请求。
-        await useInstancesStore.getState().refresh({ force: true })
-      } catch {
+      // `force`：必须拿到恢复**之后**的列表，不能复用恢复前发出的那次请求。
+      //
+      // `refresh` 内部把请求异常吞掉并置 `status: 'error'`，**不会 reject**，
+      // 所以不能用 try/catch 判断成败 —— 只能读状态。
+      await useInstancesStore.getState().refresh({ force: true })
+      if (useInstancesStore.getState().status === 'error') {
         notify(t('settings.sync.snapshots.refreshListFailed'), 'error')
       }
     } catch (e) {

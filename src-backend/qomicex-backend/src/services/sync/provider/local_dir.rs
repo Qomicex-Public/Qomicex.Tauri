@@ -133,6 +133,20 @@ impl SyncProvider for LocalDirProvider {
     fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, SyncError>> {
         Box::pin(async move {
             let path = self.resolve(key)?;
+            // 拒绝符号链接：备份目录若落在他人可写的位置（共享 NAS、Downloads），
+            // 对方放一个 `snapshot-<id>.zip` 软链到 `~/.ssh/id_rsa`，本机下一次同步
+            // 就会把它整份读进内存并原样上传到用户自己的云端。`put` 靠 rename 覆盖
+            // 链接本身不跟随，读方向必须自己挡。
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(SyncError::Io(format!(
+                        "备份目录里存在符号链接，拒绝读取：{}",
+                        path.display()
+                    )))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                _ => {}
+            }
             match std::fs::read(&path) {
                 Ok(data) => Ok(Some(data)),
                 // 只有 NotFound 才代表「这个键不存在」。权限、IO 错误必须冒泡：
@@ -179,9 +193,15 @@ impl SyncProvider for LocalDirProvider {
                 }
             };
             use std::io::Write;
-            file.write_all(b"probe").map_err(|e| {
-                SyncError::Config(format!("备份目录不可写 {}: {e}", self.root.display()))
-            })?;
+            // 写入失败也要清掉探测文件：否则每次点「测试连接」都在备份目录里
+            // 留一个 5 字节垃圾（配额满、只读降级、SMB 异常时必然发生）。
+            if let Err(e) = file.write_all(b"probe") {
+                let _ = std::fs::remove_file(&probe);
+                return Err(SyncError::Config(format!(
+                    "备份目录不可写 {}: {e}",
+                    self.root.display()
+                )));
+            }
             drop(file);
             std::fs::remove_file(&probe).map_err(|e| {
                 SyncError::Config(format!("备份目录不可删 {}: {e}", self.root.display()))

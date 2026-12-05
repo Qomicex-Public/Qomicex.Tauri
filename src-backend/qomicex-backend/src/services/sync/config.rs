@@ -26,8 +26,12 @@ pub enum Direction {
 }
 
 /// 一个同步目标。
+///
+/// 容器级 `default`：单个字段缺失/类型不对时降级成默认值，而不是让整个
+/// `sync.json` 解析失败 —— 解析失败会返回空配置，随后的任意保存就把空配置
+/// 写回，用户手改的一处笔误会抹掉全部同步目标。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct SyncProviderConfig {
     pub id: String,
     /// 展示名（用户自取）。
@@ -52,6 +56,22 @@ pub struct SyncProviderConfig {
     pub last_result: Option<String>,
 }
 
+impl Default for SyncProviderConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            kind: "local".to_string(),
+            enabled: false,
+            order: 0,
+            path: None,
+            url: None,
+            last_sync_at: None,
+            last_result: None,
+        }
+    }
+}
+
 impl SyncProviderConfig {
     pub fn new(kind: &str, name: &str) -> Self {
         Self {
@@ -70,7 +90,7 @@ impl SyncProviderConfig {
 
 /// 自动同步计划。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ScheduleConfig {
     pub enabled: bool,
     /// 间隔分钟。下限由 [`ScheduleConfig::clamp`] 兜住，避免用户填 0 打成死循环。
@@ -107,8 +127,10 @@ impl ScheduleConfig {
 }
 
 /// 每个实例的同步开关。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// 容器级 `default` 同 [`SyncProviderConfig`]：单条坏记录不该让整份配置作废。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct InstanceSyncConfig {
     pub instance_id: String,
     /// 是否把该实例的 `saves/` 纳入同步。**默认关**：用户逐实例显式勾选。
@@ -182,23 +204,38 @@ impl SyncConfig {
 
 /// 读配置。文件缺失/损坏 → 默认值（与 `settings.json` 同口径：坏配置不该让
 /// 启动器起不来，只是回到「没配同步」）。
+///
+/// 解析失败时把原文件改名成 `sync.json.corrupt-<时间戳>` 留底：返回的默认配置
+/// 一旦被保存就会覆盖原文件，那时用户的手改内容已经无处可寻。留底后至少还能
+/// 手工找回。
 pub fn load() -> SyncConfig {
+    match try_load() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "同步配置解析失败，按默认值处理；原文件已改名留底"
+            );
+            SyncConfig::default()
+        }
+    }
+}
+
+pub fn try_load() -> Result<SyncConfig, String> {
     let path = paths::config_path();
     let Ok(content) = std::fs::read_to_string(&path) else {
-        return SyncConfig::default();
+        return Ok(SyncConfig::default());
     };
     match serde_json::from_str::<SyncConfig>(&content) {
         Ok(mut cfg) => {
             cfg.clamp();
-            cfg
+            Ok(cfg)
         }
         Err(e) => {
-            tracing::warn!(
-                path = %path.display(),
-                error = %e,
-                "同步配置解析失败，按默认值处理"
-            );
-            SyncConfig::default()
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let keep = path.with_extension(format!("json.corrupt-{stamp}"));
+            let _ = std::fs::rename(&path, &keep);
+            Err(format!("{}: {e}", path.display()))
         }
     }
 }
@@ -211,7 +248,9 @@ pub fn save(cfg: &SyncConfig) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(cfg)?;
-    let tmp: PathBuf = path.with_extension("json.tmp");
+    // 临时名带 pid：用户开两个启动器时不会共用同一个 .tmp（与 `secrets.rs` 同口径）。
+    // 否则 A 写完后 B 覆盖同名文件，A 的 rename 搬走的是 B 的内容，B 再 rename 就 NotFound。
+    let tmp: PathBuf = path.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::write(&tmp, json)?;
     match std::fs::rename(&tmp, &path) {
         Ok(()) => Ok(()),

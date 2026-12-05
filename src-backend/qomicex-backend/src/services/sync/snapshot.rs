@@ -116,14 +116,22 @@ pub fn build_package(
     // （非隔离模式都落在 `{gameDir}/saves`），只要有一个实例在运行，
     // 那个目录就不能打包。
     let instances = ctx.instances.get_all();
+    let running_ids: Vec<String> = instances
+        .iter()
+        .filter(|i| (ctx.is_running)(&i.id))
+        .map(|i| i.id.clone())
+        .collect();
     let running_dirs: Vec<std::path::PathBuf> = instances
         .iter()
         .filter(|i| (ctx.is_running)(&i.id))
         .filter_map(super::snapshot::saves_dir)
         .collect();
-    let mut selection = select_saves_instances(cfg, &[], include_saves);
+    let mut selection = select_saves_instances(cfg, &running_ids, include_saves);
     // 再按目录过滤一遍：把「存档目录正被运行中实例占用」的实例挪到 skipped。
-    if !running_dirs.is_empty() {
+    // 目录级判定必须保留（共享目录下只按 id 判会漏），但同样受配置开关约束 ——
+    // 用户显式关掉 `skip_saves_while_running` 就是接受「打包运行中存档」，
+    // 这里不该无条件跳过让他怎么关都没用。
+    if cfg.schedule.skip_saves_while_running && !running_dirs.is_empty() {
         let mut still_included = Vec::new();
         for id in std::mem::take(&mut selection.included) {
             let blocked = instances

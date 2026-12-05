@@ -9,6 +9,7 @@
  * `/sync/run/{taskId}` 轮询（与 `modpack/export` 同一模式）。
  */
 import { del, get, post, put } from './client.ts'
+import { instancesChanged } from '../lib/entityEvents.ts'
 
 /** 同步目标类型。首期只实现 `local` / `webdav`。 */
 export type SyncKind = 'local' | 'webdav'
@@ -96,6 +97,13 @@ export interface SyncConflict {
   kind: 'config' | 'saves'
   localSha256?: string
   remoteSha256?: string
+  /**
+   * 当前同步方向能否执行「采用云端 / 两份都留」。
+   *
+   * 仅上传模式下为 false：后端做不到落地远端内容，选了会被拒绝并回到冲突清单。
+   * 前端据此禁用这两个选项，而不是让用户选完发现云端被毁。
+   */
+  canAdoptRemote?: boolean
 }
 
 export interface SyncAction {
@@ -182,6 +190,17 @@ export function cancelSyncTask(taskId: string): Promise<void> {
   return post(`/sync/run/${encodeURIComponent(taskId)}/cancel`)
 }
 
+/**
+ * 同步任务落地了远端内容（`pulled` 非空）时调用：远端的 `instances.json` 已写进本机，
+ * 实例列表无法从任务结果推导，需让 store 重拉。
+ *
+ * 由轮询方在任务进入终态时调用一次，而非在 `startSyncRun` 里 —— 启动只返回
+ * taskId，真正写盘发生在之后的执行期。
+ */
+export function notifySyncPulled(): void {
+  instancesChanged.emit({ type: 'reload' })
+}
+
 export function listSnapshots(
   providerId: string,
 ): Promise<{ providerId: string; snapshots: SyncSnapshot[] }> {
@@ -200,7 +219,12 @@ export function restoreSnapshot(input: {
   snapshotId?: string
   units?: string[]
 }): Promise<{ restored: string[]; warnings: string[] }> {
-  return post('/sync/restore', input)
+  return post<{ restored: string[]; warnings: string[] }>('/sync/restore', input).then((res) => {
+    // 恢复会改写 instances.json，实例列表无法从返回值推导，需让 store 重拉。
+    // 请求失败时不会走到这里，因此不会误触发刷新。
+    instancesChanged.emit({ type: 'reload' })
+    return res
+  })
 }
 
 export interface SyncHistoryEntry {

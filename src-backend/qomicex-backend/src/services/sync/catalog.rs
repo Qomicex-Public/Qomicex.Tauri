@@ -17,9 +17,18 @@ use super::manifest;
 use super::provider::{SyncError, SyncProvider};
 
 pub const INDEX_KEY: &str = "index.json";
+/// 正式索引的上一份副本。WebDAV 没有可靠的原子替换，PUT 中途断网会留下截断的
+/// `index.json`，此后每次同步都因「索引解析失败」被挡住，用户只能手工连上去删文件。
+/// 写之前先把旧索引存一份，读到坏索引时回退到它。
+pub const INDEX_BACKUP_KEY: &str = "index.json.bak";
 pub const INDEX_FORMAT: &str = "qomicex-sync-index";
 pub const INDEX_VERSION: u32 = 1;
 pub const SNAPSHOT_PREFIX: &str = "snapshot-";
+/// 索引条目数上限。远超保留策略可能需要的量级（保留上限 50），只用于挡住
+/// 远端构造的超大索引。
+const MAX_SNAPSHOTS: usize = 2000;
+/// 单个快照 id 的长度上限（实际是 uuid hex，32 字符）。
+const MAX_SNAPSHOT_ID_LEN: usize = 64;
 
 /// 一个远端快照的元信息。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +91,16 @@ impl Index {
                 self.version
             ));
         }
+        // 条目数上限：远端索引是攻击者可控的输入（用户误指到公开可写目录，或
+        // WebDAV 被入侵）。无上限时一份百万条记录的索引会让淘汰过滤退化成
+        // O(n·m) 的字符串比较，同步线程永久占满 CPU。
+        if self.snapshots.len() > MAX_SNAPSHOTS {
+            return Err(format!(
+                "远端索引条目数 {} 超过上限 {MAX_SNAPSHOTS}",
+                self.snapshots.len()
+            ));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(self.snapshots.len());
         for s in &self.snapshots {
             // 快照 id 必须是单段：它会被拼进 `snapshot-<id>.zip` 这个**扁平**键，
             // 含 `/` 的 id 会造出子路径，而 Provider 层只接受扁平键，
@@ -89,8 +108,18 @@ impl Index {
             if s.id.is_empty() || s.id.contains('/') || s.id.contains('\\') {
                 return Err(format!("远端索引含非法快照 id：{}", s.id));
             }
+            if s.id.len() > MAX_SNAPSHOT_ID_LEN {
+                return Err(format!(
+                    "远端索引含过长的快照 id（{} 字节，上限 {MAX_SNAPSHOT_ID_LEN}）",
+                    s.id.len()
+                ));
+            }
             if !manifest::is_safe_entry_path(&snapshot_key(&s.id)) {
                 return Err(format!("远端索引含非法快照 id：{}", s.id));
+            }
+            // id 重复会让「最新快照」与淘汰目标变得不确定。
+            if !seen.insert(s.id.as_str()) {
+                return Err(format!("远端索引含重复的快照 id：{}", s.id));
             }
         }
         Ok(())
@@ -124,9 +153,30 @@ fn parse_time(raw: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
 /// 索引损坏（能读到但不是合法 JSON）时**报错而不是当空**：当作空会导致
 /// 下次推送把索引覆盖成一条新记录，历史快照文件变成孤儿（还能靠人工找回，
 /// 但用户看不到）。宁可让用户看到一条明确的「索引损坏」提示。
+///
+/// 先尝试 [`INDEX_BACKUP_KEY`]：正式索引被写坏（PUT 中途断网/取消）时回退到上一份，
+/// 否则用户只能手工连上 WebDAV 删文件才能恢复同步。
 pub async fn load_index(provider: &dyn SyncProvider) -> Result<Index, SyncError> {
-    let Some(bytes) = provider.get(INDEX_KEY).await? else {
-        return Ok(Index::default());
+    match read_index(provider, INDEX_KEY).await {
+        Ok(Some(index)) => Ok(index),
+        Ok(None) => Ok(Index::default()),
+        Err(primary) => {
+            match read_index(provider, INDEX_BACKUP_KEY).await {
+                Ok(Some(index)) => {
+                    tracing::warn!(error = %primary, "远端索引损坏，回退到上一份副本");
+                    Ok(index)
+                }
+                // 备份也没有/也坏了：报原始错误，不要把「损坏」伪装成「首次同步」。
+                _ => Err(primary),
+            }
+        }
+    }
+}
+
+/// 读并校验一个索引键；不存在返回 `Ok(None)`。
+async fn read_index(provider: &dyn SyncProvider, key: &str) -> Result<Option<Index>, SyncError> {
+    let Some(bytes) = provider.get(key).await? else {
+        return Ok(None);
     };
     let text = String::from_utf8(bytes)
         .map_err(|e| SyncError::Config(format!("远端索引不是 UTF-8: {e}")))?;
@@ -136,7 +186,7 @@ pub async fn load_index(provider: &dyn SyncProvider) -> Result<Index, SyncError>
         .validate()
         .map_err(|e| SyncError::Config(format!("远端索引校验失败: {e}")))?;
     index.sort();
-    Ok(index)
+    Ok(Some(index))
 }
 
 pub async fn save_index(provider: &dyn SyncProvider, index: &Index) -> Result<(), SyncError> {
@@ -144,6 +194,14 @@ pub async fn save_index(provider: &dyn SyncProvider, index: &Index) -> Result<()
     sorted.sort();
     let json = serde_json::to_vec_pretty(&sorted)
         .map_err(|e| SyncError::Config(format!("序列化远端索引失败: {e}")))?;
+    // 先把现有索引备份一份再覆盖：WebDAV 的 PUT 不是原子的，中途失败会留下截断的
+    // `index.json`，`load_index` 就能靠这份副本自愈。备份失败不阻塞本次写入 ——
+    // 首次同步时它本来就不存在。
+    if let Ok(Some(old)) = provider.get(INDEX_KEY).await {
+        if let Err(e) = provider.put(INDEX_BACKUP_KEY, old).await {
+            tracing::warn!(error = %e, "备份远端索引失败，继续写入正式索引");
+        }
+    }
     provider.put(INDEX_KEY, json).await
 }
 

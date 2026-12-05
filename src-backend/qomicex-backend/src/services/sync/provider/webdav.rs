@@ -21,6 +21,9 @@ use reqwest::{Method, StatusCode, Url};
 
 use super::trait_def::{BoxFuture, SyncError, SyncProvider};
 
+/// 索引文件的下载上限。正常只有几 KB，给 8 MiB 足够容纳任何合理条目数。
+const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
+
 pub struct WebDavProvider {
     client: reqwest::Client,
     /// 已确保以 `/` 结尾的集合 URL。
@@ -71,8 +74,14 @@ impl WebDavProvider {
             ));
         }
         if !base.path().ends_with('/') {
+            // 必须用 `path_segments_mut` 而不是 `set_path`：`path()` 返回的是**已
+            // 百分号编码**的串，`set_path` 会再编码一遍，`%20` 变成 `%2520`，
+            // 含空格/中文的目录名因此全部 404（且 404 被判成配置错，用户查不出原因）。
             let mut with_slash = base.clone();
-            with_slash.set_path(&format!("{}/", base.path()));
+            with_slash
+                .path_segments_mut()
+                .map_err(|()| SyncError::Config("WebDAV 地址无法补全路径".to_string()))?
+                .push("");
             return Ok(Self {
                 client,
                 base: with_slash,
@@ -106,19 +115,18 @@ impl WebDavProvider {
         }
     }
 
-    /// 把响应转成错误，同时保证错误文本里不含凭据。
-    fn http_error(status: StatusCode, body: &str) -> SyncError {
-        let message = body.chars().take(200).collect::<String>();
+    /// 把响应转成错误。
+    ///
+    /// 只回状态码语义，**不转发响应体**：自建反代/网关的 4xx 错误页会回显请求头
+    /// （nginx `$http_authorization`、部分 NAS 的 401 详情页），转出去等于把凭据
+    /// 写进后端日志与前端可见的错误文本。
+    fn http_error(status: StatusCode) -> SyncError {
         SyncError::Http {
             status: status.as_u16(),
-            message: if message.trim().is_empty() {
-                status
-                    .canonical_reason()
-                    .unwrap_or("服务端返回空响应")
-                    .to_string()
-            } else {
-                message
-            },
+            message: status
+                .canonical_reason()
+                .unwrap_or("服务端返回异常状态")
+                .to_string(),
         }
     }
 }
@@ -144,8 +152,7 @@ impl SyncProvider for WebDavProvider {
             if status.is_success() {
                 return Ok(());
             }
-            let body = resp.text().await.unwrap_or_default();
-            Err(Self::http_error(status, &body))
+            Err(Self::http_error(status))
         })
     }
 
@@ -162,14 +169,41 @@ impl SyncProvider for WebDavProvider {
                 return Ok(None);
             }
             if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                return Err(Self::http_error(status, &body));
+                return Err(Self::http_error(status));
             }
-            let bytes = resp
-                .bytes()
-                .await
-                .map_err(|e| SyncError::Transport(e.to_string()))?;
-            Ok(Some(bytes.to_vec()))
+            // 响应体必须有上限：`resp.bytes()` 会把整个 body 读进内存，目标指向
+            // 恶意或故障主机时对方可以返回一个无限流（chunked、无 Content-Length），
+            // 60s 读超时窗口内足以灌进数 GB 把进程撑爆。
+            //
+            // 索引是小文件（几 KB），给 8 MiB；快照是同步包，用解包侧的单文件上限。
+            let limit = if key == super::super::catalog::INDEX_KEY
+                || key == super::super::catalog::INDEX_BACKUP_KEY
+            {
+                MAX_INDEX_BYTES
+            } else {
+                crate::services::archive::MAX_ENTRY_UNCOMPRESSED
+            };
+            // Content-Length 先拦一道：超限直接拒绝，不必读。
+            if let Some(len) = resp.content_length() {
+                if len > limit {
+                    return Err(SyncError::Transport(format!(
+                        "响应体 {len} 字节超过上限 {limit}"
+                    )));
+                }
+            }
+            let mut buf = Vec::new();
+            let mut stream = resp.bytes_stream();
+            use futures::StreamExt;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| SyncError::Transport(e.to_string()))?;
+                if buf.len() as u64 + chunk.len() as u64 > limit {
+                    return Err(SyncError::Transport(format!(
+                        "响应体超过上限 {limit} 字节，已中止"
+                    )));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Ok(Some(buf))
         })
     }
 
@@ -186,8 +220,7 @@ impl SyncProvider for WebDavProvider {
             if status.is_success() || status == StatusCode::NOT_FOUND {
                 return Ok(());
             }
-            let body = resp.text().await.unwrap_or_default();
-            Err(Self::http_error(status, &body))
+            Err(Self::http_error(status))
         })
     }
 
@@ -208,8 +241,7 @@ impl SyncProvider for WebDavProvider {
             if status.is_success() {
                 return Ok(());
             }
-            let body = resp.text().await.unwrap_or_default();
-            Err(Self::http_error(status, &body))
+            Err(Self::http_error(status))
         })
     }
 }
@@ -233,6 +265,14 @@ mod tests {
     fn base_url_is_normalized_with_trailing_slash() {
         let p = provider("https://dav.example.com/dav/qomicex").unwrap();
         assert_eq!(p.base.path(), "/dav/qomicex/");
+    }
+
+    /// 补尾斜杠不得重新编码已有路径：`%20` 变 `%2520` 会让含空格的目录全部 404。
+    #[test]
+    fn trailing_slash_does_not_double_encode_path() {
+        let p = provider("https://dav.example.com/dav/My%20Backup").unwrap();
+        assert_eq!(p.base.path(), "/dav/My%20Backup/");
+        assert!(!p.base.as_str().contains("%25"));
     }
 
     #[test]

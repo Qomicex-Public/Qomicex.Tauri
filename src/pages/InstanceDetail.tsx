@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react'
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { ArrowLeft, ArrowUp, Ban, Bot, Box, Camera, Check, ChevronDown, Clipboard, Cloud, CopyPlus, Database, Download, Eye, FileOutput, FolderOpen, Gamepad2, ImagePlus, Info, Layers, LayoutList, List, ListChecks, MemoryStick, Monitor, Package, Pen, PenTool, Play, Plus, RotateCcw, RotateCw, Rows3, Save, Search, Server, Settings, ShieldCheck, SlidersHorizontal, SquareTerminal, Star, Sun, Trash2, TriangleAlert, User, Wifi, X } from 'lucide-react'
 import { ArrowUp as ArrowUpData, RotateCw as RotateCwData, Upload as UploadData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
@@ -239,38 +239,58 @@ function SavesSyncStatus({ instanceId }: { instanceId: string }) {
 
   if (!hasProvider) {
     return (
-      <span className="text-[11px] text-muted-foreground">
-        {t('instanceDetail.saves.syncNoProvider')}
-      </span>
+      <Tooltip
+        content={t('instanceDetail.saves.syncNoProviderHint')}
+        className="max-w-64 whitespace-normal leading-relaxed"
+      >
+        <Link
+          to="/settings?tab=sync&section=targets"
+          className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
+        >
+          {t('instanceDetail.saves.syncNoProvider')}
+        </Link>
+      </Tooltip>
     )
   }
 
   if (!included) {
     return (
-      <Tooltip content={t('instanceDetail.saves.syncOffHint')}>
-        <span className="rounded bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+      <Tooltip
+        content={t('instanceDetail.saves.syncOffHint')}
+        className="max-w-64 whitespace-normal leading-relaxed"
+      >
+        <Link
+          to="/settings?tab=sync&section=saves"
+          className="rounded bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
+        >
           {t('instanceDetail.saves.syncOff')}
-        </span>
+        </Link>
       </Tooltip>
     )
   }
 
   return (
-    <Tooltip content={t('instanceDetail.saves.syncOnHint')}>
-      <span className="flex items-center gap-1.5">
-        <span className="flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary">
+    <span className="flex items-center gap-1.5">
+      <Tooltip
+        content={t('instanceDetail.saves.syncOnHint')}
+        className="max-w-64 whitespace-normal leading-relaxed"
+      >
+        <Link
+          to="/settings?tab=sync&section=saves"
+          className="flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary underline decoration-dotted underline-offset-2 transition-colors hover:bg-primary/20"
+        >
           <Cloud className="h-3 w-3" />
           {t('instanceDetail.saves.syncOn')}
+        </Link>
+      </Tooltip>
+      {lastSync && (
+        <span className="text-[11px] text-muted-foreground">
+          {t('instanceDetail.saves.syncLast', {
+            time: new Date(lastSync).toLocaleDateString(),
+          })}
         </span>
-        {lastSync && (
-          <span className="text-[11px] text-muted-foreground">
-            {t('instanceDetail.saves.syncLast', {
-              time: new Date(lastSync).toLocaleDateString(),
-            })}
-          </span>
-        )}
-      </span>
-    </Tooltip>
+      )}
+    </span>
   )
 }
 

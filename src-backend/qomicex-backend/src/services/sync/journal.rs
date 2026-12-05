@@ -32,6 +32,14 @@ pub struct JournalEntry {
     pub existed: bool,
     /// 目标是目录还是文件。
     pub is_dir: bool,
+    /// 回滚时这个条目是否已还原成功。
+    ///
+    /// 部分失败后 journal 会保持 `Applying` 等下次启动重试。已还原的条目备份已被
+    /// rename 走，重试时必须跳过 —— 否则会一直报「备份缺失」，journal 永远停在
+    /// `Applying`，每次启动都重跑一遍并失败一次。同理 `existed == false` 的删除
+    /// 只应在首次回滚时执行：重试时用户可能已在该位置放了新数据。
+    #[serde(default)]
+    pub restored: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,7 +150,20 @@ pub fn apply(
         return Ok(Vec::new());
     }
 
-    // 0. 先校验**整个计划**的所有目标。必须在任何移动/写入之前做完：
+    // 0.5 上一次写入若回滚失败，journal 还停在 `Applying`：它的条目记录着
+    //     哪些原件还没还原。此时开新事务会把那份 journal 整份覆盖掉，恢复记录
+    //     永久丢失；紧接着 `prune_stale` 还会清掉那批备份 —— 未还原数据的唯一副本。
+    //     直接拒绝并让用户重启：重启时 `recover_pending` 会先把旧事务收尾。
+    if let Some(old) = load() {
+        if old.status == JournalStatus::Applying {
+            return Err(format!(
+                "上次同步写入（{}）尚未回滚完成，请重启启动器后再试",
+                old.stamp
+            ));
+        }
+    }
+
+    // 1. 先校验**整个计划**的所有目标。必须在任何移动/写入之前做完：
     //    若边备份边校验，一个越界目标会让原件被移走、随后又被拒绝写回，
     //    用户数据就卡在备份目录里。
     for (target, _) in &batch.dir_replaces {
@@ -263,11 +284,13 @@ fn pending_entry(target: &Path, idx: &mut usize, is_dir: bool) -> JournalEntry {
     JournalEntry {
         target: target.to_string_lossy().into_owned(),
         backup_name: name,
-        // 先一律当成「新增」：真存在时 backup_one 会改成 true。
-        // 这个保守默认让「已移动但没来得及落盘」的条目在回滚时被删除而不是跳过，
-        // 删除一个空位置是幂等的，跳过却会留下半截数据。
-        existed: false,
+        // 此刻还没移动任何东西，`stat` 就是真相：登记时存在，回滚时就要负责还原；
+        // 登记时不存在，回滚时删掉本次新增的内容即可。
+        // 早先这里恒为 `false`，于是「journal 已落盘、备份尚未开始」时被杀，
+        // 回滚会把原件当新增项删掉，而备份目录里什么都没有——数据无处可恢复。
+        existed: target.exists(),
         is_dir,
+        restored: false,
     }
 }
 
@@ -302,11 +325,17 @@ fn backup_one(entry: &JournalEntry, backup: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// 逆序还原。幂等：重复调用不会损坏数据（目标已还原就跳过）。
+/// 逆序还原。幂等：重复调用不会损坏数据（已还原的条目跳过）。
 pub fn rollback(journal: &mut Journal, base: &Path, game_roots: &[PathBuf]) -> Result<(), String> {
     let backup = backup_dir(&journal.stamp);
     let mut errors: Vec<String> = Vec::new();
-    for entry in journal.entries.iter().rev() {
+    for idx in (0..journal.entries.len()).rev() {
+        let entry = journal.entries[idx].clone();
+        // 上一次回滚已还原成功：跳过。备份此刻已被 rename 走，再走一遍只会报
+        // 「备份缺失」，让 journal 永远停在 Applying、每次启动都失败一次。
+        if entry.restored {
+            continue;
+        }
         let target = PathBuf::from(&entry.target);
         if !is_allowed_target(&target, base, game_roots) {
             errors.push(format!("回滚目标越界，已跳过：{}", entry.target));
@@ -319,10 +348,12 @@ pub fn rollback(journal: &mut Journal, base: &Path, game_roots: &[PathBuf]) -> R
             } else {
                 std::fs::remove_file(&target)
             };
-            if let Err(e) = removed {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    errors.push(format!("删除 {} 失败: {e}", entry.target));
+            match removed {
+                Ok(()) => journal.entries[idx].restored = true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    journal.entries[idx].restored = true
                 }
+                Err(e) => errors.push(format!("删除 {} 失败: {e}", entry.target)),
             }
             continue;
         }
@@ -352,8 +383,15 @@ pub fn rollback(journal: &mut Journal, base: &Path, game_roots: &[PathBuf]) -> R
                     .map_err(|e| e.to_string())
             }
         });
-        if let Err(e) = moved {
-            errors.push(format!("还原 {} 失败: {e}", entry.target));
+        match moved {
+            Ok(()) => {
+                journal.entries[idx].restored = true;
+                // 逐条落盘：中途被强杀后重启，已还原的条目不会被重做。
+                if let Err(e) = save(journal) {
+                    tracing::warn!(error = %e, "回滚进度落盘失败");
+                }
+            }
+            Err(e) => errors.push(format!("还原 {} 失败: {e}", entry.target)),
         }
     }
 
@@ -364,8 +402,8 @@ pub fn rollback(journal: &mut Journal, base: &Path, game_roots: &[PathBuf]) -> R
         Ok(())
     } else {
         // 还有条目没还原：**保持 `Applying`**，让下次启动继续重试。
-        // 已还原的条目在下次重试时会被幂等跳过（备份文件已被移走 →
-        // 「备份缺失」分支会命中，但目标此时内容已经正确）。
+        // 已还原的条目记了 `restored`，重试时跳过（备份文件已被移走，
+        // 不跳过会一直误报「备份缺失」）。
         // 只有全部成功才写终态，否则会永久丢掉未还原条目的恢复机会。
         let _ = save(journal);
         Err(errors.join("; "))
@@ -401,6 +439,10 @@ fn prune_stale(current_stamp: &str) {
     let Ok(entries) = std::fs::read_dir(&root) else {
         return;
     };
+    // 未收尾的 journal 引用的备份不能删：那是尚未还原数据的唯一副本。
+    let pending_stamp = load()
+        .filter(|j| j.status == JournalStatus::Applying)
+        .map(|j| j.stamp);
     // 目录名是 `YYYYMMDD-HHMMSS-mmm`，字典序即时间序；降序后保留最新 KEEP 个。
     let mut dirs: Vec<(String, PathBuf)> = entries
         .flatten()
@@ -413,6 +455,9 @@ fn prune_stale(current_stamp: &str) {
     dirs.sort_by(|a, b| b.0.cmp(&a.0));
     for (name, path) in dirs.into_iter().skip(KEEP) {
         if name == current_stamp {
+            continue;
+        }
+        if pending_stamp.as_deref() == Some(name.as_str()) {
             continue;
         }
         let _ = std::fs::remove_dir_all(&path);
@@ -558,6 +603,7 @@ mod tests {
                 backup_name: "file-0000".to_string(),
                 existed: true,
                 is_dir: false,
+                restored: false,
             });
             save(&journal).unwrap();
             std::fs::write(&target, b"half-written").unwrap();
@@ -585,6 +631,7 @@ mod tests {
                 backup_name: "file-0000".to_string(),
                 existed: false,
                 is_dir: false,
+                restored: false,
             });
             rollback(&mut journal, &home, &[]).unwrap();
             assert!(!target.exists(), "本次新增的文件应被删除");
@@ -608,6 +655,7 @@ mod tests {
                 backup_name: "file-0000".to_string(),
                 existed: true,
                 is_dir: false,
+                restored: false,
             });
             let err = rollback(&mut journal, &home, &[]).unwrap_err();
             assert!(err.contains("越界"));
@@ -634,6 +682,7 @@ mod tests {
                 backup_name: "file-0000".to_string(),
                 existed: true,
                 is_dir: false,
+                restored: false,
             });
             save(&journal).unwrap();
             std::fs::write(&target, b"bad").unwrap();
@@ -658,6 +707,59 @@ mod tests {
 
             assert!(recover_pending(&home, &[]).is_none());
             assert!(load().is_none());
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 部分失败后重试必须收敛：已还原的条目不能报「备份缺失」。
+    ///
+    /// 早先没有 `restored` 标志，重试时备份已被 rename 走，于是每轮都失败一次，
+    /// journal 永远停在 `Applying`，每次启动都重跑一遍。
+    #[test]
+    fn retry_after_partial_rollback_converges() {
+        let home = temp_home("retry");
+        with_home(&home, || {
+            let ok_target = home.join("QML").join("ok.json");
+            let bad_target = home.join("QML").join("bad.json");
+            std::fs::create_dir_all(ok_target.parent().unwrap()).unwrap();
+            std::fs::write(&ok_target, b"good").unwrap();
+            std::fs::write(&bad_target, b"will-fail").unwrap();
+
+            let stamp = paths::new_backup_stamp();
+            let backup = backup_dir(&stamp);
+            std::fs::create_dir_all(&backup).unwrap();
+            // 只有 ok 的备份；bad 的备份缺失 → 首次回滚必然部分失败。
+            std::fs::write(backup.join("file-0000"), b"good").unwrap();
+
+            let mut journal = Journal::new(&stamp);
+            journal.entries.push(JournalEntry {
+                target: ok_target.to_string_lossy().into_owned(),
+                backup_name: "file-0000".to_string(),
+                existed: true,
+                is_dir: false,
+                restored: false,
+            });
+            journal.entries.push(JournalEntry {
+                target: bad_target.to_string_lossy().into_owned(),
+                backup_name: "file-0001".to_string(),
+                existed: true,
+                is_dir: false,
+                restored: false,
+            });
+            save(&journal).unwrap();
+
+            // 首次：ok 还原成功，bad 报备份缺失 → 保持 Applying。
+            let first = rollback(&mut journal, &home, &[]).unwrap_err();
+            assert!(first.contains("备份缺失"), "首次应部分失败：{first}");
+            assert_eq!(std::fs::read(&ok_target).unwrap(), b"good");
+
+            // 重试：已还原的 ok 必须被跳过，只剩 bad 一个错误。
+            let second = rollback(&mut journal, &home, &[]).unwrap_err();
+            assert!(second.contains("备份缺失"));
+            assert!(
+                !second.contains("ok.json"),
+                "已还原的条目不该在重试时再报错：{second}"
+            );
         });
         let _ = std::fs::remove_dir_all(&home);
     }

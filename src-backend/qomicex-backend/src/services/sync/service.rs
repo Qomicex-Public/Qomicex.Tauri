@@ -71,9 +71,13 @@ impl SyncService {
     }
 
     pub fn new(user_agent: &str, proxy_url: Option<&str>, no_proxy: bool) -> Self {
+        // 不用 `timeout`：它是**整请求总超时**（从连接建立到响应体读完），而同步要
+        // 传几百 MB 的存档，家用宽带 20 Mbps 上行必然超过任何固定总时长，每次都
+        // 在超时点被掐断，留下半截对象。改用连接超时 + **逐次读超时**：只有真的
+        // 卡住不动才会断，传输慢不算。
         let mut builder = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(60))
             .user_agent(user_agent.to_string())
             .redirect(reqwest::redirect::Policy::none());
         if no_proxy {
@@ -103,12 +107,16 @@ impl SyncService {
         config::load()
     }
 
+    /// 读-改-写配置。
+    ///
+    /// 读必须用 `try_load`：解析失败时返回错误而不是拿默认配置继续 —— 否则这次
+    /// 保存会把默认配置写进 `sync.json`，用户原有的全部同步目标被抹掉。
     pub async fn save_config<F>(&self, mutate: F) -> Result<SyncConfig, String>
     where
         F: FnOnce(&mut SyncConfig) -> Result<(), String>,
     {
         let _guard = self.write_lock.lock().await;
-        let mut cfg = config::load();
+        let mut cfg = config::try_load()?;
         mutate(&mut cfg)?;
         cfg.clamp();
         config::save(&cfg).map_err(|e| format!("保存同步配置失败: {e}"))?;

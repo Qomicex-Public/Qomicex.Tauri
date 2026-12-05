@@ -81,6 +81,8 @@ pub struct ConflictSummary {
     pub local_sha256: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub remote_sha256: String,
+    /// 只推模式下为 false：前端据此禁用「采用云端 / 两份都留」。
+    pub can_adopt_remote: bool,
 }
 
 struct Task {
@@ -194,137 +196,202 @@ impl SyncTaskManager {
         // 线程需要一份任务表引用：任务进入终态时裁剪超额的历史任务。
         let tasks_for_thread = self.tasks.clone();
         let prepared_ids: Vec<String> = task_ids.clone();
+        // spawn 失败时闭包会被原样退回（任务未被消费），这里另留一份句柄用于兜底置终态。
+        let task_handles: Vec<Arc<Mutex<Task>>> =
+            prepared.iter().map(|(_, t, _)| t.clone()).collect();
+        let prepared_ids_for_fail = prepared_ids.clone();
 
-        std::thread::spawn(move || {
-            // 许可随线程存活；线程结束（含 panic）时 `Drop` 释放。
-            let _permit = permit;
-            for (task_id, worker_task, target) in prepared {
-                let cancel = worker_task
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .cancel
-                    .clone();
-                let work = crate::services::sync::work_dir(&task_id);
-                let ctx = SyncContext {
-                    instances: &instances,
-                    is_running: &|id: &str| launch_tracker.get_state(id).is_some(),
-                    launch_tracker: Some(&launch_tracker),
-                };
-                let mut progress =
-                    |stage: crate::services::sync::Stage, pct: f64, file: Option<String>| {
-                        let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
-                        t.stage = stage.as_str().to_string();
-                        t.percent = pct.clamp(0.0, 100.0);
-                        t.current_file = file;
+        // 用 `Builder::spawn` 而非 `thread::spawn`：后者在 OS 拒绝创建线程时直接
+        // panic，任务表里那批已登记为 Running 的任务就永远停在那里，`any_running()`
+        // 恒为真，此后所有同步都被 SYNC_BUSY 挡死，只能重启后端。
+        let spawn = std::thread::Builder::new()
+            .name("qmx-sync".to_string())
+            .spawn(move || {
+                // 许可随线程存活；线程结束（含 panic）时 `Drop` 释放。
+                let _permit = permit;
+                for (task_id, worker_task, target) in prepared {
+                    let cancel = worker_task
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .cancel
+                        .clone();
+                    let work = crate::services::sync::work_dir(&task_id);
+                    let ctx = SyncContext {
+                        instances: &instances,
+                        is_running: &|id: &str| launch_tracker.get_state(id).is_some(),
+                        launch_tracker: Some(&launch_tracker),
                     };
-                let params = RunParams {
-                    provider_id: &target.provider_id,
-                    direction,
-                    include_saves,
-                    only_when_changed,
-                    keep_snapshots,
-                    resolutions: resolutions.clone(),
-                    auto,
-                    dry_run,
-                };
+                    let mut progress =
+                        |stage: crate::services::sync::Stage, pct: f64, file: Option<String>| {
+                            let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
+                            t.stage = stage.as_str().to_string();
+                            t.percent = pct.clamp(0.0, 100.0);
+                            t.current_file = file;
+                        };
+                    let params = RunParams {
+                        provider_id: &target.provider_id,
+                        direction,
+                        include_saves,
+                        only_when_changed,
+                        keep_snapshots,
+                        resolutions: resolutions.clone(),
+                        auto,
+                        dry_run,
+                    };
 
-                // catch_unwind：`runner` 内部会自建 runtime，极端环境下 `expect`
-                // 会 panic。线程静默死掉会让任务永远停在 Running，之后所有
-                // 同步都被 `SYNC_BUSY` 挡死。
-                let provider = target.provider;
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    runner::run(
-                        provider.as_ref(),
-                        &ctx,
-                        &cfg,
-                        params,
-                        &work,
-                        &cancel,
-                        &mut progress,
-                    )
-                }));
-                let result = match result {
-                    Ok(r) => r,
-                    Err(_) => Err("同步线程异常退出".to_string()),
-                };
+                    // catch_unwind：`runner` 内部会自建 runtime，极端环境下 `expect`
+                    // 会 panic。线程静默死掉会让任务永远停在 Running，之后所有
+                    // 同步都被 `SYNC_BUSY` 挡死。
+                    let provider = target.provider;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        runner::run(
+                            provider.as_ref(),
+                            &ctx,
+                            &cfg,
+                            params,
+                            &work,
+                            &cancel,
+                            &mut progress,
+                        )
+                    }));
+                    let result = match result {
+                        Ok(r) => r,
+                        Err(_) => Err("同步线程异常退出".to_string()),
+                    };
 
-                let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
-                match result {
-                    Ok(RunResult::Done(outcome)) => {
-                        t.status = TaskStatus::Completed;
-                        t.stage = "done".to_string();
-                        t.percent = 100.0;
-                        t.pushed = outcome.pushed;
-                        t.pulled = outcome.pulled;
-                        t.unchanged = Some(outcome.unchanged);
-                        t.warnings = outcome.warnings;
+                    let mut t = worker_task.lock().unwrap_or_else(|p| p.into_inner());
+                    // 展示用的结果摘要：写回配置后，设置页才能显示「上次同步」的状态。
+                    let mut last_result = String::new();
+                    match result {
+                        Ok(RunResult::Done(outcome)) => {
+                            t.status = TaskStatus::Completed;
+                            t.stage = "done".to_string();
+                            t.percent = 100.0;
+                            t.pushed = outcome.pushed;
+                            t.pulled = outcome.pulled;
+                            t.unchanged = Some(outcome.unchanged);
+                            t.warnings = outcome.warnings;
+                            last_result = if outcome.unchanged {
+                                "unchanged".to_string()
+                            } else {
+                                "ok".to_string()
+                            };
+                        }
+                        Ok(RunResult::Conflicts(items)) => {
+                            t.status = TaskStatus::Conflict;
+                            t.stage = "conflict".to_string();
+                            t.percent = 100.0;
+                            t.conflicts = items
+                                .into_iter()
+                                .map(|c| ConflictSummary {
+                                    unit: c.path,
+                                    kind: c.kind.to_string(),
+                                    local_sha256: c.local_sha256,
+                                    remote_sha256: c.remote_sha256,
+                                    can_adopt_remote: c.can_adopt_remote,
+                                })
+                                .collect();
+                            last_result = "conflict".to_string();
+                        }
+                        Ok(RunResult::Preview(report)) => {
+                            t.status = TaskStatus::Completed;
+                            t.stage = "preview".to_string();
+                            t.percent = 100.0;
+                            t.conflicts = report
+                                .conflicts
+                                .into_iter()
+                                .map(|c| ConflictSummary {
+                                    unit: c.path,
+                                    kind: c.kind.to_string(),
+                                    local_sha256: c.local_sha256,
+                                    remote_sha256: c.remote_sha256,
+                                    can_adopt_remote: c.can_adopt_remote,
+                                })
+                                .collect();
+                            t.actions = report
+                                .actions
+                                .into_iter()
+                                .map(|(unit, d)| ActionSummary {
+                                    unit,
+                                    action: match d {
+                                        crate::services::sync::baseline::Decision::Push => "push",
+                                        crate::services::sync::baseline::Decision::Pull => "pull",
+                                        crate::services::sync::baseline::Decision::InSync => {
+                                            "inSync"
+                                        }
+                                        crate::services::sync::baseline::Decision::Conflict => {
+                                            "conflict"
+                                        }
+                                    }
+                                    .to_string(),
+                                })
+                                .collect();
+                        }
+                        Err(e) if e == crate::services::sync::CANCELLED => {
+                            t.status = TaskStatus::Cancelled;
+                            t.stage = "cancelled".to_string();
+                            last_result = "cancelled".to_string();
+                        }
+                        Err(e) => {
+                            t.status = TaskStatus::Failed;
+                            t.error = Some(e.clone());
+                            last_result = format!("failed: {e}");
+                        }
                     }
-                    Ok(RunResult::Conflicts(items)) => {
-                        t.status = TaskStatus::Conflict;
-                        t.stage = "conflict".to_string();
-                        t.percent = 100.0;
-                        t.conflicts = items
-                            .into_iter()
-                            .map(|c| ConflictSummary {
-                                unit: c.path,
-                                kind: c.kind.to_string(),
-                                local_sha256: c.local_sha256,
-                                remote_sha256: c.remote_sha256,
-                            })
-                            .collect();
-                    }
-                    Ok(RunResult::Preview(report)) => {
-                        t.status = TaskStatus::Completed;
-                        t.stage = "preview".to_string();
-                        t.percent = 100.0;
-                        t.conflicts = report
-                            .conflicts
-                            .into_iter()
-                            .map(|c| ConflictSummary {
-                                unit: c.path,
-                                kind: c.kind.to_string(),
-                                local_sha256: c.local_sha256,
-                                remote_sha256: c.remote_sha256,
-                            })
-                            .collect();
-                        t.actions = report
-                            .actions
-                            .into_iter()
-                            .map(|(unit, d)| ActionSummary {
-                                unit,
-                                action: match d {
-                                    crate::services::sync::baseline::Decision::Push => "push",
-                                    crate::services::sync::baseline::Decision::Pull => "pull",
-                                    crate::services::sync::baseline::Decision::InSync => "inSync",
-                                    crate::services::sync::baseline::Decision::Conflict => {
-                                        "conflict"
+                    drop(t);
+                    // 回写展示用的结果：设置页靠它显示「上次同步」状态。此前这两个字段
+                    // 只有默认值与读取、没有写入点，界面永远空白。失败只记日志，
+                    // 不影响本次任务的结果。
+                    //
+                    // 读必须用 `try_load`：配置损坏时 `load()` 返回默认值，拿它写回会
+                    // 抹掉用户原有的全部同步目标。
+                    if !last_result.is_empty() {
+                        match crate::services::sync::config::try_load() {
+                            Ok(mut cfg) => {
+                                if let Some(p) = cfg
+                                    .providers
+                                    .iter_mut()
+                                    .find(|p| p.id == target.provider_id)
+                                {
+                                    p.last_result = Some(last_result);
+                                    p.last_sync_at = Some(chrono::Local::now().to_rfc3339());
+                                    if let Err(e) = crate::services::sync::config::save(&cfg) {
+                                        tracing::warn!(error = %e, "回写同步结果摘要失败");
                                     }
                                 }
-                                .to_string(),
-                            })
-                            .collect();
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, "同步配置损坏，跳过回写结果摘要");
+                            }
+                        }
                     }
-                    Err(e) if e == crate::services::sync::CANCELLED => {
-                        t.status = TaskStatus::Cancelled;
-                        t.stage = "cancelled".to_string();
-                    }
-                    Err(e) => {
-                        t.status = TaskStatus::Failed;
-                        t.error = Some(e);
+                    crate::services::sync::cleanup_work_dir(&work);
+                    // 终态时再剪一次：任务在跑期间 `trim` 不会淘汰它。
+                    // 但**不能淘汰本队列刚产生的任务**：同一批里后面的目标还在跑，
+                    // 用户正拿它们的 taskId 轮询；被剪掉就会得到 404。
+                    if let Ok(mut map) = tasks_for_thread.lock() {
+                        let protect: std::collections::HashSet<String> =
+                            prepared_ids.iter().cloned().collect();
+                        trim_except(&mut map, &protect);
                     }
                 }
-                drop(t);
-                crate::services::sync::cleanup_work_dir(&work);
-                // 终态时再剪一次：任务在跑期间 `trim` 不会淘汰它。
-                // 但**不能淘汰本队列刚产生的任务**：同一批里后面的目标还在跑，
-                // 用户正拿它们的 taskId 轮询；被剪掉就会得到 404。
-                if let Ok(mut map) = tasks_for_thread.lock() {
-                    let protect: std::collections::HashSet<String> =
-                        prepared_ids.iter().cloned().collect();
-                    trim_except(&mut map, &protect);
-                }
+            });
+
+        if let Err(e) = spawn {
+            // 线程没起来：已登记的任务必须落到终态，否则 `any_running()` 恒为真，
+            // 同步功能被永久 SYNC_BUSY 锁死。许可随 `permit` 析构释放。
+            for task in &task_handles {
+                let mut t = task.lock().unwrap_or_else(|p| p.into_inner());
+                t.status = TaskStatus::Failed;
+                t.stage = "failed".to_string();
+                t.error = Some(format!("无法创建同步线程: {e}"));
             }
-        });
+            if let Ok(mut map) = self.tasks.lock() {
+                let protect: std::collections::HashSet<String> =
+                    prepared_ids_for_fail.iter().cloned().collect();
+                trim_except(&mut map, &protect);
+            }
+        }
 
         task_ids
     }

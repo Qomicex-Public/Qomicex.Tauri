@@ -126,6 +126,11 @@ pub struct ConflictItem {
     pub local_sha256: String,
     /// 远端指纹。
     pub remote_sha256: String,
+    /// 当前同步方向能否执行「采用远端 / 两份都留」。
+    ///
+    /// 只推模式做不到：裁决会被丢弃，随后本机内容照样覆盖云端。前端据此禁用
+    /// 这两个选项并说明原因，而不是让用户选完发现云端被毁。
+    pub can_adopt_remote: bool,
 }
 
 /// 把包内路径归到同步单位：`saves/<id>/...` → `saves/<id>`，其余按整文件。
@@ -180,6 +185,8 @@ pub fn compute_conflicts(
             kind,
             local_sha256: l.map(|e| e.sha256.clone()).unwrap_or_default(),
             remote_sha256: r.map(|e| e.sha256.clone()).unwrap_or_default(),
+            // 纯判定辅助，不带方向上下文：按「都能选」处理，由调用方按方向收紧。
+            can_adopt_remote: true,
         });
     }
 

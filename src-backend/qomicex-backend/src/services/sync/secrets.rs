@@ -30,6 +30,31 @@ fn store_guard() -> std::sync::MutexGuard<'static, ()> {
     STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// 解密结果缓存。
+///
+/// `to_view` 遍历 N 个 provider 时，每个都读同一个文件、跑同一个 100k 轮 PBKDF2
+/// —— `PUT /sync/config` 因此要 N 次 KDF，同步阻塞在 tokio worker 上，勾选一个
+/// 存档开关要等这串解密跑完才有反应。缓存后 N 次降为 1 次。
+///
+/// 按文件 `mtime + len` 失效：外部改动（另一个进程、或用户手工改）会让指纹变化，
+/// 缓存自然作废；写入路径（`write_store`）在锁内落盘后主动清空。
+static CACHE: std::sync::Mutex<Option<(std::time::SystemTime, u64, Store)>> =
+    std::sync::Mutex::new(None);
+
+fn cache_guard() -> std::sync::MutexGuard<'static, Option<(std::time::SystemTime, u64, Store)>> {
+    CACHE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// 文件指纹：改动时间 + 长度。读不到时返回 `None`（不缓存）。
+fn file_fingerprint(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn invalidate_cache() {
+    *cache_guard() = None;
+}
+
 /// 读失败的种类。区分「文件本来就不存在」与「存在但读/解不开」是关键：
 /// 后者若被当成空表，一次 `set` 就会把用户的全部凭据覆盖成只剩新的一条。
 enum ReadOutcome {
@@ -40,8 +65,14 @@ enum ReadOutcome {
 
 fn read_store_checked() -> ReadOutcome {
     let path = paths::secrets_path();
-    if !path.exists() {
+    let Some(fingerprint) = file_fingerprint(&path) else {
         return ReadOutcome::Missing;
+    };
+    // 命中缓存直接返回克隆：省掉读盘 + 100k 轮 KDF。
+    if let Some((mtime, len, store)) = cache_guard().as_ref() {
+        if (*mtime, *len) == fingerprint {
+            return ReadOutcome::Ok(store.clone());
+        }
     }
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -59,7 +90,10 @@ fn read_store_checked() -> ReadOutcome {
         }
     };
     match serde_json::from_slice::<Store>(&plain) {
-        Ok(s) => ReadOutcome::Ok(s),
+        Ok(s) => {
+            *cache_guard() = Some((fingerprint.0, fingerprint.1, s.clone()));
+            ReadOutcome::Ok(s)
+        }
         Err(e) => {
             tracing::warn!(error = %e, "同步凭据内容解析失败");
             ReadOutcome::Broken("凭据内容损坏")
@@ -86,9 +120,32 @@ fn write_store(store: &Store) -> Result<(), String> {
         .map_err(|e| format!("加密凭据失败: {e}"))?;
     // 临时名带 pid：并发进程（例如用户开了两个启动器）不会共用同一个 .tmp。
     let tmp = path.with_extension(format!("dat.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, encrypted).map_err(|e| format!("写凭据失败: {e}"))?;
     // 凭据文件只给当前用户读：默认 umask 下可能是 0644，同机其它账户
     // 虽解不开密文，但没有理由让他们能读到。
+    //
+    // 权限必须在**创建时**就带上：先 `fs::write` 再 `set_permissions` 会留一个
+    // 窗口，期间文件按 umask 的权限可见。`sync_all` 保证 rename 之前内容已落盘，
+    // 否则断电可能留下零长度凭据。
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp).map_err(|e| format!("写凭据失败: {e}"))?;
+        if let Err(e) = file.write_all(encrypted.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("写凭据失败: {e}"));
+        }
+        if let Err(e) = file.sync_all() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("写凭据失败: {e}"));
+        }
+    }
+    // 仍显式设一次：覆盖可能遗留的同名临时文件（权限随旧文件）。
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -100,7 +157,10 @@ fn write_store(store: &Store) -> Result<(), String> {
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("替换凭据文件失败: {e}")
-    })
+    })?;
+    // 落盘后清缓存：mtime 精度可能不足以区分同一秒内的两次写入，靠指纹容易读到旧值。
+    invalidate_cache();
+    Ok(())
 }
 
 /// 读-改-写：在锁内读最新内容、应用 `mutate`、再落盘。
@@ -179,12 +239,7 @@ pub fn remove(provider_id: &str) -> Result<(), String> {
     })
 }
 
-/// 是否已配置凭据（不暴露内容）。
-pub fn has(provider_id: &str) -> bool {
-    read_store().get(provider_id).is_some_and(|s| !s.is_empty())
-}
-
-/// 凭据状态：`has()` 只能回答「有没有」，分不清「本来就没有」与「有但读不出来」。
+/// 凭据状态：只回答「有没有」会分不清「本来就没有」与「有但读不出来」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretState {
     /// 没有该 provider 的记录。
@@ -215,21 +270,32 @@ pub fn state(provider_id: &str) -> SecretState {
     }
 }
 
+/// 凭据视图：一次解密同时得到「有没有」与掩码。
+///
+/// `to_view` 早先分别调两个入口（一个查存在性、一个取掩码），每次都读盘 + 跑一遍
+/// 100k 轮 PBKDF2。N 个 provider 的 `PUT /sync/config` 因此要 2N 次 KDF，全部同步
+/// 阻塞在 tokio worker 上 —— 勾选一个存档开关要等这串解密跑完才有反应。
+pub fn view(provider_id: &str) -> (bool, Option<MaskedSecret>) {
+    let Some(secret) = get(provider_id) else {
+        return (false, None);
+    };
+    if secret.is_empty() {
+        return (false, None);
+    }
+    (true, Some(mask(&secret)))
+}
+
 /// 掩码显示：只给「有没有」和最后一个字符，够用户确认填的是哪份凭据。
 ///
 /// 用户名不脱敏（用户需要看到自己填的是哪个账号）；密码/令牌只透出末位。
-pub fn masked(provider_id: &str) -> Option<MaskedSecret> {
-    let secret = get(provider_id)?;
-    if secret.is_empty() {
-        return None;
-    }
+fn mask(secret: &Secret) -> MaskedSecret {
     let tail = |v: &Option<String>| {
         v.as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().last().map(|c| c.to_string()).unwrap_or_default())
     };
-    Some(MaskedSecret {
+    MaskedSecret {
         user: secret
             .user
             .as_deref()
@@ -238,7 +304,7 @@ pub fn masked(provider_id: &str) -> Option<MaskedSecret> {
             .map(str::to_string),
         password_tail: tail(&secret.password),
         bearer_tail: tail(&secret.bearer),
-    })
+    }
 }
 
 /// 前端可见的凭据摘要。
@@ -382,12 +448,12 @@ mod tests {
                 bearer: None,
             };
             set("p1", secret.clone()).unwrap();
-            assert!(has("p1"));
+            assert!(view("p1").0);
             let got = get("p1").unwrap();
             assert_eq!(got.user.as_deref(), Some("alice"));
             assert_eq!(got.password.as_deref(), Some("s3cret"));
 
-            let masked = masked("p1").unwrap();
+            let masked = view("p1").1.unwrap();
             assert_eq!(masked.user.as_deref(), Some("alice"));
             assert_eq!(masked.password_tail.as_deref(), Some("t"));
             // 掩码里绝不能出现完整密码
@@ -396,7 +462,7 @@ mod tests {
 
             // 空凭据 = 删除
             set("p1", Secret::default()).unwrap();
-            assert!(!has("p1"));
+            assert!(!view("p1").0);
         });
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -417,6 +483,78 @@ mod tests {
             let raw = std::fs::read_to_string(paths::secrets_path()).unwrap();
             assert!(!raw.contains("topsecret"));
             assert!(!raw.contains("bob"));
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 写入后缓存必须失效：否则 `view()` 会一直返回旧凭据。
+    ///
+    /// 缓存按 `mtime + len` 失效，但同一秒内的两次写入 mtime 可能相同、长度也可能
+    /// 恰好一致，所以写入路径必须主动清空。
+    #[test]
+    fn write_invalidates_cache() {
+        let home = temp_home("cache");
+        with_home(&home, || {
+            set(
+                "p1",
+                Secret {
+                    user: Some("alice".into()),
+                    password: Some("first".into()),
+                    bearer: None,
+                },
+            )
+            .unwrap();
+            let (has, masked) = view("p1");
+            assert!(has);
+            assert_eq!(masked.unwrap().user.as_deref(), Some("alice"));
+
+            set(
+                "p1",
+                Secret {
+                    user: Some("bob".into()),
+                    password: Some("second".into()),
+                    bearer: None,
+                },
+            )
+            .unwrap();
+            let (has, masked) = view("p1");
+            assert!(has);
+            assert_eq!(
+                masked.unwrap().user.as_deref(),
+                Some("bob"),
+                "写入后必须读到新值，不能命中旧缓存"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 缓存跨 provider 复用：N 个 provider 只解密一次。
+    #[test]
+    fn cache_serves_multiple_providers_from_one_decrypt() {
+        let home = temp_home("multicache");
+        with_home(&home, || {
+            for id in ["p1", "p2", "p3"] {
+                set(
+                    id,
+                    Secret {
+                        user: Some(format!("user-{id}")),
+                        password: Some("pw".into()),
+                        bearer: None,
+                    },
+                )
+                .unwrap();
+            }
+            // 连续读三个 provider：后两次必须命中缓存（结果一致即可，
+            // 命中与否由 `read_store_checked` 的指纹比对保证）。
+            for id in ["p1", "p2", "p3"] {
+                let (has, masked) = view(id);
+                assert!(has, "{id} 应有凭据");
+                assert_eq!(masked.unwrap().user, Some(format!("user-{id}")));
+            }
+            // 未记录的 provider 走同一条缓存路径。
+            let (has, masked) = view("nope");
+            assert!(!has);
+            assert!(masked.is_none());
         });
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -496,9 +634,9 @@ mod tests {
                 },
             )
             .unwrap();
-            assert!(has("p3"));
+            assert!(view("p3").0);
             remove("p3").unwrap();
-            assert!(!has("p3"));
+            assert!(!view("p3").0);
             remove("p3").unwrap();
         });
         let _ = std::fs::remove_dir_all(&home);

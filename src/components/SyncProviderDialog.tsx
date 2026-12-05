@@ -110,11 +110,10 @@ export function SyncProviderDialog({
         setError(t('settings.sync.provider.urlHasCredentials'))
         return
       }
-      const sendingSecret =
-        Boolean(bearer.trim()) ||
-        Boolean(password) ||
-        Boolean(user.trim()) ||
-        (provider?.hasSecret === true && !clearSecret)
+      // 与后端同口径：只看**本次提交**的凭据字段（`sync.rs` 的 `has_secret`）。
+      // 早先这里还并上「已存有凭据」，于是编辑一个已有 http 目标时哪怕只改名称
+      // 也会被这条拦下 —— 用户除删除外无法做任何修改，而后端本来会放行。
+      const sendingSecret = Boolean(bearer.trim()) || Boolean(password) || Boolean(user.trim())
       if (parsed.protocol === 'http:' && sendingSecret) {
         setError(t('settings.sync.provider.urlPlaintext'))
         return

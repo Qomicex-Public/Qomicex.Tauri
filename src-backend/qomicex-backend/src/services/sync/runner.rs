@@ -18,6 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use super::baseline::{self, BaselineEntry, Decision, ProviderBaseline};
 use super::catalog::{self, SnapshotMeta};
 use super::config::Direction;
@@ -191,7 +193,7 @@ pub fn run(
     let conflicts: Vec<ConflictItem> = unit_decisions
         .iter()
         .filter(|(_, d)| **d == Decision::Conflict)
-        .map(|(unit, _)| build_conflict(unit, &local_map, &remote_map))
+        .map(|(unit, _)| build_conflict(unit, &local_map, &remote_map, want_pull))
         .collect();
 
     let mut forced_local: BTreeSet<String> = BTreeSet::new();
@@ -232,14 +234,28 @@ pub fn run(
                     forced_local.insert(item.path.clone());
                 }
                 ResolutionChoice::Remote => {
+                    // 只推模式无法执行「采用远端」：第 5 步整段被 `want_pull` 跳过，
+                    // 裁决会被静默丢弃，随后第 6 步照样把本机版本推上去覆盖云端，
+                    // 而任务报 `Completed`。用户以为采纳了云端，实际云端被毁。
+                    // 这里明确拒绝并回到冲突清单，由用户改选 `Local` 或切换方向。
+                    if !want_pull {
+                        return Ok(RunResult::Conflicts(conflicts));
+                    }
                     forced_remote.insert(item.path.clone());
                 }
                 ResolutionChoice::Both => {
                     // `Both` 只对存档有意义：配置文件的「都留」等于留两个设置文件，
                     // 而只有一份生效，纯属制造困惑。
                     if item.kind == "saves" {
+                        // 同上：留存云端副本必须先落地远端内容，只推模式做不到。
+                        if !want_pull {
+                            return Ok(RunResult::Conflicts(conflicts));
+                        }
                         keep_both.insert(item.path.clone());
                     } else {
+                        if !want_pull {
+                            return Ok(RunResult::Conflicts(conflicts));
+                        }
                         forced_remote.insert(item.path.clone());
                     }
                 }
@@ -251,6 +267,8 @@ pub fn run(
     let mut pulled = None;
     // 本轮真正落地的存档单位；基线只认这些（跳过的不算同步过）。
     let mut applied_units: BTreeSet<String> = BTreeSet::new();
+    // 本轮请求过但没落地的存档单位：基线必须排除它们（见第 7 步）。
+    let mut skipped_units: BTreeSet<String> = BTreeSet::new();
     let mut warnings: Vec<String> = Vec::new();
     if want_pull {
         if let (Some(dir), Some(manifest)) = (remote_dir.as_ref(), remote_manifest.as_ref()) {
@@ -298,6 +316,7 @@ pub fn run(
                 }
                 warnings.extend(applied.warnings);
                 applied_units.extend(applied.applied_units);
+                skipped_units.extend(applied.skipped_units);
                 pulled = pulled_snapshot.clone();
             }
         }
@@ -363,7 +382,12 @@ pub fn run(
             // 反过来的话：删成功而索引写失败时，索引会指向已经不存在的快照，
             // 用户既恢复不了那条，新上传的包也没有索引条目。
             let evictions = catalog::select_evictions(&index, params.keep_snapshots);
-            index.snapshots.retain(|s| !evictions.contains(&s.id));
+            // 用 HashSet 判存在：`Vec::contains` 是线性扫，条目多时这里会退化成
+            // O(n·m) 的字符串比较。
+            let evict_set: BTreeSet<&str> = evictions.iter().map(String::as_str).collect();
+            index
+                .snapshots
+                .retain(|s| !evict_set.contains(s.id.as_str()));
             block_on(catalog::save_index(provider, &index)).map_err(|e| e.to_string())?;
             // 索引已发布，对象清理失败只影响体积，不影响正确性。
             for evict in &evictions {
@@ -377,8 +401,13 @@ pub fn run(
 
     // --- 7. 更新基线 ---
     //
-    // 基线只记「这一轮确认过的内容」。跳过（如实例运行中）的存档单位不能写进去，
-    // 否则下次同步会把它当成「本机未变、远端变」，把用户当时的选择反转。
+    // 基线记的是「这一轮确认过两边一致的内容」。真正被跳过的存档单位（实例运行中、
+    // 不在本机）不能写进去：否则下次同步会把它当成「本机未变、远端变了」，把用户
+    // 当时的选择反转。
+    //
+    // 反过来，**只推模式下一个存档都不会落地**（没有拉取阶段），但它们的基线必须
+    // 照记。早先这里用「是否在 applied_units 里」当门槛，于是只推模式的存档单位
+    // 永远进不了基线，每一轮都按首次同步判成冲突 —— 定时只推任务因此永远推不动。
     let new_baseline_map = if want_push {
         local_manifest
             .as_ref()
@@ -387,7 +416,6 @@ pub fn run(
     } else {
         remote_map.clone()
     };
-    // 只保留「有结论」的存档单位：本轮应用过的，或本轮完全没参与的（未勾选存档）。
     let new_baseline_map: std::collections::BTreeMap<String, baseline::BaselineEntry> =
         new_baseline_map
             .into_iter()
@@ -396,7 +424,7 @@ pub fn run(
                 if !unit.starts_with(snapshot::P_SAVES_PREFIX) {
                     return true;
                 }
-                applied_units.contains(&unit) || !unit_decisions.contains_key(&unit)
+                !skipped_units.contains(&unit)
             })
             .collect();
 
@@ -440,40 +468,49 @@ fn build_conflict(
     unit: &str,
     local: &BTreeMap<String, BaselineEntry>,
     remote: &BTreeMap<String, BaselineEntry>,
+    can_adopt_remote: bool,
 ) -> ConflictItem {
     let kind = if unit.starts_with(snapshot::P_SAVES_PREFIX) {
         "saves"
     } else {
         "config"
     };
-    // 报该单位下第一条分叉路径的指纹，便于前端展示与诊断。
-    let (local_sha, remote_sha) = local
-        .iter()
-        .filter(|(path, _)| super::sync_unit(path) == unit)
-        .find_map(|(path, l)| {
-            let r = remote.get(path);
-            if r.is_some_and(|r| r.sha256 != l.sha256) {
-                Some((
-                    l.sha256.clone(),
-                    r.map(|r| r.sha256.clone()).unwrap_or_default(),
-                ))
-            } else {
-                None
+    // 指纹必须是**单位级聚合**，不能只取第一条分叉路径：存档单位是实例级聚合
+    // （`level.dat` + 上百个 `region/*.mca`）。只报第一条时，用户看着 `level.dat`
+    // 的 R1 选了「采用云端」，另一台设备只改了某个 `.mca` 并推了 R2，重跑时这条
+    // 指纹仍等于 R1 → 校验通过 → 整份 R2 落地，用户从没确认过那个版本。
+    //
+    // 聚合该单位下全部路径的 `path + sha256`（本地与远端各一份），任一条新增、
+    // 删除或修改都会改变摘要；快照不变时摘要稳定，原裁决继续有效。
+    let unit_paths: BTreeSet<&String> = local
+        .keys()
+        .chain(remote.keys())
+        .filter(|path| super::sync_unit(path) == unit)
+        .collect();
+    let digest = |map: &BTreeMap<String, BaselineEntry>| -> String {
+        let mut hasher = Sha256::new();
+        for path in &unit_paths {
+            match map.get(*path) {
+                Some(e) => {
+                    hasher.update(path.as_bytes());
+                    hasher.update(b"\0");
+                    hasher.update(e.sha256.as_bytes());
+                    hasher.update(b"\0");
+                }
+                None => {
+                    hasher.update(path.as_bytes());
+                    hasher.update(b"\0<absent>\0");
+                }
             }
-        })
-        .or_else(|| {
-            // 本地删了/远端有 —— 也该报出来
-            remote
-                .iter()
-                .find(|(path, _)| super::sync_unit(path) == unit)
-                .map(|(_, r)| (String::new(), r.sha256.clone()))
-        })
-        .unwrap_or_default();
+        }
+        format!("{:x}", hasher.finalize())
+    };
     ConflictItem {
         path: unit.to_string(),
         kind,
-        local_sha256: local_sha,
-        remote_sha256: remote_sha,
+        local_sha256: digest(local),
+        remote_sha256: digest(remote),
+        can_adopt_remote,
     }
 }
 

@@ -25,9 +25,9 @@ import { ApiError } from '../api/client.ts'
 import {
   cancelSyncTask,
   getSyncTask,
+  notifySyncPulled,
   startSyncRun,
   type ResolutionChoice,
-  type SyncConflict,
   type SyncResolution,
   type SyncTask,
 } from '../api/sync.ts'
@@ -61,7 +61,7 @@ const STAGE_KEY: Record<string, string> = {
 
 export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Props) {
   const { t } = useI18n()
-  const [task, setTask] = useState<SyncTask | null>(null)
+  const [tasks, setTasks] = useState<SyncTask[]>([])
   const [error, setError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const [resolutions, setResolutions] = useState<Record<string, ResolutionChoice>>({})
@@ -69,6 +69,10 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
   const cancelledRef = useRef(false)
   /** 会话标识：每次发起同步自增，用于丢弃旧响应。 */
   const sessionRef = useRef(0)
+  /** 本会话启动的全部 taskId：取消时必须逐个取消，只取消第一个等于没取消。 */
+  const taskIdsRef = useRef<string[]>([])
+  /** 已经为哪些 taskId 触发过实例列表重拉，避免每轮轮询重复 emit。 */
+  const pulledNotifiedRef = useRef<Set<string>>(new Set())
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -77,16 +81,31 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
     }
   }, [])
 
+  /**
+   * 轮询**全部**目标任务。
+   *
+   * 后端一次性登记整批任务并全部置 Running，随后按顺序逐个执行。若只跟踪第一个，
+   * 它完成时对话框即可关闭，而后面的目标还在写本机文件 —— 用户以为同步完了，
+   * 实际没有；取消也只取消了第一个。
+   */
   const poll = useCallback(
-    (taskId: string, session: number) => {
+    (taskIds: string[], session: number) => {
       const tick = async () => {
         if (cancelledRef.current || session !== sessionRef.current) return
         try {
-          const next = await getSyncTask(taskId)
+          const next = await Promise.all(taskIds.map((id) => getSyncTask(id)))
           // 同上：过期会话的轮询结果一律丢弃。
           if (cancelledRef.current || session !== sessionRef.current) return
-          setTask(next)
-          if (TERMINAL.has(next.status)) {
+          setTasks(next)
+          // 拉取落地过远端内容（可能改写了 instances.json）：任务进入终态时
+          // 让实例列表重拉一次，否则界面会一直显示同步前的旧列表。
+          for (const t of next) {
+            if (t.pulled && TERMINAL.has(t.status) && !pulledNotifiedRef.current.has(t.taskId)) {
+              pulledNotifiedRef.current.add(t.taskId)
+              notifySyncPulled()
+            }
+          }
+          if (next.every((t) => TERMINAL.has(t.status))) {
             clearTimer()
             return
           }
@@ -110,9 +129,10 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
       setError(null)
       // 重新发起时清掉上一轮的冲突状态：否则在首个状态返回之前，
       // 界面仍显示旧冲突列表，用户会以为冲突没被处理。
-      setTask(null)
+      setTasks([])
       setResolutions({})
       cancelledRef.current = false
+      pulledNotifiedRef.current = new Set()
       const session = ++sessionRef.current
       try {
         const { taskIds } = await startSyncRun({
@@ -123,13 +143,12 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
         // 响应回来时会话可能已经变了（对话框被关闭又重新打开，或用户改了
         // 目标又点了一次同步）。旧响应不该写进新会话的状态。
         if (session !== sessionRef.current) return
-        const first = taskIds[0]
-        if (!first) {
+        if (taskIds.length === 0) {
           setError(t('settings.sync.run.noTask'))
           return
         }
-        // 多目标时只跟踪第一个：后端按顺序逐个跑，前端逐轮展示会让人误以为卡住。
-        poll(first, session)
+        taskIdsRef.current = taskIds
+        poll(taskIds, session)
       } catch (e) {
         if (session !== sessionRef.current) return
         setError(
@@ -146,7 +165,7 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
     if (!open) {
       cancelledRef.current = true
       clearTimer()
-      setTask(null)
+      setTasks([])
       setError(null)
       setResolutions({})
       return
@@ -160,10 +179,12 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
+  /** 取消**全部**未终态任务：只取消第一个会留下仍在写盘的其余目标。 */
   async function handleCancel() {
-    if (task && !TERMINAL.has(task.status)) {
+    const pending = tasks.filter((t) => !TERMINAL.has(t.status))
+    for (const p of pending) {
       try {
-        await cancelSyncTask(task.taskId)
+        await cancelSyncTask(p.taskId)
       } catch {
         // 取消失败不阻塞关闭：任务可能刚好结束。
       }
@@ -171,15 +192,19 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
     onClose()
   }
 
-  /** 冲突裁决：所有条目都选了才能继续。 */
-  /** 还没裁决的冲突单位。 */
-  const undecided = (task?.conflicts ?? []).filter((c) => !resolutions[c.unit]).map((c) => c.unit)
+  /** 冲突单位（跨全部目标），带上来源 taskId：同一单位可能在多个目标上同时冲突。 */
+  const conflicts = tasks.flatMap((t) =>
+    (t.conflicts ?? []).map((c) => ({ ...c, taskId: t.taskId })),
+  )
+  const undecided = conflicts.filter((c) => !resolutions[c.unit]).map((c) => c.unit)
+  /** 只要有一项能采用云端，「全部用云端」就可用（只推模式下全部不可用）。 */
+  const anyCanAdoptRemote = conflicts.some((c) => c.canAdoptRemote !== false)
 
   function applyResolutions() {
     // 不允许把「没选」当成某个默认值提交：那等于替用户做了决定，
     // 而这些都是「两边都改过」的单位，选错就是丢数据。
     if (undecided.length > 0) return
-    const items: SyncResolution[] = (task?.conflicts ?? []).map((c: SyncConflict) => ({
+    const items: SyncResolution[] = conflicts.map((c) => ({
       unit: c.unit,
       choice: resolutions[c.unit],
       // 带上用户此刻看到并确认的远端版本指纹；远端在此期间变了，
@@ -191,12 +216,19 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
 
   function setAll(choice: ResolutionChoice) {
     const next: Record<string, ResolutionChoice> = {}
-    for (const c of task?.conflicts ?? []) next[c.unit] = choice
+    for (const c of conflicts) {
+      // 只推模式下「采用云端」不可执行：不能替用户把它选上，否则提交必被后端拒绝。
+      if (choice !== 'local' && c.canAdoptRemote === false) continue
+      next[c.unit] = choice
+    }
     setResolutions(next)
   }
 
-  const stageLabel = task ? t(STAGE_KEY[task.stage] ?? 'settings.sync.stage.working') : ''
-  const running = task !== null && !TERMINAL.has(task.status)
+  /** 进度条展示当前仍在跑的那个任务（都跑完了就展示最后一个）。 */
+  const active = tasks.find((t) => !TERMINAL.has(t.status)) ?? tasks[tasks.length - 1] ?? null
+  const stageLabel = active ? t(STAGE_KEY[active.stage] ?? 'settings.sync.stage.working') : ''
+  const running = tasks.some((t) => !TERMINAL.has(t.status))
+  const failed = tasks.filter((t) => t.status === 'failed')
 
   return (
     <Dialog open={open} onClose={() => void handleCancel()}>
@@ -215,50 +247,79 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
           <p className="text-sm text-muted-foreground">{t('settings.sync.run.starting')}</p>
         )}
 
-        {task && (
+        {active && (
           <>
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted-foreground">{stageLabel}</span>
                 <span className="tabular-nums text-muted-foreground">
-                  {Math.round(task.percent)}%
+                  {Math.round(active.percent)}%
                 </span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
                 <div
                   className="h-full rounded-full bg-primary transition-[width] duration-300"
-                  style={{ width: `${Math.max(0, Math.min(100, task.percent))}%` }}
+                  style={{ width: `${Math.max(0, Math.min(100, active.percent))}%` }}
                 />
               </div>
-              {task.currentFile && (
+              {active.currentFile && (
                 <p className="truncate font-mono text-[11px] text-muted-foreground">
-                  {task.currentFile}
+                  {active.currentFile}
                 </p>
               )}
             </div>
 
-            {task.status === 'completed' && (
+            {/* 多目标时逐个列结果：只看第一个会让人以为其余目标也成功了。 */}
+            {tasks.length > 1 && (
+              <ul className="flex flex-col gap-1 rounded-md border border-border/50 bg-muted/30 p-2">
+                {tasks.map((item) => (
+                  <li key={item.taskId} className="flex items-center gap-2 text-[11px]">
+                    <span className="truncate font-mono text-muted-foreground">
+                      {item.providerId}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground">
+                      {item.status === 'completed'
+                        ? item.unchanged
+                          ? t('settings.sync.run.unchanged')
+                          : t('settings.sync.run.done', {
+                              pushed: item.pushed ?? '-',
+                              pulled: item.pulled ?? '-',
+                            })
+                        : item.status === 'failed'
+                          ? (item.error ?? t('settings.sync.run.failed'))
+                          : item.status === 'cancelled'
+                            ? t('settings.sync.run.cancelled')
+                            : t(STAGE_KEY[item.stage] ?? 'settings.sync.stage.working')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {tasks.length === 1 && active.status === 'completed' && (
               <p className="text-sm">
-                {task.unchanged
+                {active.unchanged
                   ? t('settings.sync.run.unchanged')
                   : t('settings.sync.run.done', {
-                      pushed: task.pushed ?? '-',
-                      pulled: task.pulled ?? '-',
+                      pushed: active.pushed ?? '-',
+                      pulled: active.pulled ?? '-',
                     })}
               </p>
             )}
 
-            {task.status === 'failed' && task.error && (
-              <p className="text-xs text-destructive">{task.error}</p>
-            )}
+            {failed.map((item) => (
+              <p key={item.taskId} className="text-xs text-destructive">
+                {item.error}
+              </p>
+            ))}
 
-            {task.status === 'cancelled' && (
+            {active.status === 'cancelled' && (
               <p className="text-sm text-muted-foreground">{t('settings.sync.run.cancelled')}</p>
             )}
 
-            {(task.warnings?.length ?? 0) > 0 && (
+            {(active.warnings?.length ?? 0) > 0 && (
               <ul className="flex flex-col gap-1 rounded-md border border-border/50 bg-muted/30 p-2">
-                {task.warnings?.map((w) => (
+                {active.warnings?.map((w) => (
                   <li key={w} className="text-[11px] text-muted-foreground">
                     {w}
                   </li>
@@ -266,23 +327,28 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
               </ul>
             )}
 
-            {task.status === 'conflict' && (
+            {conflicts.length > 0 && (
               <div className="flex flex-col gap-2">
                 <p className="text-sm text-amber-600 dark:text-amber-500">
-                  {t('settings.sync.run.conflictIntro', { count: task.conflicts?.length ?? 0 })}
+                  {t('settings.sync.run.conflictIntro', { count: conflicts.length })}
                 </p>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="outline" onClick={() => setAll('local')}>
                     {t('settings.sync.run.allLocal')}
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => setAll('remote')}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setAll('remote')}
+                    disabled={!anyCanAdoptRemote}
+                  >
                     {t('settings.sync.run.allRemote')}
                   </Button>
                 </div>
                 <div className="flex max-h-64 flex-col gap-2 overflow-y-auto">
-                  {task.conflicts?.map((c) => (
+                  {conflicts.map((c) => (
                     <div
-                      key={c.unit}
+                      key={`${c.taskId}:${c.unit}`}
                       className="flex items-center justify-between gap-3 rounded-md border border-border/50 p-2"
                     >
                       <div className="min-w-0">
@@ -304,10 +370,14 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
                         <SelectOption value="local">
                           {t('settings.sync.run.keepLocal')}
                         </SelectOption>
-                        <SelectOption value="remote">
-                          {t('settings.sync.run.useRemote')}
-                        </SelectOption>
-                        {c.kind === 'saves' && (
+                        {/* 仅上传模式做不到「采用云端」：后端没有拉取阶段，选了会被
+                            拒绝并回到冲突清单。直接禁用，省得用户选完才发现。 */}
+                        {c.canAdoptRemote !== false && (
+                          <SelectOption value="remote">
+                            {t('settings.sync.run.useRemote')}
+                          </SelectOption>
+                        )}
+                        {c.kind === 'saves' && c.canAdoptRemote !== false && (
                           <SelectOption value="both">
                             {t('settings.sync.run.keepBoth')}
                           </SelectOption>
@@ -322,7 +392,7 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
         )}
       </DialogBody>
       <DialogFooter>
-        {task?.status === 'conflict' ? (
+        {conflicts.length > 0 ? (
           <>
             <Button variant="ghost" onClick={onClose}>
               {t('settings.sync.run.later')}
@@ -334,11 +404,10 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
             </Button>
           </>
         ) : (
-          <Button
-            variant="ghost"
-            onClick={() => void handleCancel()}
-            disabled={starting && !running}
-          >
+          // 关闭按钮**不**在启动中禁用：提交冲突裁决后的重跑期间 `tasks` 是空的
+          // （`run()` 先清空上一轮），`running` 假、`starting` 真，早先的
+          // `starting && !running` 会把按钮锁死，用户无法中止已提交的重跑。
+          <Button variant="ghost" onClick={() => void handleCancel()}>
             {running ? t('common.cancel') : t('common.close')}
           </Button>
         )}

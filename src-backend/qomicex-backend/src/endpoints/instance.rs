@@ -984,7 +984,10 @@ async fn launch_instance(
 
     // 同步正在替换这个实例的存档时不允许启动：否则游戏会读到半写完的
     // 世界，或被随后的 rename 抽掉底层文件。
-    if state.launch_tracker.is_launch_blocked(&instance_id) {
+    //
+    // 用 `try_begin_launch` 而非「先查门、再登记准备中」：后者是
+    // 「查门」与「登记准备中」两步，同步侧可以插在中间判定「没在启动」并替换存档。
+    if !state.launch_tracker.try_begin_launch(&instance_id) {
         return Err(ApiError::conflict(
             "INSTANCE_LAUNCH_BLOCKED_BY_SYNC",
             "该实例的存档正在被同步恢复，请稍后再启动",
@@ -1118,16 +1121,8 @@ async fn launch_instance(
         )
     };
 
-    tracker.set_progress(
-        &instance_id,
-        LaunchProgress {
-            stage: "starting".to_string(),
-            message: "准备启动...".to_string(),
-            progress: 0.0,
-            is_running: false,
-            ..Default::default()
-        },
-    );
+    // `starting` 进度已由入口的 `try_begin_launch` 登记（它同时挡住了同步设门），
+    // 这里不再重复写。
 
     tokio::spawn(async move {
         let mut progress = LaunchProgress {

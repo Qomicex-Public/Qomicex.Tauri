@@ -23,6 +23,7 @@ use super::snapshot::{
     P_PLUGIN_PERMISSIONS, P_PLUGIN_STATES, P_SAVES_PREFIX, P_SETTINGS,
 };
 use super::SyncContext;
+use crate::services::launch_tracker::LaunchBlockGuard;
 
 /// 恢复结果。
 #[derive(Debug, Clone, Default)]
@@ -30,10 +31,14 @@ pub struct AppliedRestore {
     /// 非致命提示（跳过的实例、未知条目等）。
     pub warnings: Vec<String>,
     /// 真正落地的存档单位（`saves/<instanceId>`）。
-    ///
-    /// 调用方只应把**这些**写进基线：运行中被跳过的存档不能记为已同步，
-    /// 否则下次同步会把它判成「本机没变、远端变了」，把用户的选择反转。
     pub applied_units: Vec<String>,
+    /// 本轮请求过、但因实例运行中/不在本机而**没有**落地的存档单位。
+    ///
+    /// 调用方只应把**这些**排除出基线：运行中被跳过的存档不能记为已同步，
+    /// 否则下次同步会把它判成「本机没变、远端变了」，把用户的选择反转。
+    /// 反过来，只推模式下一个存档都不落地，但它们的基线必须照记 ——
+    /// 否则下一轮又按首次同步判成冲突，永远推不出去。
+    pub skipped_units: Vec<String>,
     /// 实际请求处理的条目路径。
     pub restored_entries: Vec<String>,
 }
@@ -158,12 +163,19 @@ pub fn execute(
         if sanitized.is_empty() {
             continue;
         }
-        if let Err(e) =
-            crate::services::instance_config::merge_imported(&inst.game_dir, &inst.name, &sanitized)
-        {
-            notes.push(format!("写入实例 {} 配置失败: {e}", inst.name));
-        } else {
-            written_entries.push(pkg_path.clone());
+        // `merge_imported` 在版本目录不存在时返回 `Ok(false)`（什么都没写）。
+        // 只判 `Err` 会把它当成成功，前端显示「已恢复 N 项」而实际没动。
+        match crate::services::instance_config::merge_imported(
+            &inst.game_dir,
+            &inst.name,
+            &sanitized,
+        ) {
+            Ok(true) => written_entries.push(pkg_path.clone()),
+            Ok(false) => notes.push(format!(
+                "实例 {} 的版本目录不存在，跳过配置 {}",
+                inst.name, pkg_path
+            )),
+            Err(e) => notes.push(format!("写入实例 {} 配置失败: {e}", inst.name)),
         }
     }
 
@@ -178,54 +190,88 @@ pub fn execute(
         .into_iter()
         .collect();
     let mut applied_saves: Vec<String> = Vec::new();
+    // 本轮请求过但没落地的存档：调用方据此把它们排除出基线。
+    let mut skipped_saves: Vec<String> = Vec::new();
+    // 运行中实例的存档目录：共享目录模式下，一个目录可能被多个实例引用，
+    // 只要其中一个在运行，整个目录都不能被替换（打包侧 `build_package` 同口径）。
+    let running_dirs: Vec<PathBuf> = ctx
+        .instances
+        .get_all()
+        .iter()
+        .filter(|i| (ctx.is_running)(&i.id))
+        .filter_map(super::snapshot::saves_dir)
+        .collect();
+    // 目标目录 → 首次命中的实例 id。共享目录只保留一条，否则同一个 target 会进两次
+    // `dir_replaces`：第二条的 rename 在 Windows 上对非空目录必然失败，退回复制后
+    // 会把第二个实例的文件逐个覆盖进第一个的目录，产出混合两个存档的损坏结果。
+    let mut claimed_targets: std::collections::BTreeMap<PathBuf, String> =
+        std::collections::BTreeMap::new();
     for id in save_ids {
+        let unit = format!("{P_SAVES_PREFIX}{id}");
         let Some(inst) = ctx.instances.get_by_id(&id) else {
             notes.push(format!("实例 {id} 不在本机，跳过存档"));
+            skipped_saves.push(unit);
             continue;
         };
         let Some(target) = super::snapshot::saves_dir(&inst) else {
             notes.push(format!("实例 {} 的存档目录无法解析，跳过", inst.name));
+            skipped_saves.push(unit);
             continue;
         };
         let staged = unpacked_dir.join(P_SAVES_PREFIX).join(&id);
         if !staged.is_dir() {
+            skipped_saves.push(unit);
             continue;
         }
-        if (ctx.is_running)(&id) {
-            notes.push(format!("实例 {} 正在运行，跳过存档恢复", inst.name));
+        // 运行中实例（含共用同一目录的其他实例）一律跳过，否则会抽走
+        // 正在读写的存档目录。
+        if (ctx.is_running)(&id) || running_dirs.contains(&target) {
+            notes.push(format!(
+                "实例 {} 或共用其存档目录的实例正在运行，跳过存档恢复",
+                inst.name
+            ));
+            skipped_saves.push(unit);
             continue;
         }
+        if let Some(first) = claimed_targets.get(&target) {
+            // 同一个磁盘目录已被另一个实例的条目认领：包内两份内容指向同一批文件，
+            // 落地一份即可，另一份跳过并告知用户。
+            notes.push(format!(
+                "实例 {} 与 {first} 共用存档目录，只恢复其中一份",
+                inst.name
+            ));
+            skipped_saves.push(unit);
+            continue;
+        }
+        claimed_targets.insert(target.clone(), id.clone());
         batch.dir_replaces.push((target, staged));
         applied_saves.push(id);
     }
 
     // 取得这些实例的启动门，覆盖「最后一次运行状态检查 → 写入完成」整段。
-    // 只在写之前重复检查状态消不掉竞态：检查通过后用户照样能点启动。
-    // 门在 `apply` 返回后才释放（守卫按 id 存放在下面这个 Vec 里）。
+    //
+    // `try_block_launch` 在同一把锁内完成「确认没在运行也没在启动准备中 → 设门」，
+    // 与启动侧的 `try_begin_launch`（查门 → 登记准备中）互为对偶，两边不会同时
+    // 判定可以。早先这里是「查运行状态 + 设门」两步，中间有窗口：
+    // 检查通过后用户点启动，同步照样替换存档，游戏随后跑在刚被换掉的目录上。
     let gate_tracker = ctx.launch_tracker;
-    let _guards: Vec<_> = match gate_tracker {
-        Some(t) => applied_saves
-            .iter()
-            .filter(|id| !(ctx.is_running)(id))
-            .map(|id| t.block_launch(id))
-            .collect(),
-        None => Vec::new(),
-    };
-    // 被门挡住的实例如果在取得门时已经启动，就不该再写它的存档。
-    // （上面 filter 已排除运行中的；这里再收紧一次竞态窗口。）
-    if gate_tracker.is_some() {
-        let running_now: Vec<String> = applied_saves
-            .iter()
-            .filter(|id| (ctx.is_running)(id))
-            .cloned()
-            .collect();
-        if !running_now.is_empty() {
-            for id in &running_now {
-                notes.push(format!("实例 {id} 在恢复过程中启动，跳过其存档"));
+    let mut _guards: Vec<LaunchBlockGuard> = Vec::new();
+    if let Some(t) = gate_tracker {
+        let mut blocked: Vec<String> = Vec::new();
+        for id in &applied_saves {
+            match t.try_block_launch(id) {
+                Some(guard) => _guards.push(guard),
+                None => {
+                    notes.push(format!("实例 {id} 在恢复过程中启动，跳过其存档"));
+                    skipped_saves.push(format!("{P_SAVES_PREFIX}{id}"));
+                    blocked.push(id.clone());
+                }
             }
-            applied_saves.retain(|id| !running_now.contains(id));
+        }
+        if !blocked.is_empty() {
+            applied_saves.retain(|id| !blocked.contains(id));
             batch.dir_replaces.retain(|(target, _)| {
-                !running_now.iter().any(|id| {
+                !blocked.iter().any(|id| {
                     ctx.instances
                         .get_by_id(id)
                         .and_then(|i| super::snapshot::saves_dir(&i))
@@ -261,6 +307,7 @@ pub fn execute(
             .into_iter()
             .map(|id| format!("{P_SAVES_PREFIX}{id}"))
             .collect(),
+        skipped_units: skipped_saves,
         // 只回报真正写进去的：被跳过的实例配置、损坏的 JSON、运行中的存档
         // 都不算恢复成功，前端不该把它们算进「已恢复 N 项」。
         restored_entries,

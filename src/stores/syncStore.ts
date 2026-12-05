@@ -36,8 +36,8 @@ interface SyncState {
   history: SyncHistoryEntry[]
   loading: boolean
   error: string | null
-  /** 正在做连通性测试的 provider id。 */
-  testing: string | null
+  /** 正在做连通性测试的 provider id 列表（多个目标可同时测试）。 */
+  testing: string[]
 }
 
 export const useSyncStore = create<SyncState>(() => ({
@@ -46,10 +46,11 @@ export const useSyncStore = create<SyncState>(() => ({
   history: [],
   loading: false,
   error: null,
-  testing: null,
+  testing: [],
 }))
 
-function patch(partial: Partial<SyncState>) {
+/** 就地打补丁；传函数时基于最新状态计算，避免并发更新互相覆盖。 */
+function patch(partial: Partial<SyncState> | ((s: SyncState) => Partial<SyncState>)) {
   useSyncStore.setState(partial)
 }
 
@@ -62,14 +63,23 @@ function patch(partial: Partial<SyncState>) {
  */
 let writeEpoch = 0
 
+/**
+ * 读取序号：并发 `loadSyncConfig` 时只采纳最后一次的结果。
+ *
+ * `writeEpoch` 只防「写后读」，两次并发读取的 `writeEpoch` 相同，先返回的那次会
+ * 无条件覆盖后返回的 —— 表现是刚添加的目标在列表里消失。
+ */
+let loadSeq = 0
+
 /** 拉取 Provider 列表 + 配置 + 历史（进设置页/同步页时调一次）。 */
 export async function loadSyncConfig(): Promise<void> {
   const startEpoch = writeEpoch
+  const startSeq = ++loadSeq
   patch({ loading: true, error: null })
   try {
     const [cfg, history] = await Promise.all([getSyncConfig(), getSyncHistory()])
-    if (startEpoch !== writeEpoch) {
-      // 期间有写入落盘：这份读结果是旧的，丢弃。
+    if (startEpoch !== writeEpoch || startSeq !== loadSeq) {
+      // 期间有写入落盘，或已有更新的读取发出：这份结果是旧的，丢弃。
       patch({ loading: false })
       return
     }
@@ -80,6 +90,7 @@ export async function loadSyncConfig(): Promise<void> {
       loading: false,
     })
   } catch (e) {
+    if (startSeq !== loadSeq) return
     patch({
       loading: false,
       error: e instanceof Error ? e.message : String(e),
@@ -116,14 +127,14 @@ export async function removeProvider(id: string): Promise<void> {
 
 /** 连通性测试：成功返回 null，失败返回错误文本（由调用方决定怎么提示）。 */
 export async function testSyncProvider(id: string): Promise<string | null> {
-  patch({ testing: id })
+  patch((s) => ({ testing: [...s.testing, id] }))
   try {
     await apiTestProvider(id)
     return null
   } catch (e) {
     return e instanceof Error ? e.message : String(e)
   } finally {
-    patch({ testing: null })
+    patch((s) => ({ testing: s.testing.filter((x) => x !== id) }))
   }
 }
 
@@ -133,19 +144,51 @@ export async function testSyncProvider(id: string): Promise<string | null> {
  * 串行执行：后端 `PUT /sync/config` 是「整份替换」语义，两个并发请求各自
  * 基于旧配置计算，后完成的一方会把前一次的修改整体覆盖掉（表现是
  * 「刚勾的实例又变回未勾」）。这里用一条 promise 链把写入排队。
+ *
+ * 必须传 **updater 而不是已经算好的请求体**：请求体若在入队前就基于当时的
+ * `config` 算好，链只保证「顺序」不保证「基于最新值」—— 连点两个开关时，
+ * 第二次入队的 `schedule` 是旧快照拼的，会把第一次的修改整份覆盖回去。
+ * updater 在链内执行，此时 `config` 已是前一次写入的结果。
  */
 let writeChain: Promise<unknown> = Promise.resolve()
 
-export function updateSyncSettings(input: {
+export type SyncSettingsPatch = {
   schedule?: SyncSchedule
   instances?: InstanceSyncConfig[]
   direction?: SyncDirection
   order?: { id: string; order: number }[]
-}): Promise<void> {
+}
+
+/** 基于最新配置产出本次要提交的字段。返回 null 表示无需写入。 */
+export type SyncSettingsUpdater = (config: SyncConfig | null) => SyncSettingsPatch | null
+
+export function updateSyncSettings(
+  updater: SyncSettingsUpdater | SyncSettingsPatch,
+): Promise<void> {
+  const compute: SyncSettingsUpdater = typeof updater === 'function' ? updater : () => updater
+  // 乐观更新：入队前先就地打上本次修改，界面立刻响应；服务端返回后以它为准，
+  // 失败则回滚。勾选存档开关原本要等一次 `PUT /sync/config` 往返才有反应。
+  //
+  // `schedule` / `instances` 都是整份替换语义，逆操作无法从补丁推回，所以这里
+  // 存一份修改前的完整配置用于回滚。
+  const before = useSyncStore.getState().config
+  const optimistic = compute(before)
+  if (optimistic && before) {
+    patch({ config: { ...before, ...optimistic } })
+  }
   const next = writeChain.then(async () => {
-    const cfg = await saveSyncConfig(input)
-    writeEpoch += 1
-    patch({ config: cfg, providers: cfg.providers })
+    const input = compute(useSyncStore.getState().config)
+    if (!input) return
+    try {
+      const cfg = await saveSyncConfig(input)
+      writeEpoch += 1
+      patch({ config: cfg, providers: cfg.providers })
+    } catch (e) {
+      // 回滚不能直接用 `before`：连续勾选时它可能已落后于前一次成功写入，
+      // 整份覆盖会连带撤销前面的修改。重新拉一次真实状态。
+      void loadSyncConfig()
+      throw e
+    }
   })
   // 链上保留一个永不 reject 的尾节点，否则一次失败会让后续写入全部挂住。
   writeChain = next.catch(() => {})

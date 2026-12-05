@@ -131,12 +131,15 @@ fn state_guard() -> std::sync::MutexGuard<'static, ()> {
 ///
 /// 只有**文件不存在**才算首次同步（返回空）。文件存在但解析失败是数据损坏，
 /// 不能当成「没有基线」——那会让下一次同步把所有路径判成「新增/冲突」，
-/// 甚至按首次同步的语义覆盖一端。这里保留错误并让调用方看到。
+/// 甚至按首次同步的语义覆盖一端。
+///
+/// 这里保留错误并让调用方看到。读路径（判定阶段）容忍损坏：判成「无基线」最多
+/// 多报几次冲突，不会丢数据。写路径必须用 `try_load`，见 `update`。
 pub fn load() -> StateFile {
     match try_load() {
         Ok(state) => state,
         Err(e) => {
-            tracing::error!(error = %e, "同步基线损坏，本次按「无基线」继续，但不会覆盖已有基线文件");
+            tracing::error!(error = %e, "同步基线损坏，本次按「无基线」继续；写入路径会拒绝覆盖");
             StateFile::default()
         }
     }
@@ -157,12 +160,15 @@ fn try_load() -> Result<StateFile, String> {
 }
 
 /// 在临界区内读最新基线、应用修改、原子写回。
+///
+/// 读必须用 `try_load`：解析失败时**不能**基于空基线写回 —— 那会用本次一个目标的
+/// 指纹覆盖掉损坏文件，连带抹掉其余所有目标的基线。
 pub fn update<F>(mutate: F) -> std::io::Result<()>
 where
     F: FnOnce(&mut StateFile),
 {
     let _guard = state_guard();
-    let mut state = load();
+    let mut state = try_load().map_err(std::io::Error::other)?;
     mutate(&mut state);
     save_unlocked(&state)
 }

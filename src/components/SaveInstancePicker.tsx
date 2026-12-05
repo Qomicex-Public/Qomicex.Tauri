@@ -139,7 +139,7 @@ export function SaveInstancePicker({
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
 
   const allVersions = useMemo(
-    () => [...new Set(instances.map((i) => i.gameVersion))].sort(),
+    () => [...new Set(instances.map((i) => i.gameVersion || '—'))].sort(),
     [instances],
   )
   const allLoaders = useMemo(
@@ -153,7 +153,9 @@ export function SaveInstancePicker({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return instances.filter((inst) => {
-      if (versionFilter && inst.gameVersion !== versionFilter) return false
+      // 与 `allVersions` / `buildTree` 同口径：空版本号归一成 `—`，否则下拉里的
+      // 空选项筛不到任何实例。
+      if (versionFilter && (inst.gameVersion || '—') !== versionFilter) return false
       const loader = loaderLabel(inst.loader)
       if (loaderFilter === '__vanilla' && loader) return false
       if (loaderFilter && loaderFilter !== '__vanilla' && loader !== loaderFilter) return false
