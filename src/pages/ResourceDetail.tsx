@@ -9,6 +9,7 @@ import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { CopyActionIcon } from '../components/CopyActionIcon.tsx'
 import ReactMarkdown from 'react-markdown'
 import rehypeRaw from 'rehype-raw'
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
 import { PageHeader } from '../components/PageHeader.tsx'
 import { PageShell } from '../components/PageShell.tsx'
@@ -49,6 +50,9 @@ import { buildResourceShareUrl, normalizeShareSource, shareProjectId } from '../
 
 /** 资源详情 Markdown 正文与译文的统一排版。 */
 const MARKDOWN_PROSE_CLASS = 'prose max-w-none dark:prose-invert prose-headings:mt-5 prose-headings:mb-3 prose-headings:font-semibold prose-headings:text-foreground prose-h1:text-2xl prose-h2:text-xl prose-h3:text-lg prose-p:my-3 prose-p:leading-7 prose-ul:my-3 prose-ul:list-disc prose-ul:pl-5 prose-ol:my-3 prose-ol:pl-5 prose-li:my-1.5 prose-strong:text-foreground prose-code:rounded prose-code:bg-background prose-code:px-1 prose-code:py-0.5 prose-code:text-foreground prose-pre:whitespace-pre-wrap prose-pre:break-words prose-pre:rounded-xl prose-pre:border prose-pre:border-border/60 prose-pre:bg-background prose-a:text-primary hover:prose-a:text-primary/80 prose-img:max-w-full prose-img:h-auto prose-img:rounded-xl prose-img:border prose-img:border-border/60 prose-img:shadow-sm prose-hr:border-border/60 prose-blockquote:border-l-primary prose-blockquote:text-muted-foreground break-words [overflow-wrap:anywhere]'
+
+/** 脚注 id 已由 remark-gfm 加过 user-content-，sanitize 默认会再加一次导致链接指空。 */
+const SANITIZE_SCHEMA = { ...defaultSchema, clobberPrefix: '' }
 
 /**
  * 解析一个资源的 mcmod 词条：优先用标题精确匹配（CurseForge 标题常带括号后缀，
@@ -316,7 +320,8 @@ export default function ResourceDetailPage() {
     normalizeShareSource(detail.source) !== null
 
   useEffect(() => { void loadFavorites() }, [loadFavorites])
-  // 切换资源时作废在途翻译，并清掉上一个资源的译文与加载态。
+  // 切换资源或来源时作废在途翻译，并清掉上一个资源的译文与加载态。
+  // 同一个 id 可能在不同平台/类别下指向不同资源（source/category 变化不触发路由卸载）。
   useEffect(() => {
     introSeq.current += 1
     bodySeq.current += 1
@@ -324,7 +329,7 @@ export default function ResourceDetailPage() {
     setTranslatingBody(false)
     setTranslation(null)
     setBodyTranslation(null)
-  }, [resourceId])
+  }, [resourceId, source, category])
   // 收藏夹列表只在「已收藏」时才需要（未收藏时没有编辑入口，不产生额外请求）。
   useEffect(() => {
     if (isFavorited) void loadFolders()
@@ -910,7 +915,7 @@ export default function ResourceDetailPage() {
                           <div className="rounded-lg border border-border/60 bg-muted/20 p-3 text-sm leading-7 text-foreground">
                             <span className="mr-1.5 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">{t('resourceDetail.translatedMark')}</span>
                             <article className={MARKDOWN_PROSE_CLASS}>
-                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                              <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA]]}>
                                 {translation}
                               </ReactMarkdown>
                             </article>
@@ -1041,7 +1046,7 @@ export default function ResourceDetailPage() {
                   {bodyCollapsed && <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-muted/20 to-transparent pointer-events-none" />}
                   {bodyTranslation ? (
                     <article className={MARKDOWN_PROSE_CLASS}>
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA]]}>
                         {bodyTranslation}
                       </ReactMarkdown>
                     </article>
