@@ -278,6 +278,10 @@ async fn put_settings(
     // 会退回本地默认值 `.minecraft`，若原样落盘，macOS GUI 启动就会拼成 `/.minecraft`。
     body.game_dir = settings::normalize_game_dir(&body.game_dir);
 
+    // 任意客户端都可能省略该字段；写入发生在迁移之后，落盘即视为已完成迁移，
+    // 否则省略字段会让显式选择的 mymemory 在下次读取时被改回 index。
+    body.translation_provider_migrated = Some(true);
+
     settings::save_settings(&body)?;
     state
         .curseforge_fetch

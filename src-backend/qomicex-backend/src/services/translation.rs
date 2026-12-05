@@ -69,6 +69,7 @@ pub async fn translate_markdown(
 
 /// Index-Translate 整段翻译；只有超出上下文才按段落回退分块。
 async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + INDEX_CHUNK_TOTAL;
     if text.chars().count() <= INDEX_MAX_CHARS {
         match index_request(http, text).await {
             IndexOutcome::Done(t) => return Some(t),
@@ -77,7 +78,6 @@ async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
         }
     }
     let chunks = split_text(text, INDEX_CHUNK_BYTES);
-    let deadline = tokio::time::Instant::now() + INDEX_CHUNK_TOTAL;
     let mut out = String::new();
     for chunk in &chunks {
         let (body, tail) = split_trailing_whitespace(chunk);
@@ -565,7 +565,13 @@ fn split_text(text: &str, max_length: usize) -> Vec<String> {
             fence_touched |= update_fence_state(line, &mut fence);
         }
 
-        if was_in_fence {
+        // 围栏可能在本段开启、在靠后的段落里才闭合（代码块内有空行）。
+        // 这种段必须和后续代码一起进入同一块，否则模型会收到不成对的围栏。
+        let opens_unclosed_fence = !was_in_fence && fence.is_some();
+        if was_in_fence || opens_unclosed_fence {
+            if opens_unclosed_fence && !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
             current.push_str(body);
             current.push_str(sep);
             continue;
@@ -825,6 +831,18 @@ mod tests {
     #[test]
     fn chunk_budget_finishes_before_frontend_timeout() {
         assert!(INDEX_CHUNK_TOTAL < std::time::Duration::from_secs(240));
+    }
+
+    #[test]
+    fn split_text_keeps_unclosed_fence_with_its_body() {
+        // 围栏在超长段内开启、在下一段（代码块内的空行之后）才闭合：
+        // 两段必须落在同一块，否则模型收到不成对的围栏。
+        let text = format!("```\n{}\n\ncode\n```\n\nafter", "a".repeat(7000));
+        let chunks = split_text(&text, 6000);
+        assert_eq!(chunks.concat(), text, "分块拼接必须还原原文");
+        for chunk in &chunks {
+            assert_eq!(chunk.matches("```").count() % 2, 0, "围栏被拆开: {chunk:?}");
+        }
     }
 
     #[test]

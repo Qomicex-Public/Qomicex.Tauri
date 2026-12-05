@@ -257,8 +257,9 @@ export default function ResourceDetailPage() {
   const [translating, setTranslating] = useState(false)
   const [bodyTranslation, setBodyTranslation] = useState<string | null>(null)
   const [translatingBody, setTranslatingBody] = useState(false)
-  /** 翻译请求序号：切资源或发起新请求时作废在途结果，避免旧译文覆盖当前资源。 */
-  const translateSeq = useRef(0)
+  /** 翻译请求序号：简介与正文各自独立，切资源时都作废，避免旧结果覆盖当前资源。 */
+  const introSeq = useRef(0)
+  const bodySeq = useRef(0)
   const [visibleCount, setVisibleCount] = useState(0)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
   const PAGE_SIZE = 30
@@ -317,7 +318,8 @@ export default function ResourceDetailPage() {
   useEffect(() => { void loadFavorites() }, [loadFavorites])
   // 切换资源时作废在途翻译，并清掉上一个资源的译文与加载态。
   useEffect(() => {
-    translateSeq.current += 1
+    introSeq.current += 1
+    bodySeq.current += 1
     setTranslating(false)
     setTranslatingBody(false)
     setTranslation(null)
@@ -877,7 +879,7 @@ export default function ResourceDetailPage() {
                               setTranslation(null)
                               return
                             }
-                            const seq = ++translateSeq.current
+                            const seq = ++introSeq.current
                             setTranslating(true)
                             try {
                               const data = await get<{ translated: string | null }>(`/resources/${resourceId}/translate?source=${detail.source}`).catch(() => null)
@@ -890,11 +892,11 @@ export default function ResourceDetailPage() {
                                   text = fallback?.translated?.trim() ?? ''
                                 }
                               }
-                              if (seq !== translateSeq.current) return
+                              if (seq !== introSeq.current) return
                               if (text) setTranslation(text)
                               else notify(t('resourceDetail.translateFailed'), 'error')
                             } catch {
-                              if (seq !== translateSeq.current) return
+                              if (seq !== introSeq.current) return
                               notify(t('resourceDetail.translateFailed'), 'error')
                             }
                             setTranslating(false)
@@ -1011,15 +1013,15 @@ export default function ResourceDetailPage() {
                         const bodyText = detail.body?.trim() || detail.description
                         if (!bodyText) return
                         setTranslatingBody(true)
-                        const seq = ++translateSeq.current
+                        const seq = ++bodySeq.current
                         try {
                           const data = await post<{ translated: string | null }>('/resources/translate-text', { text: bodyText }, { timeoutMs: 240_000 })
                           const text = data?.translated?.trim() ?? ''
-                          if (seq !== translateSeq.current) return
+                          if (seq !== bodySeq.current) return
                           if (text) setBodyTranslation(text)
                           else notify(t('resourceDetail.translateFailed'), 'error')
                         } catch {
-                          if (seq !== translateSeq.current) return
+                          if (seq !== bodySeq.current) return
                           notify(t('resourceDetail.translateFailed'), 'error')
                         }
                         setTranslatingBody(false)
