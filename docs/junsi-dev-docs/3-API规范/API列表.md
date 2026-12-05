@@ -3370,3 +3370,11 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 
 皮肤库按贴图内容哈希（sha256 前 16 字节）去重，**去重键不包含手臂模型**：同一 PNG 以 `classic` / `slim` 重复导入会复用已有条目，已有条目的模型保持不变，新请求的模型被忽略。需要改模型请调用 `PUT /api/skin/library/{id}`。
 
+
+
+### 2026-12-05 更新
+## 翻译接口（#429 更新）
+
+- `POST /api/resources/translate-text` 的 provider 由 `settings.translationProvider` 决定，默认 `index`（Index-Translate 公共 API，整段翻译、保留 Markdown）。返回 `{original, translated, translatedAt}`，翻译失败时 `translated` 为 `null`。
+- `GET /api/resources/{id}/translate` 仍读 mcimirror 预翻译缓存；缺译文时由前端回退到 `translate-text`。
+

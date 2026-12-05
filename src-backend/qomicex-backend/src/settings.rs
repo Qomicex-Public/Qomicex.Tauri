@@ -240,6 +240,9 @@ pub struct SettingsResponse {
     pub theme_preset: Option<String>,
     pub log_level: Option<String>,
     pub translation_provider: String,
+    /// issue #429：默认翻译接口从 MyMemory 迁到 Index-Translate 的一次性标记。
+    #[serde(default)]
+    pub translation_provider_migrated: Option<bool>,
     pub bing_api_key: Option<String>,
     pub corner_radius: i32,
     pub window_corners: bool,
@@ -412,7 +415,8 @@ impl Default for SettingsResponse {
             theme: None,
             theme_preset: None,
             log_level: Some("info".to_string()),
-            translation_provider: "mymemory".to_string(),
+            translation_provider: "index".to_string(),
+            translation_provider_migrated: None,
             bing_api_key: None,
             corner_radius: 8,
             window_corners: true,
@@ -599,6 +603,20 @@ fn migrate_legacy_source_fields(v: &mut serde_json::Value) {
     }
 }
 
+/// issue #429：旧默认值 MyMemory 一次性迁移到 Index-Translate。
+///
+/// 只迁旧默认值（`mymemory`）；用户明确选过 google/bing 的保持不动。用显式标记
+/// 而不是「值 == mymemory 就改」，否则用户之后主动改回 MyMemory 会被每次启动覆盖。
+fn migrate_translation_provider(s: &mut SettingsResponse) {
+    if s.translation_provider_migrated == Some(true) {
+        return;
+    }
+    if s.translation_provider == "mymemory" {
+        s.translation_provider = "index".to_string();
+    }
+    s.translation_provider_migrated = Some(true);
+}
+
 /// 加载设置（对应 SystemEndpoints.LoadSettings：文件缺失/解析失败 → 默认值）。
 pub fn load_settings() -> SettingsResponse {
     let path = settings_path();
@@ -620,6 +638,7 @@ pub fn load_settings() -> SettingsResponse {
                     parsed.initialized = Some(true);
                 }
                 normalize_loaded_settings(&mut parsed);
+                migrate_translation_provider(&mut parsed);
                 // issue #133 一次性迁移：download_timeout 在旧版本里**从未被任何代码消费**
                 // （既没驱动前端请求超时，也没传给下载器），磁盘上的 15 只是当年那个同样
                 // 没生效的默认值，不是用户的有效选择。提升为新默认值，否则老用户升级后
@@ -790,6 +809,37 @@ pub fn validate_relay_nodes_lenient(raw: Option<&[String]>) -> Option<Vec<String
         None
     } else {
         Some(out)
+    }
+}
+
+#[cfg(test)]
+mod translation_provider_migration {
+    use super::*;
+
+    #[test]
+    fn legacy_mymemory_migrates_to_index_once() {
+        let mut s = SettingsResponse::default();
+        s.translation_provider = "mymemory".to_string();
+        s.translation_provider_migrated = None;
+        migrate_translation_provider(&mut s);
+        assert_eq!(s.translation_provider, "index");
+        assert_eq!(s.translation_provider_migrated, Some(true));
+
+        // 用户之后主动改回 MyMemory：标记已置位，不得再次覆盖
+        s.translation_provider = "mymemory".to_string();
+        migrate_translation_provider(&mut s);
+        assert_eq!(s.translation_provider, "mymemory");
+    }
+
+    #[test]
+    fn explicit_google_or_bing_is_not_rewritten() {
+        for provider in ["google", "bing"] {
+            let mut s = SettingsResponse::default();
+            s.translation_provider = provider.to_string();
+            s.translation_provider_migrated = None;
+            migrate_translation_provider(&mut s);
+            assert_eq!(s.translation_provider, provider);
+        }
     }
 }
 
