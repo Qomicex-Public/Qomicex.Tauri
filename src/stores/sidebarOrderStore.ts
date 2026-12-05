@@ -19,8 +19,9 @@ function loadOrder(): string[] {
 
 interface SidebarOrderState {
   order: string[]
-  setOrder: (order: string[]) => void
-  reset: () => void
+  /** 写入失败返回 false，由设置页提示；内存顺序仍会生效。 */
+  setOrder: (order: string[]) => boolean
+  reset: () => boolean
 }
 
 export const useSidebarOrderStore = create<SidebarOrderState>((set) => ({
@@ -29,16 +30,33 @@ export const useSidebarOrderStore = create<SidebarOrderState>((set) => ({
     set({ order })
     try {
       localStorage.setItem(SIDEBAR_ORDER_KEY, JSON.stringify(order))
+      return true
     } catch {
-      /* 忽略隐私模式写入失败 */
+      /* 隐私模式 / 配额满：内存顺序仍生效，持久化由调用方提示 */
+      return false
     }
   },
   reset: () => {
     set({ order: [] })
     try {
       localStorage.removeItem(SIDEBAR_ORDER_KEY)
+      return true
     } catch {
-      /* 同上 */
+      return false
     }
   },
 }))
+
+// 其他渲染器（多窗口 / 多标签页）写入后同步，避免各自基于旧顺序继续覆盖。
+// 用 window 上的标记防止 Vite HMR 重复注册。
+if (typeof window !== 'undefined') {
+  const host = window as typeof window & { __qomicexSidebarOrderSync?: boolean }
+  if (!host.__qomicexSidebarOrderSync) {
+    host.__qomicexSidebarOrderSync = true
+    window.addEventListener('storage', (event) => {
+      if (event.key === null || event.key === SIDEBAR_ORDER_KEY) {
+        useSidebarOrderStore.setState({ order: loadOrder() })
+      }
+    })
+  }
+}

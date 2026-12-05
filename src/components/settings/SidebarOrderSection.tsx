@@ -20,6 +20,7 @@ export function SidebarOrderSection() {
   const reset = useSidebarOrderStore((s) => s.reset)
   const pluginRegistrations = useSlotContent('sidebar:bottom')
   const [draggingId, setDraggingId] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState(false)
   // duration 0：首屏淡入交给 SettingSection，避免父子两层 opacity 叠加。
   const listRef = useAnimatedList<HTMLUListElement>([], { duration: 0 })
   const draggingIdRef = useRef<string | null>(null)
@@ -41,8 +42,10 @@ export function SidebarOrderSection() {
     // order 为空时以当前可见顺序为基线；未渲染的 ID 由 mergeVisibleOrder 保留槽位。
     const saved = order.length > 0 ? order : visibleIds
     const next = mergeVisibleOrder(saved, visibleIds, nextVisible)
-    if (next.join('\n') !== saved.join('\n')) setOrder(next)
+    if (next.join('\n') !== saved.join('\n')) setSaveError(!setOrder(next))
   }
+
+  const handleReset = () => setSaveError(!reset())
 
   const moveBy = (movingId: string, index: number, delta: number) => {
     const current = entries.map((entry) => entry.id)
@@ -92,7 +95,7 @@ export function SidebarOrderSection() {
           type="button"
           variant="ghost"
           size="sm"
-          onClick={reset}
+          onClick={handleReset}
           disabled={order.length === 0}
         >
           {t('settings.appearance.sidebarOrderReset')}
@@ -163,6 +166,11 @@ export function SidebarOrderSection() {
             )
           })}
         </ul>
+        {saveError && (
+          <p role="alert" className="px-1 pt-2 text-xs text-destructive">
+            {t('settings.appearance.sidebarOrderSaveFailed')}
+          </p>
+        )}
       </div>
     </SettingSection>
   )

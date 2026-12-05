@@ -76,15 +76,20 @@ try {
 
   // ---- 合并可见顺序：未渲染条目保留槽位 ----
   check('合并可见顺序', mergeVisibleOrder(['a', 'b', 'c'], ['a', 'b', 'c'], ['b', 'a', 'c']), ['b', 'a', 'c'])
-  check('保留未渲染槽位', mergeVisibleOrder(['a', 'h', 'b', 'c'], ['a', 'b', 'c'], ['c', 'b', 'a']), ['c', 'h', 'b', 'a'])
+  check('保留未渲染条目', mergeVisibleOrder(['a', 'h', 'b', 'c'], ['a', 'b', 'c'], ['c', 'b', 'a']), ['c', 'b', 'a', 'h'])
+  check('未渲染条目在首位', mergeVisibleOrder(['h', 'a', 'b'], ['a', 'b'], ['b', 'a']), ['h', 'b', 'a'])
   check('空持久化直接使用新顺序', mergeVisibleOrder([], ['a', 'b'], ['b', 'a']), ['b', 'a'])
-  check('新可见条目追加到末尾', mergeVisibleOrder(['a', 'b'], ['a', 'b', 'c'], ['c', 'b', 'a']), ['b', 'a', 'c'])
+  check('新可见条目留在用户摆放的位置', mergeVisibleOrder(['a', 'b'], ['a', 'b', 'c'], ['c', 'b', 'a']), ['c', 'b', 'a'])
 
   // ---- 插件项 id ----
   check('优先使用 sortKey', pluginEntryIds([
     { pluginId: 'p1', sortKey: 'menu:/x' },
     { pluginId: 'p1', sortKey: 'menu:/y' },
   ]), ['plugin:p1:menu:/x', 'plugin:p1:menu:/y'])
+  check('重复 sortKey 仍生成唯一 id', pluginEntryIds([
+    { pluginId: 'p1', sortKey: 'menu:/x' },
+    { pluginId: 'p1', sortKey: 'menu:/x' },
+  ]), ['plugin:p1:menu:/x', 'plugin:p1:menu:/x#1'])
   check('有 dedupeKey 用 dedupeKey', pluginEntryIds([
     { pluginId: 'p1', dedupeKey: 'menu:/x|X' },
     { pluginId: 'p1', dedupeKey: 'menu:/y|Y' },

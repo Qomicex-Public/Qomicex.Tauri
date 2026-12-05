@@ -44,8 +44,9 @@ export function moveToIndex(order: readonly string[], movingId: string, insertAt
 /**
  * 把当前可见条目的新顺序合并回持久化顺序。
  *
- * 未渲染的条目（插件被禁用 / 权限过滤 / 尚未注册）保留原槽位，避免一次重排
- * 把它们从 localStorage 里抹掉；新出现的可见条目追加到末尾。
+ * 从用户拖动后的可见顺序出发，把未渲染的条目（插件被禁用 / 权限过滤）
+ * 插回它原来前一个可见邻居之后，避免一次重排把它们丢掉；新出现的可见条目
+ * 按用户实际摆放的位置保留，不会被强行推到末尾。
  */
 export function mergeVisibleOrder(
   savedOrder: readonly string[],
@@ -53,17 +54,19 @@ export function mergeVisibleOrder(
   nextVisibleIds: readonly string[],
 ): string[] {
   const visible = new Set(visibleIds)
-  const savedVisible = new Set(savedOrder.filter((id) => visible.has(id)))
-  const orderedVisible = nextVisibleIds.filter((id) => savedVisible.has(id))
-  const added = nextVisibleIds.filter((id) => !savedVisible.has(id))
+  const merged = [...nextVisibleIds]
+  let anchor: string | null = null
 
-  let index = 0
-  const merged = savedOrder.map((id) => {
-    if (!savedVisible.has(id)) return id
-    return orderedVisible[index++] ?? id
-  })
-  while (index < orderedVisible.length) merged.push(orderedVisible[index++])
-  merged.push(...added)
+  for (const id of savedOrder) {
+    if (visible.has(id)) {
+      anchor = id
+      continue
+    }
+    const at = anchor ? merged.indexOf(anchor) : -1
+    const insertAt = at < 0 ? (anchor ? merged.length : 0) : at + 1
+    merged.splice(insertAt, 0, id)
+    anchor = id
+  }
   return merged
 }
 
@@ -80,10 +83,17 @@ export function pluginEntryIds(
   registrations: readonly { pluginId: string; dedupeKey?: string; sortKey?: string }[],
 ): string[] {
   const counts = new Map<string, number>()
+  const used = new Map<string, number>()
   return registrations.map((registration) => {
     const ordinal = counts.get(registration.pluginId) ?? 0
     counts.set(registration.pluginId, ordinal + 1)
-    if (registration.sortKey) return `plugin:${registration.pluginId}:${registration.sortKey}`
-    return pluginSidebarId(registration.pluginId, registration.dedupeKey, ordinal)
+    const base = registration.sortKey
+      ? `plugin:${registration.pluginId}:${registration.sortKey}`
+      : pluginSidebarId(registration.pluginId, registration.dedupeKey, ordinal)
+    // 同一个插件可能注册同路径/同文件的多个入口：加出现序号保证 id 唯一，
+    // 否则 React key 重复、moveToIndex 也会歧义。
+    const seen = used.get(base) ?? 0
+    used.set(base, seen + 1)
+    return seen === 0 ? base : `${base}#${seen}`
   })
 }
