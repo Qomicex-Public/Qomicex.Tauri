@@ -32,6 +32,8 @@ const INDEX_MAX_CHARS: usize = 24_000;
 const INDEX_CHUNK_BYTES: usize = 6_000;
 /// 分块总预算：必须小于前端 240s 超时，否则前端会先中止，失败归因于网络。
 const INDEX_CHUNK_TOTAL: std::time::Duration = std::time::Duration::from_secs(200);
+/// 分块继续对半切的最小字节数：再小仍失败说明不是长度问题。
+const INDEX_MIN_SPLIT: usize = 400;
 
 /// 翻译提供商（源：`ITranslationService` + Program.cs 按 settings 分派）。
 pub enum TranslationProvider {
@@ -68,7 +70,7 @@ pub async fn translate_markdown(
     }
 }
 
-/// Index-Translate 整段翻译；只有超出上下文才按段落回退分块。
+/// Index-Translate 整段翻译；只有超出上下文（400/413/504）或输出被截断才按段落回退分块。
 async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
     let deadline = tokio::time::Instant::now() + INDEX_CHUNK_TOTAL;
     if text.chars().count() <= INDEX_MAX_CHARS {
@@ -78,10 +80,12 @@ async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
             IndexOutcome::TooLong => {}
         }
     }
-    let chunks = split_text(text, INDEX_CHUNK_BYTES);
+    // 分块失败（尤其是 504 网关超时）时继续对半切，避免原样重发同一个请求。
+    let mut queue: Vec<String> = split_text(text, INDEX_CHUNK_BYTES);
+    queue.reverse();
     let mut out = String::new();
-    for chunk in &chunks {
-        let (body, tail) = split_trailing_whitespace(chunk);
+    while let Some(chunk) = queue.pop() {
+        let (body, tail) = split_trailing_whitespace(&chunk);
         if body.trim().is_empty() {
             out.push_str(tail);
             continue;
@@ -99,6 +103,14 @@ async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
                 out.push_str(t.trim_end());
                 out.push_str(tail);
             }
+            IndexOutcome::TooLong if chunk.len() > INDEX_MIN_SPLIT => {
+                let mut pieces = split_text(&chunk, chunk.len() / 2);
+                if pieces.len() <= 1 {
+                    return None;
+                }
+                pieces.reverse();
+                queue.extend(pieces);
+            }
             IndexOutcome::TooLong | IndexOutcome::Failed => return None,
         }
     }
@@ -111,7 +123,7 @@ async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
 
 enum IndexOutcome {
     Done(String),
-    /// 超上下文或输出被截断，调用方应回退分块。
+    /// 超上下文、输出被截断或网关超时，调用方应回退分块。
     TooLong,
     Failed,
 }
@@ -142,8 +154,8 @@ async fn index_request(http: &reqwest::Client, text: &str) -> IndexOutcome {
         Err(_) => return IndexOutcome::Failed,
     };
     let status = resp.status();
-    // 400/413 多为上下文超限；504 是网关等不到首字节（预填充过慢）。
-    // 两者都交给分块重试，其它失败直接返回。
+    // 400/413 为上下文超限；504 是网关等不到完整响应（预填充或上游过慢）。
+    // 两者都交给分块重试（块更小更快），其它失败直接返回。
     if matches!(status.as_u16(), 400 | 413 | 504) {
         return IndexOutcome::TooLong;
     }
@@ -161,6 +173,13 @@ async fn index_request(http: &reqwest::Client, text: &str) -> IndexOutcome {
             return IndexOutcome::TooLong;
         }
     }
+    // 没有 stop 说明流被截断或上游报错，部分译文不能当成功结果返回。
+    if sse.finish_reason.as_deref() == Some("length") {
+        return IndexOutcome::TooLong;
+    }
+    if !sse.is_complete() {
+        return IndexOutcome::Failed;
+    }
     let content = strip_think(&sse.content);
     if content.is_empty() {
         IndexOutcome::Failed
@@ -171,7 +190,8 @@ async fn index_request(http: &reqwest::Client, text: &str) -> IndexOutcome {
 
 /// Index SSE 响应累积器：只取 `choices[0].delta.content`，记录 `finish_reason`。
 ///
-/// 网络块可以切在多字节字符中间，所以按字节缓存、只消费到最后一个换行。
+/// 网络块可以切在多字节字符中间，所以按字节缓存、只消费到完整行；行尾兼容
+/// LF / CRLF / 单独的 CR（SSE 允许三种换行）。
 #[derive(Default)]
 struct SseTranslation {
     buf: Vec<u8>,
@@ -184,7 +204,7 @@ impl SseTranslation {
     fn push(&mut self, bytes: &[u8]) -> Option<&'static str> {
         self.buf.extend_from_slice(bytes);
         let mut new_reason = None;
-        while let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
+        while let Some(pos) = self.buf.iter().position(|b| *b == b'\n' || *b == b'\r') {
             let line: Vec<u8> = self.buf.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&line);
             if let Some(reason) = self.handle_line(&line) {
@@ -193,6 +213,11 @@ impl SseTranslation {
             }
         }
         new_reason
+    }
+
+    /// 只有收到 `finish_reason: stop` 才算完整译文。
+    fn is_complete(&self) -> bool {
+        self.finish_reason.as_deref() == Some("stop")
     }
 
     fn handle_line(&mut self, line: &str) -> Option<&'static str> {
@@ -924,6 +949,22 @@ mod tests {
         );
         assert_eq!(reason, Some("length"));
         assert_eq!(sse.content, "a");
+    }
+
+    #[test]
+    fn sse_accepts_cr_line_endings() {
+        let mut sse = SseTranslation::default();
+        sse.push(b"data: {\"choices\":[{\"delta\":{\"content\":\"\xe4\xbd\xa0\"},\"finish_reason\":null}]}\r");
+        sse.push(b"\rdata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\r");
+        assert_eq!(sse.content, "你");
+        assert!(sse.is_complete());
+    }
+
+    #[test]
+    fn sse_without_stop_is_incomplete() {
+        let mut sse = SseTranslation::default();
+        sse.push(b"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n");
+        assert!(!sse.is_complete(), "缺少 stop 不能当完整译文");
     }
 
     #[test]
