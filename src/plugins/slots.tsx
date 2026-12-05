@@ -17,6 +17,10 @@ interface SlotRegistration {
   render: () => ReactNode
   /** 可选的去重键：运行时追加的条目据此避免重复注册（停用后随注册表一并清除）。 */
   dedupeKey?: string
+  /** 侧边栏排序设置里显示的条目标题；渲染内容本身不透明，需要单独提供。 */
+  label?: string
+  /** 稳定排序键：不含显示文案；缺省时排序会退回 dedupeKey / 注册序号。 */
+  sortKey?: string
 }
 
 const slotRegistry = new Map<SlotId, SlotRegistration[]>()
@@ -46,11 +50,13 @@ export function registerSlot(
   slotId: SlotId,
   render: () => ReactNode,
   dedupeKey?: string,
+  label?: string,
+  sortKey?: string,
 ) {
   if (!slotRegistry.has(slotId)) {
     slotRegistry.set(slotId, [])
   }
-  slotRegistry.get(slotId)!.push({ slotId, pluginId, render, dedupeKey })
+  slotRegistry.get(slotId)!.push({ slotId, pluginId, render, dedupeKey, label, sortKey })
   bump()
 }
 

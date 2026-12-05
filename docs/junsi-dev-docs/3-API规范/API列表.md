@@ -930,10 +930,18 @@ Yggdrasil.MinecraftToken.Create Yggdrasil.Server.Join`。
 
 ### POST `/api/logs/export-all-to`
 
-打包所有日志到指定路径。
+打包所有日志为 zip。
+
+`dest` 可选：省略（或传空串）时后端写到 `{数据目录}/logs/logs-<时间戳>.zip`
+（毫秒精度，排他创建），并在响应的 `path` 里返回实际写入位置；传 `dest` 时
+写入该路径（覆盖同名文件）。自动导出的归档不会再被打进后续导出包。
 
 ```json
 { "dest": "C:\\logs.zip" }
+```
+
+```json
+{ "path": "C:\\Users\\me\\AppData\\Local\\qomicex-launcher\\logs\\logs-20261204-162157577.zip" }
 ```
 
 ### GET `/api/logs/export-all`
@@ -1843,7 +1851,9 @@ data: [plugin:com.example.demo:info] hello
 
 ### GET `/api/settings/backgrounds/{name}`
 
-获取背景图片（image/png）。
+获取背景资源。按扩展名返回 MIME（图片 / 视频，含 `video/x-matroska`）；
+支持单段 `Range`（`bytes`，大小写不敏感）→ `206 + Content-Range`，
+越界 → `416`，不认识的单位忽略 Range 返回完整 `200`。
 
 ### GET `/api/settings/download-sources/ping`
 
@@ -3363,7 +3373,8 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 
 
 ### 2026-11-29 新增
-### 配置与存档云同步 `/api/sync/*`（issue #403）
+
+#### 配置与存档云同步 `/api/sync/*`（issue #403）
 
 设计见 ADR-143。首期只提供 `local` 与 `webdav` 两类同步目标，可并存多个，顺序由用户配置。
 凭据机器绑定加密后单独落盘（`data/sync-providers.dat`），**响应里永远没有明文**。
@@ -3411,3 +3422,10 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 `directories` / `backgroundImage` / `fontFamily`）、本机网络与凭据
 （`proxyHost` / `ignoreSslCert` / `bingApiKey`）、安装态标记
 （`initialized` / `downloadTimeoutMigrated`）、实例账号令牌与图标 base64。
+
+### 2026-12-05 更新
+
+#### 翻译接口（#429 更新）
+
+- `POST /api/resources/translate-text` 的 provider 由 `settings.translationProvider` 决定，默认 `index`（Index-Translate 公共 API，整段翻译、保留 Markdown）。返回 `{original, translated, translatedAt}`，翻译失败时 `translated` 为 `null`。
+- `GET /api/resources/{id}/translate` 仍读 mcimirror 预翻译缓存；缺译文时由前端回退到 `translate-text`。

@@ -232,6 +232,14 @@ struct JavaRuntimeStore {
     file_lock: Mutex<()>,
 }
 
+/// 扫描结果缓存。深扫（全盘 BFS）只在用户点「深度扫描」时跑；启动/安装没有扫描
+/// 预算，只能 Quick 扫一遍固定路径。把扫描结果落盘后，启动链路读列表就能看到
+/// 深扫找到的运行时，不必再为了它们扫一次盘。
+const SCAN_CACHE_FILE: &str = "java-scan-cache.json";
+
+/// 缓存条目上限：全盘扫描可能扫出 IDE/Gradle 自带的一堆 JDK，没必要全留着。
+const SCAN_CACHE_LIMIT: usize = 64;
+
 impl JavaRuntimeStore {
     fn new(core: Arc<GameCore>) -> Arc<Self> {
         let data_dir = table_base_dir();
@@ -326,10 +334,70 @@ impl JavaRuntimeStore {
         for r in self.scan_java_download_dir().await {
             merged.entry(full_path(&r.path)).or_insert(r);
         }
+        // 用户显式扫描过的结果（含深扫）。启动/安装没有扫描预算，靠这份缓存复用，
+        // 不再为了一个已经扫描过的 Java 重新扫盘。条目在读取时重新探测，坏运行时不会入选。
+        for r in self.load_scan_cache().await {
+            merged.entry(full_path(&r.path)).or_insert(r);
+        }
         for r in self.get_custom().await {
             merged.insert(full_path(&r.path), r);
         }
         merged.into_values().collect()
+    }
+
+    /// 扫描缓存与 `java-runtimes.json` 同目录。
+    fn scan_cache_path(&self) -> PathBuf {
+        self.file_path.with_file_name(SCAN_CACHE_FILE)
+    }
+
+    /// 读原始缓存条目（不做探测）。合并写回时用它：写锁内不能跑子进程。
+    fn read_scan_cache_raw(&self) -> Vec<JavaRuntimeDto> {
+        let Ok(json) = std::fs::read_to_string(self.scan_cache_path()) else {
+            return Vec::new();
+        };
+        serde_json::from_str::<Vec<JavaRuntimeDto>>(&json).unwrap_or_default()
+    }
+
+    /// 缓存里真正可用的运行时。路径存在 + `release` 大版本没漂移只是廉价过滤，
+    /// 文件在但 JRE 损坏只有探测才能发现——否则启动会选中一个跑不起来的 Java。
+    async fn load_scan_cache(&self) -> Vec<JavaRuntimeDto> {
+        let mut out = Vec::new();
+        for entry in usable_scan_cache_entries(self.read_scan_cache_raw()) {
+            if let Some(rt) = self.validate_path(&entry.path).await {
+                if rt.state == "Valid" {
+                    out.push(with_discovered_by(rt, "ScanCache"));
+                }
+            }
+        }
+        out
+    }
+
+    /// 写扫描缓存：与旧缓存合并，一次 Quick 扫描不会抹掉之前深扫的结果。
+    ///
+    /// 与自定义列表共用 `file_lock`：并发扫描是读-改-写，不串行会互相覆盖。
+    /// 写临时文件再 rename，避免读取方看到半份 JSON。
+    fn save_scan_cache(&self, scanned: &[JavaRuntimeDto]) {
+        let _guard = self.file_lock.lock().unwrap();
+        let mut merged = self.read_scan_cache_raw();
+        for r in scanned {
+            // 本次扫描把该路径判成不可用的：旧缓存条目必须一并失效，
+            // 否则它仍会以 Valid 出现在启动列表里
+            merged.retain(|e| !path_eq(&e.path, &r.path));
+            if r.state == "Valid" {
+                merged.insert(0, r.clone());
+            }
+        }
+        merged.truncate(SCAN_CACHE_LIMIT);
+        let Ok(json) = serde_json::to_string(&merged) else {
+            return;
+        };
+        let path = self.scan_cache_path();
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)) {
+            let _ = std::fs::remove_file(&tmp);
+            // 缓存写不进去不影响本次扫描结果，但下次启动会看不到，必须留痕
+            tracing::warn!(error = %e, "Java 扫描缓存写入失败");
+        }
     }
 
     /// 扫描下载目录下的已装运行时（对应 ScanJavaDownloadDirAsync，DiscoveredBy="DownloadDir"）。
@@ -887,7 +955,10 @@ async fn search(
     for r in data.store.scan_java_download_dir().await {
         merged.entry(full_path(&r.path)).or_insert(r);
     }
-    Ok(Json(merged.into_values().collect()))
+    let list: Vec<JavaRuntimeDto> = merged.into_values().collect();
+    // 记下这次扫描结果：启动/安装等路径只读列表，不再自己扫盘（issue #426）。
+    data.store.save_scan_cache(&list);
+    Ok(Json(list))
 }
 
 async fn get_custom(State(s): State<SharedState>) -> ApiResult<Json<Vec<JavaRuntimeDto>>> {
@@ -1316,6 +1387,20 @@ fn path_eq(a: &str, b: &str) -> bool {
     }
 }
 
+/// 缓存条目只有路径仍存在、且实际大版本仍与记录一致才算可用：
+/// Java 被卸载后继续推荐会让启动直接失败，原地升级（25 → 21）后版本号会撒谎。
+/// 读不到 `release`（部分精简 JRE）时保留记录值，不做猜测。
+fn usable_scan_cache_entries(entries: Vec<JavaRuntimeDto>) -> Vec<JavaRuntimeDto> {
+    entries
+        .into_iter()
+        .filter(|e| e.state == "Valid" && Path::new(&e.path).is_file())
+        .filter(|e| match java_major_from_path(Path::new(&e.path)) {
+            Some(major) => major == e.major_version,
+            None => true,
+        })
+        .collect()
+}
+
 /// 路径归一为 java 可执行文件：已是 exe 文件 → 原样；目录 → 递归找
 /// `bin/java(.exe)`（validate_path 目录输入兼容）。
 fn resolve_java_executable(p: &str) -> Option<String> {
@@ -1481,7 +1566,7 @@ fn log_download_dir_error(msg: &str) {
 /// Java 探测结果响应（复制 core `JavaResult`，但 `state`/`type` 按 C# 后端
 /// 全局 `UseStringEnumConverter` 序列化为字符串，`majorVersion` 保持数字），
 /// 与前端 `JavaRuntime` 期望一致（`type`/`state` 为 string）。
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct JavaRuntimeDto {
     path: String,
@@ -1491,7 +1576,7 @@ struct JavaRuntimeDto {
     arch: String,
     #[serde(rename = "type")]
     r#type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     discovered_by: Option<String>,
     name: String,
 }
@@ -1741,5 +1826,68 @@ mod tests {
         assert_eq!(back.state, JavaState::Valid);
         assert_eq!(back.r#type, JavaType::JRE);
         assert_eq!(back.discovered_by, "DownloadDir");
+    }
+
+    fn cached_dto(path: &str, state: &str) -> JavaRuntimeDto {
+        JavaRuntimeDto {
+            path: path.to_string(),
+            major_version: 21,
+            version: "21.0.1".to_string(),
+            state: state.to_string(),
+            arch: "x64".to_string(),
+            r#type: "JDK".to_string(),
+            discovered_by: Some("Scan".to_string()),
+            name: "Java 21.0.1".to_string(),
+        }
+    }
+
+    #[test]
+    fn scan_cache_drops_missing_paths_and_invalid_states() {
+        let root = std::env::temp_dir().join(format!("qomicex-java-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let live = root.join("java");
+        std::fs::write(&live, b"").unwrap();
+        let live_path = live.to_string_lossy().into_owned();
+        let gone_path = root.join("gone").to_string_lossy().into_owned();
+
+        let kept = usable_scan_cache_entries(vec![
+            cached_dto(&live_path, "Valid"),
+            cached_dto(&gone_path, "Valid"),
+            cached_dto(&live_path, "InvalidPath"),
+        ]);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].path, live_path);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_cache_round_trips_json() {
+        // 缓存靠 serde 落盘再读回，字段必须能反序列化（DTO 原本只 derive Serialize）。
+        let json = serde_json::to_string(&vec![cached_dto("/opt/jdk/bin/java", "Valid")]).unwrap();
+        let back: Vec<JavaRuntimeDto> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back[0].path, "/opt/jdk/bin/java");
+        assert_eq!(back[0].major_version, 21);
+        assert_eq!(back[0].discovered_by.as_deref(), Some("Scan"));
+    }
+
+    #[test]
+    fn scan_cache_drops_entries_whose_actual_major_changed() {
+        // 原地替换 JDK（25 → 21）后路径不变、缓存里的 majorVersion 会撒谎。
+        let root =
+            std::env::temp_dir().join(format!("qomicex-java-cache-major-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let exe = root.join("bin").join("java");
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(root.join("release"), "JAVA_VERSION=\"17.0.9\"\n").unwrap();
+
+        // cached_dto 记录的是 21，实际 release 已是 17
+        let entries = usable_scan_cache_entries(vec![cached_dto(&exe.to_string_lossy(), "Valid")]);
+        assert!(
+            entries.is_empty(),
+            "版本已变的缓存条目仍在推荐: {entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -5,11 +5,12 @@
 //! 自包含切片：无需额外服务注入，用于验证框架/错误封装/设置持久化/CORS/HTTP ping。
 
 use std::convert::Infallible;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -277,6 +278,10 @@ async fn put_settings(
     // 会退回本地默认值 `.minecraft`，若原样落盘，macOS GUI 启动就会拼成 `/.minecraft`。
     body.game_dir = settings::normalize_game_dir(&body.game_dir);
 
+    // 任意客户端都可能省略该字段；写入发生在迁移之后，落盘即视为已完成迁移，
+    // 否则省略字段会让显式选择的 mymemory 在下次读取时被改回 index。
+    body.translation_provider_migrated = Some(true);
+
     settings::save_settings(&body)?;
     state
         .curseforge_fetch
@@ -373,7 +378,10 @@ async fn list_backgrounds() -> ApiResult<Json<Vec<String>>> {
     Ok(Json(files))
 }
 
-async fn get_background(AxumPath(name): AxumPath<String>) -> ApiResult<Response> {
+async fn get_background(
+    AxumPath(name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Response> {
     let path = backgrounds_dir().join(&name);
     if !path.is_file() {
         return Err(ApiError::not_found(
@@ -381,17 +389,115 @@ async fn get_background(AxumPath(name): AxumPath<String>) -> ApiResult<Response>
             "Background image not found",
         ));
     }
-    let bytes = std::fs::read(&path)?;
-    Ok((
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, background_content_type(&name))],
-        bytes,
-    )
-        .into_response())
+    // 视频文件可有几十 MB：Range 命中时只读请求的那一段，不整份读进内存再切片。
+    let total = std::fs::metadata(&path)?.len();
+    let mime = background_content_type(&name);
+    let full = |path: &std::path::Path| -> ApiResult<Response> {
+        let mut resp = (StatusCode::OK, std::fs::read(path)?).into_response();
+        resp.headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+        resp.headers_mut()
+            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        Ok(resp)
+    };
+    // `<video>` 会先发 `Range: bytes=0-`，忽略 Range 就得整份 200 响应，
+    // loop/seek 每次都重下并重读整个文件。
+    let Some(spec) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        return full(&path);
+    };
+    let (start, end) = match parse_range(spec, total) {
+        // 单位不认识：按 RFC 7233 §3.1 忽略整个 Range 头，返回完整 200
+        RangeSpec::Ignore => return full(&path),
+        RangeSpec::Unsatisfiable => {
+            let mut resp = (StatusCode::RANGE_NOT_SATISFIABLE, "").into_response();
+            resp.headers_mut().insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes */{total}"))
+                    .unwrap_or_else(|_| HeaderValue::from_static("bytes */*")),
+            );
+            return Ok(resp);
+        }
+        RangeSpec::Bytes(start, end) => (start, end),
+    };
+    let mut slice = vec![0u8; (end - start + 1) as usize];
+    let mut file = std::fs::File::open(&path)?;
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut slice)?;
+    let mut resp = (StatusCode::PARTIAL_CONTENT, slice).into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    resp.headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    resp.headers_mut().insert(
+        header::CONTENT_RANGE,
+        HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
+            .unwrap_or_else(|_| HeaderValue::from_static("bytes */*")),
+    );
+    Ok(resp)
+}
+
+/// 单段 `Range` 的解析结果。
+#[derive(Debug, PartialEq)]
+enum RangeSpec {
+    /// 单位不认识 / 头无法解释：按 RFC 7233 忽略 Range，返回完整 200。
+    Ignore,
+    /// 单位是 `bytes` 但范围越界：416。
+    Unsatisfiable,
+    /// 闭区间。
+    Bytes(u64, u64),
+}
+
+/// 解析单段 `Range: bytes=a-b`。多段只取第一段。单位大小写不敏感。
+fn parse_range(spec: &str, total: u64) -> RangeSpec {
+    let Some((unit, value)) = spec.trim().split_once('=') else {
+        return RangeSpec::Ignore;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return RangeSpec::Ignore;
+    }
+    if total == 0 {
+        return RangeSpec::Unsatisfiable;
+    }
+    // 只实现单段：多段请求按 RFC 7233 允许的方式整体忽略，返回完整 200，
+    // 避免「首段越界但后面有可满足区间」被误判成 416。
+    if value.contains(',') {
+        return RangeSpec::Ignore;
+    }
+    let first = value.split(',').next().unwrap_or("").trim();
+    let Some((a, b)) = first.split_once('-') else {
+        return RangeSpec::Unsatisfiable;
+    };
+    if a.is_empty() {
+        let Ok(n) = b.parse::<u64>() else {
+            return RangeSpec::Unsatisfiable;
+        };
+        if n == 0 {
+            return RangeSpec::Unsatisfiable;
+        }
+        return RangeSpec::Bytes(total.saturating_sub(n), total - 1);
+    }
+    let Ok(start) = a.parse::<u64>() else {
+        return RangeSpec::Unsatisfiable;
+    };
+    if start >= total {
+        return RangeSpec::Unsatisfiable;
+    }
+    let end = if b.is_empty() {
+        total - 1
+    } else {
+        match b.parse::<u64>() {
+            Ok(end) => end.min(total - 1),
+            Err(_) => return RangeSpec::Unsatisfiable,
+        }
+    };
+    if end < start {
+        return RangeSpec::Unsatisfiable;
+    }
+    RangeSpec::Bytes(start, end)
 }
 
 /// 按扩展名返回背景资源的 MIME 类型。支持静态图片、动图（GIF/APNG/动态 WebP）
-/// 与视频（MP4/WebM）；未知扩展名回退 `application/octet-stream`。
+/// 与视频（MP4/WebM/MKV）；未知扩展名回退 `application/octet-stream`。
 fn background_content_type(name: &str) -> &'static str {
     let ext = std::path::Path::new(name)
         .extension()
@@ -409,6 +515,7 @@ fn background_content_type(name: &str) -> &'static str {
         "svg" => "image/svg+xml",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
         "ogv" | "ogg" => "video/ogg",
         "mov" => "video/quicktime",
         _ => "application/octet-stream",
@@ -822,5 +929,35 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert!(ensure_dir_for_open(&target).is_err());
         assert!(!root.exists(), "missing parent must not be recreated");
+    }
+
+    #[test]
+    fn background_content_type_serves_video_for_mkv() {
+        assert_eq!(background_content_type("a.mp4"), "video/mp4");
+        // mkv 回退 octet-stream 时前端按图片渲染，视频永远加载不出来
+        assert_eq!(background_content_type("A.MKV"), "video/x-matroska");
+        assert_eq!(background_content_type("a.png"), "image/png");
+    }
+
+    #[test]
+    fn parse_range_handles_open_closed_suffix_and_invalid() {
+        assert_eq!(parse_range("bytes=0-", 100), RangeSpec::Bytes(0, 99));
+        assert_eq!(parse_range("bytes=10-19", 100), RangeSpec::Bytes(10, 19));
+        assert_eq!(parse_range("bytes=90-200", 100), RangeSpec::Bytes(90, 99));
+        assert_eq!(parse_range("bytes=-10", 100), RangeSpec::Bytes(90, 99));
+        // 单位大小写不敏感（RFC 7233 的 range-unit 是大小写不敏感的 token）
+        assert_eq!(parse_range("Bytes=10-19", 100), RangeSpec::Bytes(10, 19));
+        // 不认识的单位：忽略整个 Range 头，交给调用方回 200
+        assert_eq!(parse_range("items=0-1", 100), RangeSpec::Ignore);
+        assert_eq!(parse_range("bytes", 100), RangeSpec::Ignore);
+        // 多段：只支持单段，整体忽略（首段越界但后面可满足时不能误判 416）
+        assert_eq!(parse_range("bytes=100-199,0-1", 100), RangeSpec::Ignore);
+        assert_eq!(parse_range("bytes=0-1,5-9", 100), RangeSpec::Ignore);
+        // 语法错误 / 越界：416
+        assert_eq!(parse_range("bytes=-0", 100), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range("bytes=100-", 100), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range("bytes=9-1", 100), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range("bytes=abc", 100), RangeSpec::Unsatisfiable);
+        assert_eq!(parse_range("bytes=0-", 0), RangeSpec::Unsatisfiable);
     }
 }

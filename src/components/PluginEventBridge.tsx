@@ -85,6 +85,8 @@ export function PluginEventBridge() {
           />
         ),
         dedupeKey,
+        label,
+        `menu:${path}`,
       )
     }
     function handleKeyDown(e: KeyboardEvent) {

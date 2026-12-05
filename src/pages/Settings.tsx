@@ -4,7 +4,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faGithub, faJava } from '@fortawesome/free-brands-svg-icons'
-import { ArrowUp, BookOpen, Boxes, Bot, Bug, Check, CheckCircle2, ChevronRight, Cloud, Coffee, Database, Download, ExternalLink, FileText, Folder, FolderOpen, Globe, Heart, Image, Info, Key, Loader2, Minus, Monitor, Palette, Plus, Puzzle, Rocket, RotateCw, Scale, Search, Server, Settings as SettingsIcon, ShieldHalf, SlidersHorizontal, Tag, Trash2, TriangleAlert, Users, Zap } from 'lucide-react'
+import { ArrowUp, BookOpen, Boxes, Bot, Bug, Check, CheckCircle2, ChevronRight, Cloud, Coffee, Database, Download, ExternalLink, FileText, Film, Folder, FolderOpen, Globe, Heart, Image, Info, Key, Loader2, Minus, Monitor, Palette, Plus, Puzzle, Rocket, RotateCw, Scale, Search, Server, Settings as SettingsIcon, ShieldHalf, SlidersHorizontal, Tag, Trash2, TriangleAlert, Users, Zap } from 'lucide-react'
 import { ArrowUp as ArrowUpData, ChevronDown as ChevronDownData, ChevronRight as ChevronRightData, RotateCw as RotateCwData, Search as SearchData, Trash2 as Trash2Data, Zap as ZapData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { CopyActionIcon } from '../components/CopyActionIcon.tsx'
@@ -22,6 +22,7 @@ import { Switch } from '../components/ui'
 import { PageHeader } from '../components/PageHeader.tsx'
 import { PageShell } from '../components/PageShell.tsx'
 import { SettingRow, SettingSection } from '../components/settings/SettingRow.tsx'
+import { SidebarOrderSection } from '../components/settings/SidebarOrderSection.tsx'
 import RelayNodesSection from '../components/settings/RelayNodesSection.tsx'
 import DebugTab from '../components/DebugTab.tsx'
 import DeepLinkSection from '../components/DeepLinkSection.tsx'
@@ -46,7 +47,8 @@ import type { LangChoice } from '../i18n/lang.ts'
 import { cn } from '../lib/utils.ts'
 import { normalizeHex, THEME_COLOR_MODE_BACKGROUND } from '../lib/themeColor.ts'
 import { applySettingsToDom } from '../lib/applySettingsToDom.ts'
-import { logError } from '../lib/frontendLog.ts'
+import { logError, logWarn } from '../lib/frontendLog.ts'
+import { MEDIA_PLAYBACK_SUPPORTED } from '../lib/mediaSupport.ts'
 import type { SystemInfo, JavaDownloadVendorInfo, DownloadTask } from '../types/index.ts'
 import {
   addCustomJavaRuntime,
@@ -231,21 +233,33 @@ function saveSettings(settings: AppSettings, throwOnError = false): Promise<void
 /** 背景资源类型：按扩展名判定 */
 function bgKind(name: string): 'video' | 'animation' | 'image' {
   const ext = name.split('?')[0].split('.').pop()?.toLowerCase() ?? ''
-  if (['mp4', 'webm', 'ogv', 'ogg', 'mov'].includes(ext)) return 'video'
+  if (['mp4', 'webm', 'mkv', 'ogv', 'ogg', 'mov'].includes(ext)) return 'video'
   if (['gif', 'webp', 'apng'].includes(ext)) return 'animation'
   return 'image'
 }
 
 /**
  * 背景预览缩略图：
- * - 视频：`<video preload="metadata">` 显示首帧（浏览器自动渲染第一帧）
+ * - 视频：按索引逐个错峰挂载 `<video>` 渲染静态首帧（不自动播放、不循环）。
+ *   一次创建 N 个解码管线会把弱机上的 WebView 顶住，所以每个隔 120ms 挂一个。
  * - 动图（GIF/APNG/WebP）：静态首帧 canvas，鼠标悬停时切换为 `<img>` 播放
  * - 静态图：直接 `<img>`
  */
-function BackgroundPreview({ name, url, className }: { name: string; url: string; className?: string }) {
+function BackgroundPreview({ name, url, generation, index, className }: { name: string; url: string; generation: number; index: number; className?: string }) {
   const kind = bgKind(name)
   const [hover, setHover] = useState(false)
+  const [videoFailed, setVideoFailed] = useState(false)
+  // 逐个错峰挂载（第 N 个延迟 N×120ms）：不用 Math.min 封顶，否则索引 20 之后
+  // 会在同一时刻一起挂载，弱机上又变成一次创建 N 个解码管线。
+  const [armed, setArmed] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+
+  useEffect(() => {
+    if (kind !== 'video') return
+    setArmed(false)
+    const timer = setTimeout(() => setArmed(true), index * 120)
+    return () => clearTimeout(timer)
+  }, [kind, url, generation, index])
 
   useEffect(() => {
     if (kind !== 'animation') return
@@ -261,16 +275,38 @@ function BackgroundPreview({ name, url, className }: { name: string; url: string
     return () => { img.onload = null }
   }, [kind, url])
 
+  // 同名文件被替换后 url 不变：显式刷新会推进 generation，据此重试预览
+  useEffect(() => { setVideoFailed(false) }, [url, generation])
+
   if (kind === 'video') {
-    // `#t=0.1` 片段强制解码定位到首帧，避免 preload=metadata 下部分引擎显示黑屏
+    // 宿主没有可用的媒体后端时不挂解码器：WebKit 建管线失败会挂死整个窗口
+    if (!MEDIA_PLAYBACK_SUPPORTED) {
+      return (
+        <div className={cn('relative flex items-center justify-center bg-muted/40', className)}>
+          <Film className="h-4 w-4 text-muted-foreground" />
+        </div>
+      )
+    }
+    // 首帧缩略图直接由 <video> 渲染（`#t=0.1` 强制定位到第一帧，部分引擎
+    // preload=metadata 下会黑屏）。这是唯一能把视频与视频区分开的信息，
+    // 只做静态首帧，不自动播放；解码失败才退回图标。
     return (
-      <video
-        src={`${url}#t=0.1`}
-        muted
-        preload="metadata"
-        playsInline
-        className={className}
-      />
+      <div className={cn('relative flex items-center justify-center bg-muted/40', className)}>
+        <Film className="absolute h-4 w-4 text-muted-foreground" />
+        {armed && !videoFailed && (
+          <video
+            src={`${url}#t=0.1`}
+            muted
+            preload="metadata"
+            playsInline
+            onError={() => {
+              setVideoFailed(true)
+              logWarn('appearance.background.preview', new Error('背景预览无法解码'), { name })
+            }}
+            className="relative h-full w-full object-cover"
+          />
+        )}
+      </div>
     )
   }
   if (kind === 'animation') {
@@ -885,16 +921,33 @@ export default function Settings() {
   // 锚点滚动用：loadedRef 是给同步 handler 用的，effect 需要能触发重跑的状态
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [backgrounds, setBackgrounds] = useState<string[]>([])
+  const [backgroundsGeneration, setBackgroundsGeneration] = useState(0)
+  const bgRequestRef = useRef(0)
   const [fontList, setFontList] = useState<string[]>([])
+
+  // 背景列表只有一个加载入口：初始加载与「刷新」按钮共用。
+  // 请求序号丢弃迟到响应，避免旧列表覆盖刚刷新出来的结果。
+  const loadBackgrounds = useCallback(async () => {
+    const seq = ++bgRequestRef.current
+    try {
+      const list = await get<string[]>('/settings/backgrounds')
+      if (seq !== bgRequestRef.current) return
+      setBackgrounds(list)
+      // 文件可能被同名覆盖，推进代次让预览重新尝试解码
+      setBackgroundsGeneration((g) => g + 1)
+    } catch {
+      // 读取失败保持现状：失败不等于「列表里没有这个文件」
+    }
+  }, [])
 
   useEffect(() => {
     apiLoadSettings().then((s) => {
       setSettings(s)
       loadedRef.current = true
     }).catch(() => {}).finally(() => setSettingsLoaded(true))
-    get<string[]>('/settings/backgrounds').then(setBackgrounds).catch(() => {})
+    void loadBackgrounds()
     getSystemFonts().then(setFontList).catch(() => {})
-  }, [])
+  }, [loadBackgrounds])
 
   useEffect(() => {
     if (category === 'about') {
@@ -1368,6 +1421,7 @@ export default function Settings() {
                     onChange={(v) => update('translationProvider', v)}
                     className="w-48"
                   >
+                    <SelectOption value="index">{t('settings.launcher.translationIndex')}</SelectOption>
                     <SelectOption value="mymemory">{t('settings.launcher.translationDefault')}</SelectOption>
                     <SelectOption value="google">{t('settings.launcher.translationGoogle')}</SelectOption>
                     <SelectOption value="bing">Bing Translator</SelectOption>
@@ -2188,7 +2242,18 @@ export default function Settings() {
 
           <TabContent direction="vertical" activeTab={category} tabId="appearance">
             <div className="space-y-6">
-              <SettingSection title={t('settings.appearance.title')} icon={<Palette className="h-4 w-4" />}>
+              <SettingSection title={t('settings.appearance.theme')} icon={<Palette className="h-4 w-4" />}>
+                <SettingRow
+                  label={t('settings.appearance.themeMode')}
+                  control={
+                    <Select value={settings.theme} onChange={(v) => update('theme', v as AppSettings['theme'])} className="w-48">
+                      <SelectOption value="dark">{t('settings.appearance.dark')}</SelectOption>
+                      <SelectOption value="light">{t('settings.appearance.light')}</SelectOption>
+                      <SelectOption value="system">{t('settings.appearance.themeSystem')}</SelectOption>
+                    </Select>
+                  }
+                />
+
                 <SettingRow
                   label={t('settings.appearance.themePreset')}
                   control={
@@ -2255,77 +2320,6 @@ export default function Settings() {
                         </Button>
                       </Tooltip>
                     </div>
-                  }
-                />
-
-                <SettingRow
-                  label={t('settings.appearance.animations')}
-                  description={t('settings.appearance.animationsDesc')}
-                  control={
-                    <Switch
-                      checked={settings.animationsEnabled}
-                      onCheckedChange={(c) => update('animationsEnabled', c === true)}
-                    />
-                  }
-                />
-                {settings.animationsEnabled && (
-                  <div className="space-y-2 px-4 py-3">
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="range"
-                        min={0.25}
-                        max={2}
-                        step={0.25}
-                        value={settings.animationSpeed}
-                        onChange={(e) => update('animationSpeed', parseFloat(e.target.value))}
-                        className="flex-1"
-                      />
-                      <span className="w-12 shrink-0 text-sm tabular-nums text-muted-foreground">{settings.animationSpeed}x</span>
-                    </div>
-                    <div className="flex justify-between text-[11px] text-muted-foreground">
-                      <span>{t('settings.appearance.slow')}</span>
-                      <span>{t('settings.appearance.normal')}</span>
-                      <span>{t('settings.appearance.fast')}</span>
-                    </div>
-                  </div>
-                )}
-
-                {settings.animationsEnabled && (
-                  <SettingRow
-                    label={t('settings.appearance.gpuAcceleration')}
-                    description={t('settings.appearance.gpuAccelerationDesc')}
-                    control={
-                      <Switch
-                        checked={settings.gpuAcceleration !== false}
-                        onCheckedChange={(c) => update('gpuAcceleration', c === true)}
-                      />
-                    }
-                  />
-                )}
-
-                <SettingRow
-                  label={t('settings.appearance.maxFrameRate')}
-                  description={t('settings.appearance.maxFrameRateDesc')}
-                  control={
-                    <Select value={String(settings.maxFrameRate ?? 0)} onChange={(v) => update('maxFrameRate', Number(v))} className="w-48">
-                      <SelectOption value="0">{t('settings.appearance.maxFrameRateUnlimited')}</SelectOption>
-                      <SelectOption value="30">30 FPS</SelectOption>
-                      <SelectOption value="60">60 FPS</SelectOption>
-                      <SelectOption value="120">120 FPS</SelectOption>
-                      <SelectOption value="144">144 FPS</SelectOption>
-                    </Select>
-                  }
-                />
-              </SettingSection>
-              <SettingSection title={t('settings.appearance.themeMode')} icon={<Palette className="h-4 w-4" />}>
-                <SettingRow
-                  label={t('settings.appearance.themeMode')}
-                  control={
-                    <Select value={settings.theme} onChange={(v) => update('theme', v as AppSettings['theme'])} className="w-48">
-                      <SelectOption value="dark">{t('settings.appearance.dark')}</SelectOption>
-                      <SelectOption value="light">{t('settings.appearance.light')}</SelectOption>
-                      <SelectOption value="system">{t('settings.appearance.themeSystem')}</SelectOption>
-                    </Select>
                   }
                 />
               </SettingSection>
@@ -2528,19 +2522,23 @@ export default function Settings() {
                     </Select>
                   }
                 />
-                <div className="mx-4 my-3 rounded-lg border px-4 py-3"
-                  style={{ fontFamily: settings.fontFamily ? `'${settings.fontFamily.replace(/['"]/g, '')}', sans-serif` : undefined }}
-                >
-                  <div className="text-sm font-medium">{t('settings.appearance.fontPreviewTitle')}</div>
-                  <div className="text-xs text-muted-foreground">{t('settings.appearance.fontPreviewText')}</div>
-                </div>
-                <div className="flex items-center gap-2 px-4 py-3">
-                  {settings.fontFamily && (
-                    <Button variant="outline" size="sm" onClick={() => update('fontFamily', '')} className="gap-1">
-                      <RotateCw className="h-3 w-3" />
-                      {t('settings.appearance.fontReset')}
-                    </Button>
-                  )}
+                <div className="px-4 py-3">
+                  <div className="rounded-lg border px-4 pb-4 pt-3"
+                    style={{ fontFamily: settings.fontFamily ? `'${settings.fontFamily.replace(/['"]/g, '')}', sans-serif` : undefined }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium">{t('settings.appearance.fontPreviewTitle')}</span>
+                      {settings.fontFamily && (
+                        <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => update('fontFamily', '')}>
+                          <RotateCw className="mr-1 h-3 w-3" />
+                          {t('settings.appearance.fontReset')}
+                        </Button>
+                      )}
+                    </div>
+                    <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {t('settings.appearance.fontPreviewText')}
+                    </div>
+                  </div>
                 </div>
               </SettingSection>
 
@@ -2548,7 +2546,7 @@ export default function Settings() {
                 <div className="space-y-2 px-4 py-3">
                   <div className="flex items-center justify-between">
                     <Label>{t('settings.appearance.backgroundImage')}</Label>
-                    <Button variant="ghost" size="sm" onClick={() => get<string[]>('/settings/backgrounds').then(setBackgrounds).catch(() => {})}>
+                    <Button variant="ghost" size="sm" onClick={() => void loadBackgrounds()}>
                       <RotateCw className="h-3 w-3" />
                     </Button>
                   </div>
@@ -2556,9 +2554,14 @@ export default function Settings() {
                     {backgrounds.length === 0 ? (
                       <p className="w-full text-xs text-muted-foreground">{t('settings.appearance.noBackgrounds')}</p>
                     ) : (
-                      backgrounds.map((name) => (
+                      backgrounds.map((name, index) => (
                         <button
                           key={name}
+                          title={
+                            bgKind(name) === 'video' && !MEDIA_PLAYBACK_SUPPORTED
+                              ? t('settings.appearance.videoUnsupported')
+                              : undefined
+                          }
                           onClick={() => {
                             const next = { ...settings, backgroundImage: name, backgroundRandom: false }
                             setSettings(next)
@@ -2575,6 +2578,8 @@ export default function Settings() {
                           <BackgroundPreview
                             name={name}
                             url={`${API_BASE}/settings/backgrounds/${encodeURIComponent(name)}`}
+                            generation={backgroundsGeneration}
+                            index={index}
                             className="h-full w-full object-cover transition-opacity group-hover:opacity-80"
                           />
                           <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/60 to-transparent px-1 pb-0.5 pt-3 text-[10px] leading-tight text-white">
@@ -2619,12 +2624,28 @@ export default function Settings() {
 
                 <SettingRow
                   label={t('settings.appearance.backgroundVideo')}
-                  description={t('settings.appearance.backgroundVideoDesc')}
+                  // 没有解码后端时直接把原因写在行里，开关同时禁用（否则打开也没反应）
+                  description={
+                    MEDIA_PLAYBACK_SUPPORTED
+                      ? t('settings.appearance.backgroundVideoDesc')
+                      : t('settings.appearance.videoUnsupported')
+                  }
                   control={
-                    <Switch
-                      checked={settings.backgroundVideoEnabled === true}
-                      onCheckedChange={(c) => update('backgroundVideoEnabled', c === true)}
-                    />
+                    <Tooltip
+                      content={
+                        MEDIA_PLAYBACK_SUPPORTED
+                          ? t('settings.appearance.backgroundVideoDesc')
+                          : t('settings.appearance.videoUnsupported')
+                      }
+                    >
+                      <span className="inline-flex">
+                        <Switch
+                          checked={MEDIA_PLAYBACK_SUPPORTED && settings.backgroundVideoEnabled === true}
+                          disabled={!MEDIA_PLAYBACK_SUPPORTED}
+                          onCheckedChange={(c) => update('backgroundVideoEnabled', c === true)}
+                        />
+                      </span>
+                    </Tooltip>
                   }
                 />
 
@@ -2685,6 +2706,69 @@ export default function Settings() {
                   </div>
                 )}
               </SettingSection>
+
+              <SettingSection title={t('settings.appearance.animations')} icon={<Palette className="h-4 w-4" />}>
+                <SettingRow
+                  label={t('settings.appearance.animations')}
+                  description={t('settings.appearance.animationsDesc')}
+                  control={
+                    <Switch
+                      checked={settings.animationsEnabled}
+                      onCheckedChange={(c) => update('animationsEnabled', c === true)}
+                    />
+                  }
+                />
+                {settings.animationsEnabled && (
+                  <div className="space-y-2 px-4 py-3">
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={2}
+                        step={0.25}
+                        value={settings.animationSpeed}
+                        onChange={(e) => update('animationSpeed', parseFloat(e.target.value))}
+                        className="flex-1"
+                      />
+                      <span className="w-12 shrink-0 text-sm tabular-nums text-muted-foreground">{settings.animationSpeed}x</span>
+                    </div>
+                    <div className="flex justify-between text-[11px] text-muted-foreground">
+                      <span>{t('settings.appearance.slow')}</span>
+                      <span>{t('settings.appearance.normal')}</span>
+                      <span>{t('settings.appearance.fast')}</span>
+                    </div>
+                  </div>
+                )}
+
+                {settings.animationsEnabled && (
+                  <SettingRow
+                    label={t('settings.appearance.gpuAcceleration')}
+                    description={t('settings.appearance.gpuAccelerationDesc')}
+                    control={
+                      <Switch
+                        checked={settings.gpuAcceleration !== false}
+                        onCheckedChange={(c) => update('gpuAcceleration', c === true)}
+                      />
+                    }
+                  />
+                )}
+
+                <SettingRow
+                  label={t('settings.appearance.maxFrameRate')}
+                  description={t('settings.appearance.maxFrameRateDesc')}
+                  control={
+                    <Select value={String(settings.maxFrameRate ?? 0)} onChange={(v) => update('maxFrameRate', Number(v))} className="w-48">
+                      <SelectOption value="0">{t('settings.appearance.maxFrameRateUnlimited')}</SelectOption>
+                      <SelectOption value="30">30 FPS</SelectOption>
+                      <SelectOption value="60">60 FPS</SelectOption>
+                      <SelectOption value="120">120 FPS</SelectOption>
+                      <SelectOption value="144">144 FPS</SelectOption>
+                    </Select>
+                  }
+                />
+              </SettingSection>
+
+              <SidebarOrderSection />
             </div>
           </TabContent>
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import preset from '@qomicex/plugin-ui/tailwind-preset'
+import typography from '@tailwindcss/typography'
 
 /**
  * 宿主（主仓库）Tailwind 配置。
@@ -29,5 +30,5 @@ export default {
       },
     },
   },
-  plugins: [],
+  plugins: [typography],
 }
