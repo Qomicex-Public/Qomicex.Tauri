@@ -27,8 +27,8 @@ const INDEX_API_BASE: &str = "https://index-translate.bilibili.com/v1";
 const INDEX_MODEL: &str = "Index-Translate-35B-A3B";
 /// 整段翻译的字符上限；超过才直接走分块（模型上下文约 32k token）。
 const INDEX_MAX_CHARS: usize = 24_000;
-/// 超上下文回退分块时的单块上限。
-const INDEX_CHUNK_CHARS: usize = 6_000;
+/// 超上下文回退分块时的单块上限（UTF-8 字节）。
+const INDEX_CHUNK_BYTES: usize = 6_000;
 
 /// 翻译提供商（源：`ITranslationService` + Program.cs 按 settings 分派）。
 pub enum TranslationProvider {
@@ -74,10 +74,10 @@ async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
             IndexOutcome::TooLong => {}
         }
     }
-    let chunks = split_text(text, INDEX_CHUNK_CHARS);
+    let chunks = split_text(text, INDEX_CHUNK_BYTES);
     let mut out = String::new();
     for chunk in &chunks {
-        let (body, tail) = split_trailing_newlines(chunk);
+        let (body, tail) = split_trailing_whitespace(chunk);
         if body.trim().is_empty() {
             out.push_str(tail);
             continue;
@@ -166,11 +166,15 @@ async fn index_request(http: &reqwest::Client, text: &str) -> IndexOutcome {
     }
 }
 
-/// 去掉 CoT 思考块（开启 thinking 时 `content` 可能先输出思考内容）。
+/// 去掉 CoT 思考块：只在响应以 `<think...>` 开头时剥掉对应封装，避免正文里的
+/// `</think>`（例如代码示例）导致后半段译文被截断。
 fn strip_think(text: &str) -> String {
-    if let Some(pos) = text.find("</think") {
-        if let Some(end) = text[pos..].find('>') {
-            return text[pos + end + 1..].trim().to_string();
+    let trimmed = text.trim_start();
+    if trimmed.starts_with("<think") {
+        if let Some(pos) = trimmed.find("</think") {
+            if let Some(end) = trimmed[pos..].find('>') {
+                return trimmed[pos + end + 1..].trim().to_string();
+            }
         }
     }
     text.trim().to_string()
@@ -307,6 +311,13 @@ fn protect_fenced_code(text: &str, index: &mut usize, map: &mut HashMap<String, 
             continue;
         }
         let len = trimmed.chars().take_while(|c| *c == marker).count();
+        // CommonMark：反引号围栏的信息串不能包含反引号，否则该行是行内代码，
+        // 不能当作围栏起点（否则后续正文会被一直保护到文末）。
+        let info = &trimmed[len..];
+        if marker == '`' && info.contains('`') {
+            out.push_str(line);
+            continue;
+        }
         fence = Some((marker, len));
         block.push_str(line);
     }
@@ -389,7 +400,7 @@ fn find_url(s: &str) -> Option<(usize, usize)> {
 
 /// MyMemory 免费翻译（源：MyMemoryTranslationService）。
 ///
-/// `langpair=en|zh-CN`；按段落分块（单块最长 `max_chunk` 字符，源
+/// `langpair=en|zh-CN`；按段落分块（单块最长 `max_chunk` 字节，源
 /// MaxChunkLength=480），块间 sleep 1s（源 Task.Delay(1000)）；任一块失败或
 /// 命中配额告警则整体判失败。
 async fn mymemory_translate(
@@ -404,7 +415,7 @@ async fn mymemory_translate(
     let mut out = String::new();
     let mut sent = 0usize;
     for chunk in &chunks {
-        let (body, tail) = split_trailing_newlines(chunk);
+        let (body, tail) = split_trailing_whitespace(chunk);
         if body.trim().is_empty() {
             out.push_str(tail);
             continue;
@@ -525,19 +536,31 @@ async fn bing_translate(
 }
 
 /// 按空行分段、段内按行/句切块；块按顺序拼接即为原文（分隔符保留在块内）。
+/// `max_length` 是 UTF-8 字节预算（MyMemory 的 `q` 上限 500 字节）。
+/// 围栏代码块视为不可分割：块内不切、也不把代码切开。
 fn split_text(text: &str, max_length: usize) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut current = String::new();
+    let mut fence: Option<(char, usize)> = None;
 
     for paragraph in text.split_inclusive("\n\n") {
         let (body, sep) = match paragraph.strip_suffix("\n\n") {
             Some(b) => (b, "\n\n"),
             None => (paragraph, ""),
         };
-        if body.chars().count() <= max_length {
-            if !current.is_empty()
-                && current.chars().count() + body.chars().count() + sep.len() > max_length
-            {
+        let was_in_fence = fence.is_some();
+        let mut fence_touched = false;
+        for line in body.split_inclusive('\n') {
+            fence_touched |= update_fence_state(line, &mut fence);
+        }
+
+        if was_in_fence {
+            current.push_str(body);
+            current.push_str(sep);
+            continue;
+        }
+        if body.len() <= max_length {
+            if !current.is_empty() && current.len() + body.len() + sep.len() > max_length {
                 chunks.push(std::mem::take(&mut current));
             }
             current.push_str(body);
@@ -547,6 +570,11 @@ fn split_text(text: &str, max_length: usize) -> Vec<String> {
 
         if !current.is_empty() {
             chunks.push(std::mem::take(&mut current));
+        }
+        if fence_touched {
+            // 超长段里含围栏代码块：整段保留，不按句切。
+            chunks.push(format!("{body}{sep}"));
+            continue;
         }
         let pieces = split_long_paragraph(body, max_length);
         let last = pieces.len().saturating_sub(1);
@@ -565,29 +593,64 @@ fn split_text(text: &str, max_length: usize) -> Vec<String> {
     chunks
 }
 
-/// 超长段落切块：优先在换行/句末标点后切，找不到边界时按字符硬切；
+/// 更新围栏代码块状态；返回状态是否发生变化。
+fn update_fence_state(line: &str, fence: &mut Option<(char, usize)>) -> bool {
+    let before = *fence;
+    if let Some((marker, len)) = *fence {
+        let trimmed = line.trim();
+        let count = trimmed.chars().take_while(|c| *c == marker).count();
+        if count >= len && trimmed.chars().all(|c| c == marker) {
+            *fence = None;
+        }
+    } else {
+        let trimmed = line.trim_start();
+        let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~');
+        if let Some(marker) = marker {
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                let len = trimmed.chars().take_while(|c| *c == marker).count();
+                let info = &trimmed[len..];
+                if !(marker == '`' && info.contains('`')) {
+                    *fence = Some((marker, len));
+                }
+            }
+        }
+    }
+    *fence != before
+}
+
+/// 超长段落切块：优先在换行/句末标点后切，找不到边界时按字节预算硬切；
 /// 各块拼接严格等于入参（不增删字符）。
-fn split_long_paragraph(body: &str, max_length: usize) -> Vec<String> {
+fn split_long_paragraph(body: &str, max_bytes: usize) -> Vec<String> {
     let mut pieces = Vec::new();
     let mut rest = body;
-    while rest.chars().count() > max_length {
-        let mut chars = 0usize;
+    while rest.len() > max_bytes {
+        let mut bytes = 0usize;
         let mut best: Option<usize> = None;
         for (idx, ch) in rest.char_indices() {
-            if chars >= max_length {
+            if bytes + ch.len_utf8() > max_bytes {
                 break;
             }
-            chars += 1;
+            bytes += ch.len_utf8();
             if ch == '\n' || matches!(ch, '.' | '!' | '?' | '。' | '！' | '？' | '；' | ';') {
                 best = Some(idx + ch.len_utf8());
             }
         }
         let cut = best.unwrap_or_else(|| {
-            rest.char_indices()
-                .nth(max_length)
-                .map(|(i, _)| i)
-                .unwrap_or(rest.len())
+            let mut end = 0usize;
+            let mut used = 0usize;
+            for (idx, ch) in rest.char_indices() {
+                if used + ch.len_utf8() > max_bytes {
+                    break;
+                }
+                used += ch.len_utf8();
+                end = idx + ch.len_utf8();
+            }
+            end
         });
+        if cut == 0 {
+            // 单字符就超预算（异常输入）：剩余整体作为一块，保证有进展。
+            break;
+        }
         pieces.push(rest[..cut].to_string());
         rest = &rest[cut..];
     }
@@ -595,9 +658,10 @@ fn split_long_paragraph(body: &str, max_length: usize) -> Vec<String> {
     pieces
 }
 
-/// 拆出块尾换行：翻译器常吞掉行尾空白，拼回时按原文补上。
-fn split_trailing_newlines(s: &str) -> (&str, &str) {
-    let trimmed = s.trim_end_matches('\n');
+/// 拆出块尾空白（换行与行尾空格）：翻译器常吞掉行尾空白，拼回时按原文补上，
+/// 否则 Markdown 硬换行（行尾两空格）会退化成软换行。
+fn split_trailing_whitespace(s: &str) -> (&str, &str) {
+    let trimmed = s.trim_end();
     (trimmed, &s[trimmed.len()..])
 }
 
@@ -694,7 +758,7 @@ mod tests {
         let chunks = split_text(&long, 40);
         assert_eq!(chunks.concat(), long, "长段分块拼接必须还原原文");
         assert!(
-            chunks.iter().all(|c| c.chars().count() <= 40),
+            chunks.iter().all(|c| c.len() <= 40),
             "切块不应超长: {chunks:?}"
         );
     }
@@ -719,5 +783,33 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn split_text_never_breaks_inside_fence() {
+        let text = "para\n\n```\ncode\n\nmore code\n```\n\nend";
+        let chunks = split_text(text, 20);
+        assert_eq!(chunks.concat(), text, "分块拼接必须还原原文");
+        for chunk in &chunks {
+            assert_eq!(
+                chunk.matches("```").count() % 2,
+                0,
+                "围栏代码块被拆开: {chunk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_hard_break_is_preserved() {
+        let (body, tail) = split_trailing_whitespace("line  \n\n");
+        assert_eq!(body, "line");
+        assert_eq!(tail, "  \n\n", "Markdown 硬换行的行尾空格必须保留");
+    }
+
+    #[test]
+    fn think_block_only_stripped_at_prefix() {
+        let body = "译文 </think > 后续";
+        assert_eq!(strip_think(body), body, "正文中的 </think> 不能截断译文");
+        assert_eq!(strip_think("<think r>xx</think >译文"), "译文");
     }
 }

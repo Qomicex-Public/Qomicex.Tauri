@@ -240,7 +240,7 @@ pub struct SettingsResponse {
     pub theme_preset: Option<String>,
     pub log_level: Option<String>,
     pub translation_provider: String,
-    /// issue #429：默认翻译接口从 MyMemory 迁到 Index-Translate 的一次性标记。
+    /// 翻译接口默认值从 MyMemory 迁到 Index-Translate 的一次性标记（新装即视为已完成）。
     #[serde(default)]
     pub translation_provider_migrated: Option<bool>,
     pub bing_api_key: Option<String>,
@@ -416,7 +416,7 @@ impl Default for SettingsResponse {
             theme_preset: None,
             log_level: Some("info".to_string()),
             translation_provider: "index".to_string(),
-            translation_provider_migrated: None,
+            translation_provider_migrated: Some(true),
             bing_api_key: None,
             corner_radius: 8,
             window_corners: true,
@@ -603,7 +603,7 @@ fn migrate_legacy_source_fields(v: &mut serde_json::Value) {
     }
 }
 
-/// issue #429：旧默认值 MyMemory 一次性迁移到 Index-Translate。
+/// 旧默认值 MyMemory 一次性迁移到 Index-Translate。
 ///
 /// 只迁旧默认值（`mymemory`）；用户明确选过 google/bing 的保持不动。用显式标记
 /// 而不是「值 == mymemory 就改」，否则用户之后主动改回 MyMemory 会被每次启动覆盖。
@@ -826,6 +826,16 @@ mod translation_provider_migration {
         assert_eq!(s.translation_provider_migrated, Some(true));
 
         // 用户之后主动改回 MyMemory：标记已置位，不得再次覆盖
+        s.translation_provider = "mymemory".to_string();
+        migrate_translation_provider(&mut s);
+        assert_eq!(s.translation_provider, "mymemory");
+    }
+
+    #[test]
+    fn fresh_install_keeps_explicit_mymemory() {
+        // 新装默认已标记迁移完成：用户随后主动选 MyMemory 不能再被当成旧默认值改掉。
+        let mut s = SettingsResponse::default();
+        assert_eq!(s.translation_provider_migrated, Some(true));
         s.translation_provider = "mymemory".to_string();
         migrate_translation_provider(&mut s);
         assert_eq!(s.translation_provider, "mymemory");

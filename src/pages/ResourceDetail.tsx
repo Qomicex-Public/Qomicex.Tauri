@@ -257,6 +257,8 @@ export default function ResourceDetailPage() {
   const [translating, setTranslating] = useState(false)
   const [bodyTranslation, setBodyTranslation] = useState<string | null>(null)
   const [translatingBody, setTranslatingBody] = useState(false)
+  /** 翻译请求序号：切资源或发起新请求时作废在途结果，避免旧译文覆盖当前资源。 */
+  const translateSeq = useRef(0)
   const [visibleCount, setVisibleCount] = useState(0)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
   const PAGE_SIZE = 30
@@ -313,6 +315,14 @@ export default function ResourceDetailPage() {
     normalizeShareSource(detail.source) !== null
 
   useEffect(() => { void loadFavorites() }, [loadFavorites])
+  // 切换资源时作废在途翻译，并清掉上一个资源的译文与加载态。
+  useEffect(() => {
+    translateSeq.current += 1
+    setTranslating(false)
+    setTranslatingBody(false)
+    setTranslation(null)
+    setBodyTranslation(null)
+  }, [resourceId])
   // 收藏夹列表只在「已收藏」时才需要（未收藏时没有编辑入口，不产生额外请求）。
   useEffect(() => {
     if (isFavorited) void loadFolders()
@@ -867,9 +877,10 @@ export default function ResourceDetailPage() {
                               setTranslation(null)
                               return
                             }
+                            const seq = ++translateSeq.current
                             setTranslating(true)
                             try {
-                              const data = await get<{ translated: string | null }>(`/resources/${resourceId}/translate?source=${detail.source}`)
+                              const data = await get<{ translated: string | null }>(`/resources/${resourceId}/translate?source=${detail.source}`).catch(() => null)
                               let text = data?.translated?.trim() ?? ''
                               // 镜像只覆盖部分资源：缺译文时用设置里的翻译接口兜底。
                               if (!text) {
@@ -879,9 +890,11 @@ export default function ResourceDetailPage() {
                                   text = fallback?.translated?.trim() ?? ''
                                 }
                               }
+                              if (seq !== translateSeq.current) return
                               if (text) setTranslation(text)
                               else notify(t('resourceDetail.translateFailed'), 'error')
                             } catch {
+                              if (seq !== translateSeq.current) return
                               notify(t('resourceDetail.translateFailed'), 'error')
                             }
                             setTranslating(false)
@@ -895,7 +908,7 @@ export default function ResourceDetailPage() {
                           <div className="rounded-lg border border-border/60 bg-muted/20 p-3 text-sm leading-7 text-foreground">
                             <span className="mr-1.5 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">{t('resourceDetail.translatedMark')}</span>
                             <article className={MARKDOWN_PROSE_CLASS}>
-                              <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
+                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
                                 {translation}
                               </ReactMarkdown>
                             </article>
@@ -998,12 +1011,15 @@ export default function ResourceDetailPage() {
                         const bodyText = detail.body?.trim() || detail.description
                         if (!bodyText) return
                         setTranslatingBody(true)
+                        const seq = ++translateSeq.current
                         try {
                           const data = await post<{ translated: string | null }>('/resources/translate-text', { text: bodyText }, { timeoutMs: 240_000 })
                           const text = data?.translated?.trim() ?? ''
+                          if (seq !== translateSeq.current) return
                           if (text) setBodyTranslation(text)
                           else notify(t('resourceDetail.translateFailed'), 'error')
                         } catch {
+                          if (seq !== translateSeq.current) return
                           notify(t('resourceDetail.translateFailed'), 'error')
                         }
                         setTranslatingBody(false)
@@ -1023,7 +1039,7 @@ export default function ResourceDetailPage() {
                   {bodyCollapsed && <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-muted/20 to-transparent pointer-events-none" />}
                   {bodyTranslation ? (
                     <article className={MARKDOWN_PROSE_CLASS}>
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
                         {bodyTranslation}
                       </ReactMarkdown>
                     </article>
