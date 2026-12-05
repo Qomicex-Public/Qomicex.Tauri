@@ -2519,20 +2519,22 @@ export default function Settings() {
                     </Select>
                   }
                 />
-                <div className="mx-4 my-3 rounded-lg border px-4 pb-4 pt-3"
-                  style={{ fontFamily: settings.fontFamily ? `'${settings.fontFamily.replace(/['"]/g, '')}', sans-serif` : undefined }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium">{t('settings.appearance.fontPreviewTitle')}</span>
-                    {settings.fontFamily && (
-                      <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => update('fontFamily', '')}>
-                        <RotateCw className="mr-1 h-3 w-3" />
-                        {t('settings.appearance.fontReset')}
-                      </Button>
-                    )}
-                  </div>
-                  <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    {t('settings.appearance.fontPreviewText')}
+                <div className="px-4 py-3">
+                  <div className="rounded-lg border px-4 pb-4 pt-3"
+                    style={{ fontFamily: settings.fontFamily ? `'${settings.fontFamily.replace(/['"]/g, '')}', sans-serif` : undefined }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium">{t('settings.appearance.fontPreviewTitle')}</span>
+                      {settings.fontFamily && (
+                        <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => update('fontFamily', '')}>
+                          <RotateCw className="mr-1 h-3 w-3" />
+                          {t('settings.appearance.fontReset')}
+                        </Button>
+                      )}
+                    </div>
+                    <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {t('settings.appearance.fontPreviewText')}
+                    </div>
                   </div>
                 </div>
               </SettingSection>
