@@ -2480,16 +2480,11 @@ async fn translate_text(
     let bing_api_key = settings.bing_api_key.clone();
     drop(settings);
 
-    // 源：TextProtector.Protect → service.TranslateAsync → Restore；任何失败返回
-    // TranslateResponse(null, null, null)（源 catch 语义），不视为 HTTP 错误。
-    let (protected_text, map) = crate::services::translation::protect(req.text.trim());
+    // 失败返回 translated: null（前端据此提示「翻译失败」），不视为 HTTP 错误。
     let provider = crate::services::translation::create_provider(&provider_name, bing_api_key);
     let translated =
-        crate::services::translation::translate(&state.http_client, &provider, &protected_text)
+        crate::services::translation::translate_markdown(&state.http_client, &provider, &req.text)
             .await;
-    let translated = translated
-        .map(|t| crate::services::translation::restore(&t, &map))
-        .filter(|t| !t.is_empty());
 
     Ok(Json(TranslateResponse {
         original: Some(req.text.clone()),

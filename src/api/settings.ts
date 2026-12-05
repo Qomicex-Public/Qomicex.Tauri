@@ -163,7 +163,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   watermarkText: 'Qomicex',
   watermarkSubtext: 'Launcher',
   logLevel: 'info',
-  translationProvider: 'mymemory',
+  translationProvider: 'index',
   bingApiKey: '',
   cornerRadius: 8,
   windowCorners: true,
