@@ -7,7 +7,7 @@ import { Button, Tooltip } from '../ui'
 import { useI18n } from '../../i18n/index.tsx'
 import { cn } from '../../lib/utils.ts'
 import { useAnimatedList } from '../../hooks/useGsapAnimations.ts'
-import { moveToIndex, moveWithinOrder, pluginEntryIds, sortByStoredOrder } from '../../lib/sidebar-order.ts'
+import { mergeVisibleOrder, moveToIndex, pluginEntryIds, sortByStoredOrder } from '../../lib/sidebar-order.ts'
 import { useSlotContent } from '../../plugins/slots.tsx'
 import { useSidebarOrderStore } from '../../stores/sidebarOrderStore.ts'
 import { NAV_LINKS } from '../Sidebar.tsx'
@@ -20,7 +20,8 @@ export function SidebarOrderSection() {
   const reset = useSidebarOrderStore((s) => s.reset)
   const pluginRegistrations = useSlotContent('sidebar:bottom')
   const [draggingId, setDraggingId] = useState<string | null>(null)
-  const listRef = useAnimatedList<HTMLUListElement>()
+  // duration 0：首屏淡入交给 SettingSection，避免父子两层 opacity 叠加。
+  const listRef = useAnimatedList<HTMLUListElement>([], { duration: 0 })
   const draggingIdRef = useRef<string | null>(null)
 
   const pluginIds = pluginEntryIds(pluginRegistrations)
@@ -35,10 +36,17 @@ export function SidebarOrderSection() {
     order,
   )
 
-  const move = (movingId: string, targetId: string) => {
+  const persist = (nextVisible: string[]) => {
+    const visibleIds = entries.map((entry) => entry.id)
+    // order 为空时以当前可见顺序为基线；未渲染的 ID 由 mergeVisibleOrder 保留槽位。
+    const saved = order.length > 0 ? order : visibleIds
+    const next = mergeVisibleOrder(saved, visibleIds, nextVisible)
+    if (next.join('\n') !== saved.join('\n')) setOrder(next)
+  }
+
+  const moveBy = (movingId: string, index: number, delta: number) => {
     const current = entries.map((entry) => entry.id)
-    const next = moveWithinOrder(current, movingId, targetId)
-    if (next.join('\n') !== current.join('\n')) setOrder(next)
+    persist(moveToIndex(current, movingId, index + delta))
   }
 
   // 用指针事件而不是 HTML5 拖放：WebView2 下原生 dragstart 不触发。
@@ -64,7 +72,7 @@ export function SidebarOrderSection() {
       if (movingIndex >= 0 && movingIndex < insertAt) insertAt -= 1
       if (e.clientY > rect.top + rect.height / 2) insertAt += 1
       const next = moveToIndex(currentIds, movingId, insertAt)
-      if (next.join('\n') !== currentIds.join('\n')) setOrder(next)
+      if (next.join('\n') !== currentIds.join('\n')) persist(next)
       break
     }
   }
@@ -112,7 +120,7 @@ export function SidebarOrderSection() {
                 data-key={entry.id}
                 data-sidebar-order-id={entry.id}
                 className={cn(
-                  'flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors anim-transition',
+                  'flex items-center gap-2 rounded-lg px-2 py-1.5 anim-hover',
                   dragging ? 'z-10 bg-primary/10 shadow-md ring-1 ring-primary/40' : 'hover:bg-accent/50',
                 )}
               >
@@ -130,9 +138,9 @@ export function SidebarOrderSection() {
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="h-7 w-7"
+                    className="h-7 w-7 anim-tap"
                     disabled={index === 0}
-                    onClick={() => index > 0 && move(entry.id, entries[index - 1].id)}
+                    onClick={() => index > 0 && moveBy(entry.id, index, -1)}
                     aria-label={moveUpLabel}
                   >
                     <ChevronUp className="h-4 w-4" />
@@ -143,9 +151,9 @@ export function SidebarOrderSection() {
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="h-7 w-7"
+                    className="h-7 w-7 anim-tap"
                     disabled={index === entries.length - 1}
-                    onClick={() => index < entries.length - 1 && move(entry.id, entries[index + 1].id)}
+                    onClick={() => index < entries.length - 1 && moveBy(entry.id, index, 1)}
                     aria-label={moveDownLabel}
                   >
                     <ChevronDown className="h-4 w-4" />

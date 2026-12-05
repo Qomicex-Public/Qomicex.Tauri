@@ -45,8 +45,8 @@ try {
   const require = createRequire(import.meta.url)
   const {
     sortByStoredOrder,
-    moveWithinOrder,
     moveToIndex,
+    mergeVisibleOrder,
     pluginSidebarId,
     pluginEntryIds,
   } = require(join(outDir, 'sidebar-order.js'))
@@ -59,30 +59,37 @@ try {
   check('自定义顺序生效', ids(sortByStoredOrder(entries, ['downloads', 'home', 'instances'])), ['downloads', 'home', 'instances'])
   check('未知项追加到末尾', ids(sortByStoredOrder(entries, ['downloads'])), ['downloads', 'home', 'instances'])
   check('失效 id 忽略', ids(sortByStoredOrder(entries, ['gone', 'instances', 'home', 'downloads'])), ['instances', 'home', 'downloads'])
-  check('重复 id 以首次为准', ids(sortByStoredOrder(entries, ['home', 'home', 'instances', 'downloads'])), ['home', 'instances', 'downloads'])
+  // 首次出现优先 / 最后出现优先会得到不同结果，避免两种实现都能通过。
+  check('重复 id 以首次为准', ids(sortByStoredOrder(entries, ['home', 'instances', 'home', 'downloads'])), ['home', 'instances', 'downloads'])
 
   // ---- 移动条目 ----
   const order = ['a', 'b', 'c', 'd']
-  check('向下移动插入到目标之前', moveWithinOrder(order, 'a', 'c'), ['b', 'a', 'c', 'd'])
-  check('向上移动插入到目标之前', moveWithinOrder(order, 'd', 'b'), ['a', 'd', 'b', 'c'])
-  check('移到首位', moveWithinOrder(order, 'c', 'a'), ['c', 'a', 'b', 'd'])
-  check('缺失 id 原样返回', moveWithinOrder(order, 'x', 'a'), order)
-  check('相同 id 原样返回', moveWithinOrder(order, 'a', 'a'), order)
-  check('不修改入参', order, ['a', 'b', 'c', 'd'])
-
-  // ---- 拖动按下标插入 ----
   check('移到首位', moveToIndex(order, 'c', 0), ['c', 'a', 'b', 'd'])
   check('移到末尾', moveToIndex(order, 'a', 3), ['b', 'c', 'd', 'a'])
+  check('向上移动', moveToIndex(order, 'c', 1), ['a', 'c', 'b', 'd'])
+  check('向下移动', moveToIndex(order, 'b', 2), ['a', 'c', 'b', 'd'])
   check('下标越界夹到末尾', moveToIndex(order, 'a', 99), ['b', 'c', 'd', 'a'])
   check('负下标夹到首位', moveToIndex(order, 'c', -5), ['c', 'a', 'b', 'd'])
-  check('缺失 id 原样返回', moveToIndex(order, 'x', 1), order)
+  const snapshot = [...order]
+  check('缺失 id 原样返回', moveToIndex(order, 'x', 1), snapshot)
+  check('缺失 id 不修改入参', order, snapshot)
+
+  // ---- 合并可见顺序：未渲染条目保留槽位 ----
+  check('合并可见顺序', mergeVisibleOrder(['a', 'b', 'c'], ['a', 'b', 'c'], ['b', 'a', 'c']), ['b', 'a', 'c'])
+  check('保留未渲染槽位', mergeVisibleOrder(['a', 'h', 'b', 'c'], ['a', 'b', 'c'], ['c', 'b', 'a']), ['c', 'h', 'b', 'a'])
+  check('空持久化直接使用新顺序', mergeVisibleOrder([], ['a', 'b'], ['b', 'a']), ['b', 'a'])
+  check('新可见条目追加到末尾', mergeVisibleOrder(['a', 'b'], ['a', 'b', 'c'], ['c', 'b', 'a']), ['b', 'a', 'c'])
 
   // ---- 插件项 id ----
+  check('优先使用 sortKey', pluginEntryIds([
+    { pluginId: 'p1', sortKey: 'menu:/x' },
+    { pluginId: 'p1', sortKey: 'menu:/y' },
+  ]), ['plugin:p1:menu:/x', 'plugin:p1:menu:/y'])
   check('有 dedupeKey 用 dedupeKey', pluginEntryIds([
     { pluginId: 'p1', dedupeKey: 'menu:/x|X' },
     { pluginId: 'p1', dedupeKey: 'menu:/y|Y' },
   ]), ['plugin:p1:menu:/x|X', 'plugin:p1:menu:/y|Y'])
-  check('无 dedupeKey 用同插件内序号', pluginEntryIds([
+  check('无键项用同插件内序号', pluginEntryIds([
     { pluginId: 'p1' },
     { pluginId: 'p1' },
     { pluginId: 'p2' },
