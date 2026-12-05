@@ -9,6 +9,7 @@ import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { CopyActionIcon } from '../components/CopyActionIcon.tsx'
 import ReactMarkdown from 'react-markdown'
 import rehypeRaw from 'rehype-raw'
+import rehypeSanitize from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
 import { PageHeader } from '../components/PageHeader.tsx'
 import { PageShell } from '../components/PageShell.tsx'
@@ -316,7 +317,8 @@ export default function ResourceDetailPage() {
     normalizeShareSource(detail.source) !== null
 
   useEffect(() => { void loadFavorites() }, [loadFavorites])
-  // 切换资源时作废在途翻译，并清掉上一个资源的译文与加载态。
+  // 切换资源或来源时作废在途翻译，并清掉上一个资源的译文与加载态。
+  // 同一个 id 可能在不同平台/类别下指向不同资源（source/category 变化不触发路由卸载）。
   useEffect(() => {
     introSeq.current += 1
     bodySeq.current += 1
@@ -324,7 +326,7 @@ export default function ResourceDetailPage() {
     setTranslatingBody(false)
     setTranslation(null)
     setBodyTranslation(null)
-  }, [resourceId])
+  }, [resourceId, source, category])
   // 收藏夹列表只在「已收藏」时才需要（未收藏时没有编辑入口，不产生额外请求）。
   useEffect(() => {
     if (isFavorited) void loadFolders()
@@ -910,7 +912,7 @@ export default function ResourceDetailPage() {
                           <div className="rounded-lg border border-border/60 bg-muted/20 p-3 text-sm leading-7 text-foreground">
                             <span className="mr-1.5 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">{t('resourceDetail.translatedMark')}</span>
                             <article className={MARKDOWN_PROSE_CLASS}>
-                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                              <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize]}>
                                 {translation}
                               </ReactMarkdown>
                             </article>
@@ -1041,7 +1043,7 @@ export default function ResourceDetailPage() {
                   {bodyCollapsed && <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-muted/20 to-transparent pointer-events-none" />}
                   {bodyTranslation ? (
                     <article className={MARKDOWN_PROSE_CLASS}>
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize]}>
                         {bodyTranslation}
                       </ReactMarkdown>
                     </article>
