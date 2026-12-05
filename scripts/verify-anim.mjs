@@ -105,6 +105,19 @@ try {
   }
 
   await page.click('a[href="/instances"]')
+  // 点击后的首帧采样是竞态：`page.click` 只保证事件派发，React 还没提交新页面
+  // 的 DOM，此时 `$$eval` 很可能采到上一页（动画已完成、opacity=1），于是
+  // 「首帧未到终态」随机失败。这里等到出现非终态区块再采样，与真实入场时机一致。
+  await page
+    .waitForFunction(
+      () => {
+        const nodes = [...document.querySelectorAll('main [data-reveal]')]
+        return nodes.some((n) => Number(getComputedStyle(n).opacity) < 0.99)
+      },
+      // 冷启动时 Vite 首次编译 Instances.tsx 的模块图要十几秒，给足等待。
+      { timeout: 30000 },
+    )
+    .catch(() => {})
   const early = await sample(page, 'main [data-reveal]')
   check('页面入场：存在参与动画的区块', early.length > 0, `${early.length} 块`)
   check('页面入场：首帧未到终态', early.some((s) => s.opacity < 0.99), JSON.stringify(early.map((s) => s.opacity)))
@@ -139,7 +152,9 @@ try {
   })
 
   await page.goto(`${VITE_URL}/instances`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('main .animate-shimmer', { timeout: 4000 })
+  // 首次访问 /instances 时 Vite 要现场编译这个页面的整张模块图，实测冷启动
+  // 约 25s（二访 10s、三访 1.5s）。原先的 4s 只够热缓存，CI/新机器必挂。
+  await page.waitForSelector('main .animate-shimmer', { timeout: 40000 })
   const skeletonDuring = await page.$$eval('main .animate-shimmer', (nodes) => nodes.length)
   const cardsDuring = await page.$$eval('main [data-key]', (nodes) => nodes.length)
   check('骨架溶解：慢接口时先出占位、不出内容', skeletonDuring > 0 && cardsDuring === 0, `${skeletonDuring} 占位 / ${cardsDuring} 卡片`)
@@ -154,9 +169,13 @@ try {
   const enterFirst = enterFrames[0]?.opacity ?? 1
   // 只截取「挂载 → 首次满不透明」这一段：退场淡出同样会经过中间值，不能混进来。
   const enterMid = enterFrames.filter((f) => f.opacity > 0.05 && f.opacity < 0.95).length
+  // 判据是「确实从透明淡到不透明」，不是「采到多少帧」。headless 无 GPU 合成时
+  // rAF 只有约 30fps（实测 32 帧/秒），200ms 动画本就只采到 3-6 帧；要求 ≥2 个
+  // 中间帧会因机器与负载不同而随机失败。首帧明显偏透明 + 至少 1 个中间帧，
+  // 已经能区分「渐变」与「直接出现」。
   check(
     '骨架入场：首帧淡入且有中间帧',
-    enterFrames.length > 2 && enterFirst < 0.9 && enterMid >= 2,
+    enterFrames.length >= 2 && enterFirst < 0.9 && enterMid >= 1,
     `${enterFrames.length} 帧，首帧 ${enterFirst.toFixed(2)}，中间帧 ${enterMid}`,
   )
 

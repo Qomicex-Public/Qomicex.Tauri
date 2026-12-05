@@ -235,6 +235,18 @@ function systemChromiumPaths() {
 }
 
 /**
+ * headless Chromium 会对不可见/后台页面降频 rAF（低至 1fps），而动画验证靠
+ * 逐帧采样判「有没有动」，降频后短动画只剩两三帧。关掉这几个节流开关，
+ * 让采样率只受无 GPU 合成这一个已知限制影响。
+ */
+const CHROMIUM_ARGS = [
+  '--disable-background-timer-throttling',
+  '--disable-backgrounding-occluded-windows',
+  '--disable-renderer-backgrounding',
+  '--disable-features=CalculateNativeWinOcclusion',
+]
+
+/**
  * 启动 Chromium 并开好 1440x900 上下文。可执行文件按顺序尝试：
  * `QOMICEX_CHROMIUM` 环境变量 → Playwright 自带 → 系统已装的 Chromium 系浏览器。
  * 三者都是 Chromium 内核，对前端行为等价（与 WebView2 的差异见调试文档的注意事项）。
@@ -247,7 +259,11 @@ export async function launchChromium({ headed = false } = {}) {
     if (executablePath && !existsSync(executablePath)) continue
     let browser
     try {
-      browser = await chromium.launch(executablePath ? { headless: !headed, executablePath } : { headless: !headed })
+      browser = await chromium.launch(
+        executablePath
+          ? { headless: !headed, executablePath, args: CHROMIUM_ARGS }
+          : { headless: !headed, args: CHROMIUM_ARGS },
+      )
     } catch (e) {
       failures.push(`${executablePath ?? '(playwright 自带)'}: ${String(e.message).split('\n')[0]}`)
       continue
