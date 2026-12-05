@@ -29,6 +29,8 @@ const INDEX_MODEL: &str = "Index-Translate-35B-A3B";
 const INDEX_MAX_CHARS: usize = 24_000;
 /// 超上下文回退分块时的单块上限（UTF-8 字节）。
 const INDEX_CHUNK_BYTES: usize = 6_000;
+/// 分块总预算：必须小于前端 240s 超时，否则前端会先中止，失败归因于网络。
+const INDEX_CHUNK_TOTAL: std::time::Duration = std::time::Duration::from_secs(200);
 
 /// 翻译提供商（源：`ITranslationService` + Program.cs 按 settings 分派）。
 pub enum TranslationProvider {
@@ -75,6 +77,7 @@ async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
         }
     }
     let chunks = split_text(text, INDEX_CHUNK_BYTES);
+    let deadline = tokio::time::Instant::now() + INDEX_CHUNK_TOTAL;
     let mut out = String::new();
     for chunk in &chunks {
         let (body, tail) = split_trailing_whitespace(chunk);
@@ -82,7 +85,15 @@ async fn index_translate(http: &reqwest::Client, text: &str) -> Option<String> {
             out.push_str(tail);
             continue;
         }
-        match index_request(http, body).await {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let outcome = match tokio::time::timeout(remaining, index_request(http, body)).await {
+            Ok(outcome) => outcome,
+            Err(_) => return None,
+        };
+        match outcome {
             IndexOutcome::Done(t) => {
                 out.push_str(t.trim_end());
                 out.push_str(tail);
@@ -797,6 +808,23 @@ mod tests {
                 "围栏代码块被拆开: {chunk:?}"
             );
         }
+    }
+
+    #[test]
+    fn split_text_respects_byte_budget_for_multibyte() {
+        // MyMemory 的 q 上限按 UTF-8 字节算：400 个 é 是 800 字节，必须切成两块。
+        let text = "é".repeat(400);
+        let chunks = split_text(&text, 480);
+        assert_eq!(chunks.concat(), text, "分块拼接必须还原原文");
+        assert!(chunks.len() >= 2, "应按字节切块: {chunks:?}");
+        for chunk in &chunks {
+            assert!(chunk.len() <= 480, "单块超出字节预算: {}", chunk.len());
+        }
+    }
+
+    #[test]
+    fn chunk_budget_finishes_before_frontend_timeout() {
+        assert!(INDEX_CHUNK_TOTAL < std::time::Duration::from_secs(240));
     }
 
     #[test]
