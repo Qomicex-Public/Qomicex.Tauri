@@ -2239,7 +2239,18 @@ export default function Settings() {
 
           <TabContent direction="vertical" activeTab={category} tabId="appearance">
             <div className="space-y-6">
-              <SettingSection title={t('settings.appearance.title')} icon={<Palette className="h-4 w-4" />}>
+              <SettingSection title={t('settings.appearance.theme')} icon={<Palette className="h-4 w-4" />}>
+                <SettingRow
+                  label={t('settings.appearance.themeMode')}
+                  control={
+                    <Select value={settings.theme} onChange={(v) => update('theme', v as AppSettings['theme'])} className="w-48">
+                      <SelectOption value="dark">{t('settings.appearance.dark')}</SelectOption>
+                      <SelectOption value="light">{t('settings.appearance.light')}</SelectOption>
+                      <SelectOption value="system">{t('settings.appearance.themeSystem')}</SelectOption>
+                    </Select>
+                  }
+                />
+
                 <SettingRow
                   label={t('settings.appearance.themePreset')}
                   control={
@@ -2306,78 +2317,6 @@ export default function Settings() {
                         </Button>
                       </Tooltip>
                     </div>
-                  }
-                />
-
-                <SettingRow
-                  label={t('settings.appearance.animations')}
-                  description={t('settings.appearance.animationsDesc')}
-                  control={
-                    <Switch
-                      checked={settings.animationsEnabled}
-                      onCheckedChange={(c) => update('animationsEnabled', c === true)}
-                    />
-                  }
-                />
-                {settings.animationsEnabled && (
-                  <div className="space-y-2 px-4 py-3">
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="range"
-                        min={0.25}
-                        max={2}
-                        step={0.25}
-                        value={settings.animationSpeed}
-                        onChange={(e) => update('animationSpeed', parseFloat(e.target.value))}
-                        className="flex-1"
-                      />
-                      <span className="w-12 shrink-0 text-sm tabular-nums text-muted-foreground">{settings.animationSpeed}x</span>
-                    </div>
-                    <div className="flex justify-between text-[11px] text-muted-foreground">
-                      <span>{t('settings.appearance.slow')}</span>
-                      <span>{t('settings.appearance.normal')}</span>
-                      <span>{t('settings.appearance.fast')}</span>
-                    </div>
-                  </div>
-                )}
-
-                {settings.animationsEnabled && (
-                  <SettingRow
-                    label={t('settings.appearance.gpuAcceleration')}
-                    description={t('settings.appearance.gpuAccelerationDesc')}
-                    control={
-                      <Switch
-                        checked={settings.gpuAcceleration !== false}
-                        onCheckedChange={(c) => update('gpuAcceleration', c === true)}
-                      />
-                    }
-                  />
-                )}
-
-                <SettingRow
-                  label={t('settings.appearance.maxFrameRate')}
-                  description={t('settings.appearance.maxFrameRateDesc')}
-                  control={
-                    <Select value={String(settings.maxFrameRate ?? 0)} onChange={(v) => update('maxFrameRate', Number(v))} className="w-48">
-                      <SelectOption value="0">{t('settings.appearance.maxFrameRateUnlimited')}</SelectOption>
-                      <SelectOption value="30">30 FPS</SelectOption>
-                      <SelectOption value="60">60 FPS</SelectOption>
-                      <SelectOption value="120">120 FPS</SelectOption>
-                      <SelectOption value="144">144 FPS</SelectOption>
-                    </Select>
-                  }
-                />
-              </SettingSection>
-              <SidebarOrderSection />
-              <SettingSection title={t('settings.appearance.themeMode')} icon={<Palette className="h-4 w-4" />}>
-                <SettingRow
-                  label={t('settings.appearance.themeMode')}
-                  control={
-                    <Select value={settings.theme} onChange={(v) => update('theme', v as AppSettings['theme'])} className="w-48">
-                      <SelectOption value="dark">{t('settings.appearance.dark')}</SelectOption>
-                      <SelectOption value="light">{t('settings.appearance.light')}</SelectOption>
-                      <SelectOption value="system">{t('settings.appearance.themeSystem')}</SelectOption>
-                    </Select>
                   }
                 />
               </SettingSection>
@@ -2760,6 +2699,69 @@ export default function Settings() {
                   </div>
                 )}
               </SettingSection>
+
+              <SettingSection title={t('settings.appearance.animations')} icon={<Palette className="h-4 w-4" />}>
+                <SettingRow
+                  label={t('settings.appearance.animations')}
+                  description={t('settings.appearance.animationsDesc')}
+                  control={
+                    <Switch
+                      checked={settings.animationsEnabled}
+                      onCheckedChange={(c) => update('animationsEnabled', c === true)}
+                    />
+                  }
+                />
+                {settings.animationsEnabled && (
+                  <div className="space-y-2 px-4 py-3">
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={2}
+                        step={0.25}
+                        value={settings.animationSpeed}
+                        onChange={(e) => update('animationSpeed', parseFloat(e.target.value))}
+                        className="flex-1"
+                      />
+                      <span className="w-12 shrink-0 text-sm tabular-nums text-muted-foreground">{settings.animationSpeed}x</span>
+                    </div>
+                    <div className="flex justify-between text-[11px] text-muted-foreground">
+                      <span>{t('settings.appearance.slow')}</span>
+                      <span>{t('settings.appearance.normal')}</span>
+                      <span>{t('settings.appearance.fast')}</span>
+                    </div>
+                  </div>
+                )}
+
+                {settings.animationsEnabled && (
+                  <SettingRow
+                    label={t('settings.appearance.gpuAcceleration')}
+                    description={t('settings.appearance.gpuAccelerationDesc')}
+                    control={
+                      <Switch
+                        checked={settings.gpuAcceleration !== false}
+                        onCheckedChange={(c) => update('gpuAcceleration', c === true)}
+                      />
+                    }
+                  />
+                )}
+
+                <SettingRow
+                  label={t('settings.appearance.maxFrameRate')}
+                  description={t('settings.appearance.maxFrameRateDesc')}
+                  control={
+                    <Select value={String(settings.maxFrameRate ?? 0)} onChange={(v) => update('maxFrameRate', Number(v))} className="w-48">
+                      <SelectOption value="0">{t('settings.appearance.maxFrameRateUnlimited')}</SelectOption>
+                      <SelectOption value="30">30 FPS</SelectOption>
+                      <SelectOption value="60">60 FPS</SelectOption>
+                      <SelectOption value="120">120 FPS</SelectOption>
+                      <SelectOption value="144">144 FPS</SelectOption>
+                    </Select>
+                  }
+                />
+              </SettingSection>
+
+              <SidebarOrderSection />
             </div>
           </TabContent>
 
