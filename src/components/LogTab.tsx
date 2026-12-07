@@ -17,7 +17,7 @@ import {
   listLogs, exportLogTo, exportAllLogsTo, deleteLog, openLog, openLogDir, getLogContent,
 } from '../api/logs.ts'
 import type { LogEntry, LogContent } from '../api/logs.ts'
-import { logError } from '../lib/frontendLog.ts'
+import { logError, logWarn } from '../lib/frontendLog.ts'
 import { save } from '@tauri-apps/plugin-dialog'
 import { SettingSection } from './settings/SettingRow.tsx'
 import { useI18n } from '../i18n/index.tsx'
@@ -117,10 +117,26 @@ export default function LogTab() {
   }
 
   const handleExportAll = async () => {
+    // 主路径是保存对话框。rfd 的 xdg-portal 后端在门户不可用时会返回 null（与用户
+    // 取消无法区分），所以拿不到路径时问一次，确认后才写日志目录，不自动写文件。
+    let dest: string | null = null
     try {
-      // 不弹保存对话框：Linux 上 save() 依赖 xdg-desktop-portal，门户不可用时点击
-      // 毫无反应（issue #426 录屏）。后端直接写到日志目录，成功后刷新列表即可看到。
-      const res = await exportAllLogsTo()
+      dest = await save({
+        defaultPath: `logs-${Date.now()}.zip`,
+        filters: [{ name: 'Zip', extensions: ['zip'] }],
+      })
+    } catch (e) {
+      logWarn('tools.logs.exportAll.dialog', e)
+    }
+    if (!dest) {
+      const fallback = await msgConfirm(
+        t('tools.logs.exportDialogUnavailable'),
+        t('tools.logs.exportAll'),
+      )
+      if (!fallback) return
+    }
+    try {
+      const res = await exportAllLogsTo(dest ?? undefined)
       notify(t('tools.logs.exportedTo', { dest: res.path }), 'success')
       fetchLogs()
     } catch (e) {
@@ -194,7 +210,7 @@ export default function LogTab() {
                 <MorphActionIcon active={loading} busy={RotateCwData} rest={RotateCwData} className="h-4 w-4" />
                 {t('common.refresh')}
               </Button>
-              <Button size="sm" variant="outline" onClick={handleExportAll} disabled={logs.length === 0}>
+              <Button size="sm" variant="outline" onClick={handleExportAll}>
                 <Download className="h-4 w-4" />
                 {t('tools.logs.exportAll')}
               </Button>

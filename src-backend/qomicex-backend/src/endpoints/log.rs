@@ -68,6 +68,10 @@ async fn list_logs(State(state): State<SharedState>) -> ApiResult<Json<Vec<LogEn
         if !meta.is_file() {
             continue;
         }
+        // 导出产物不是日志：列出来会被当成日志预览/导出，删了也没意义
+        if is_exported_archive(&e.file_name().to_string_lossy()) {
+            continue;
+        }
         let path = e.path();
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let dt: DateTime<Local> = modified.into();
@@ -204,8 +208,8 @@ async fn export_all_to(
     let dest = body
         .dest
         .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
+        // 只用 trim 判断「是不是空」，实际路径原样保留：首尾空格是合法路径字符
+        .filter(|d| !d.trim().is_empty())
         .map(PathBuf::from);
     // 显式 dest 保持覆盖语义（用户选的位置）；默认路径加毫秒并排他创建，
     // 同一秒内连续导出不会互相覆盖。
@@ -225,6 +229,13 @@ async fn export_all_to(
                 return Err(ApiError::bad_request("ZIP_FAILED", e.to_string()));
             }
         }
+    }
+    // 显式 dest 允许覆盖同名导出包，但不能把日志目录里的现有日志覆盖成 zip
+    if !exclusive && targets_existing_log(&log_dir, &dest) {
+        return Err(ApiError::bad_request(
+            "EXPORT_TARGET_IS_LOG",
+            "目标指向日志目录里的现有文件，已拒绝覆盖",
+        ));
     }
     let zip_bytes = match build_zip(&log_dir) {
         Ok(b) => b,
@@ -576,12 +587,29 @@ fn dos_now() -> (u16, u16) {
     (time, date)
 }
 
-/// `export_all_to` 默认产物名（`logs-<时间戳>.zip`，仅日志根目录）。
+/// `export_all_to` 的产物（日志根目录下的 `.zip`，不论默认名还是用户自选名）。
+/// 运行在 Unix 上的保存对话框允许文件名带尾随空格，识别时要容忍。
 fn is_exported_archive(rel: &str) -> bool {
-    match rel.strip_prefix("logs-") {
-        Some(name) => name.ends_with(".zip") && !name.contains('/'),
-        None => false,
+    let name = rel.trim_end();
+    !name.contains('/') && !name.contains('\\') && name.to_ascii_lowercase().ends_with(".zip")
+}
+
+/// 目标是否指向日志目录里的现有非归档文件：覆盖会把日志正文换成 zip。
+fn targets_existing_log(log_dir: &Path, dest: &Path) -> bool {
+    if !dest.exists() {
+        return false;
     }
+    let (Ok(dir), Ok(target)) = (log_dir.canonicalize(), dest.canonicalize()) else {
+        return false;
+    };
+    if target.parent() != Some(dir.as_path()) {
+        return false;
+    }
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    !is_exported_archive(&name)
 }
 
 /// Recursively read every file under `dir` into memory with a `/`-relative name.
@@ -712,6 +740,8 @@ mod tests {
         let dir = temp_dir();
         std::fs::write(dir.join("a.log"), b"log").unwrap();
         std::fs::write(dir.join("logs-20260101-000000.zip"), b"old").unwrap();
+        // 用户自选的导出文件名同样要排除
+        std::fs::write(dir.join("my-export.zip"), b"old2").unwrap();
         std::fs::create_dir_all(dir.join("nested")).unwrap();
         std::fs::write(dir.join("nested").join("logs-nested.zip"), b"keep").unwrap();
 
@@ -722,9 +752,43 @@ mod tests {
             !raw.contains("logs-20260101-000000.zip"),
             "导出的归档被再次打包"
         );
+        assert!(!raw.contains("my-export.zip"), "自选命名的归档被再次打包");
         // 只在日志根目录排除：嵌套目录里的同名文件不是本端点产物
         assert!(raw.contains("nested/logs-nested.zip"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exported_archive_detection_tolerates_trailing_space() {
+        assert!(is_exported_archive("logs-20260101-000000.zip"));
+        assert!(is_exported_archive("support.zip"));
+        // Unix 保存对话框允许文件名带尾随空格
+        assert!(is_exported_archive("logs-custom.zip "));
+        assert!(!is_exported_archive("app.log"));
+        assert!(!is_exported_archive("nested/support.zip"));
+    }
+
+    #[test]
+    fn overwriting_existing_log_in_log_dir_is_rejected() {
+        let dir = temp_dir();
+        let log = dir.join("app.log");
+        std::fs::write(&log, b"text").unwrap();
+        let archive = dir.join("support.zip");
+        std::fs::write(&archive, b"zip").unwrap();
+        let outside =
+            std::env::temp_dir().join(format!("qomicex-log-outside-{}.log", uuid::Uuid::new_v4()));
+        std::fs::write(&outside, b"text").unwrap();
+
+        // 目录里的现有日志：拒绝
+        assert!(targets_existing_log(&dir, &log));
+        // 导出包本身：允许覆盖
+        assert!(!targets_existing_log(&dir, &archive));
+        // 目录外文件与不存在的目标：不拦
+        assert!(!targets_existing_log(&dir, &outside));
+        assert!(!targets_existing_log(&dir, &dir.join("missing.log")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&outside);
     }
 
     #[test]
