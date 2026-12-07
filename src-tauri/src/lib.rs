@@ -23,6 +23,7 @@ mod ipc;
 #[cfg(not(target_arch = "loongarch64"))]
 mod plugin_gateway;
 mod updater;
+mod webkit;
 
 #[cfg(all(windows, not(debug_assertions)))]
 const BACKEND: &[u8] = include_bytes!("../binaries/backend.exe");
@@ -315,6 +316,9 @@ pub fn run() {
     logger::init_log_backend();
     tauri_log!("log", "log backend registered (level=debug)");
 
+    // WebKit 渲染回退必须早于 webview 创建（环境变量只在初始化时读取一次）。
+    webkit::apply_compat_env();
+
     // --debug <port>：显式调试模式（第三方开发者无需源码/CLI 即可用）——开放 CDP
     // 调试端口，日志经 stderr 实时推送（logger::log_line 回显 + backend 转发）。
     // release 默认行为不变（纯 IPC），仅显式传参才启用。
@@ -425,6 +429,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            webkit::webkit_compat_active,
             curseforge_dl::open_blocked_download_window,
             curseforge_dl::close_blocked_download_window,
             dialog_cmd::pick_dialog,
