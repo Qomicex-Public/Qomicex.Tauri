@@ -62,7 +62,9 @@ const FRAME_RECORDER = () => {
         opacity: Number(getComputedStyle(target).opacity),
       })
     }
-    if (performance.now() - start < 9000) requestAnimationFrame(tick)
+    // 窗口要覆盖 Vite 冷启动：首次访问 /instances 时现场编译该页模块图，
+    // 实测骨架要到 25s 才出现。窗口短于等待时长会让骨架帧为空，断言必挂。
+    if (performance.now() - start < 45000) requestAnimationFrame(tick)
   }
   requestAnimationFrame(tick)
 }
@@ -95,7 +97,9 @@ try {
 
   // 先落在设置页，等首屏稳定后再用 SPA 点击切页——这样能从动画第一帧开始采样
   await page.goto(`${VITE_URL}/settings`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('main [data-reveal]', { timeout: 30000 })
+  // 冷启动时 Vite 要现场编译设置页整张模块图，实测 53.7s 才出现首个入场区块。
+  // 30s 只够热缓存，CI 与新机器必挂。
+  await page.waitForSelector('main [data-reveal]', { timeout: 90000 })
   await page.waitForTimeout(900)
   // 首次启动可能有 EULA/引导弹窗挡住点击：连续 Esc 关掉
   for (let i = 0; i < 5; i++) {
@@ -104,8 +108,33 @@ try {
     await page.waitForTimeout(250)
   }
 
+  // 给上一页的区块打标，用于在页面内区分「新路由的 DOM」。
+  await page.evaluate(() => {
+    for (const n of document.querySelectorAll('main [data-reveal]')) n.dataset.qmxOld = '1'
+  })
   await page.click('a[href="/instances"]')
-  const early = await sample(page, 'main [data-reveal]')
+  // 首帧必须在**页面内**捕获：`page.click` 只保证事件派发，React 还没提交新页面
+  // 的 DOM；而「先 waitForFunction 再 sample」是两次浏览器往返，期间动画可能已经
+  // 跑完，采到的全是 opacity=1。这里用一次求值完成「等新 DOM → 立刻记录首帧」，
+  // 记录的才是真正的入场首帧，断言「首帧 < 1」也才有检测能力。
+  const early = await page.evaluate(async () => {
+    const deadline = performance.now() + 30000
+    while (performance.now() < deadline) {
+      const fresh = [...document.querySelectorAll('main [data-reveal]')].filter((n) => !n.dataset.qmxOld)
+      if (fresh.length > 0) {
+        return fresh.map((n) => {
+          const cs = getComputedStyle(n)
+          return {
+            opacity: Number(cs.opacity),
+            transform: cs.transform,
+            hasInlineTransform: n.style.transform !== '',
+          }
+        })
+      }
+      await new Promise((r) => requestAnimationFrame(r))
+    }
+    return []
+  })
   check('页面入场：存在参与动画的区块', early.length > 0, `${early.length} 块`)
   check('页面入场：首帧未到终态', early.some((s) => s.opacity < 0.99), JSON.stringify(early.map((s) => s.opacity)))
 
@@ -139,7 +168,9 @@ try {
   })
 
   await page.goto(`${VITE_URL}/instances`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('main .animate-shimmer', { timeout: 4000 })
+  // 首次访问 /instances 时 Vite 要现场编译这个页面的整张模块图，实测冷启动
+  // 约 25s（二访 10s、三访 1.5s）。原先的 4s 只够热缓存，CI/新机器必挂。
+  await page.waitForSelector('main .animate-shimmer', { timeout: 40000 })
   const skeletonDuring = await page.$$eval('main .animate-shimmer', (nodes) => nodes.length)
   const cardsDuring = await page.$$eval('main [data-key]', (nodes) => nodes.length)
   check('骨架溶解：慢接口时先出占位、不出内容', skeletonDuring > 0 && cardsDuring === 0, `${skeletonDuring} 占位 / ${cardsDuring} 卡片`)
@@ -154,10 +185,16 @@ try {
   const enterFirst = enterFrames[0]?.opacity ?? 1
   // 只截取「挂载 → 首次满不透明」这一段：退场淡出同样会经过中间值，不能混进来。
   const enterMid = enterFrames.filter((f) => f.opacity > 0.05 && f.opacity < 0.95).length
+  // 后续帧必须真的比首帧更不透明，否则 `[0.5, 0.5]` 这种「卡住不动」的采样也会
+  // 通过 —— 那恰恰是这条断言要抓的回归（动画没跑起来）。
+  const enterRose = enterFrames.some((f, i) => i > 0 && f.opacity > enterFirst)
+  // 判据是「确实从透明淡到不透明」，不是「采到多少帧」。headless 无 GPU 合成时
+  // rAF 只有约 30fps（实测 32 帧/秒），200ms 动画本就只采到 3-6 帧；要求 ≥2 个
+  // 中间帧会因机器与负载不同而随机失败。
   check(
     '骨架入场：首帧淡入且有中间帧',
-    enterFrames.length > 2 && enterFirst < 0.9 && enterMid >= 2,
-    `${enterFrames.length} 帧，首帧 ${enterFirst.toFixed(2)}，中间帧 ${enterMid}`,
+    enterFrames.length >= 2 && enterFirst < 0.9 && enterMid >= 1 && enterRose,
+    `${enterFrames.length} 帧，首帧 ${enterFirst.toFixed(2)}，中间帧 ${enterMid}，递增 ${enterRose}`,
   )
 
   await page.waitForTimeout(900)
@@ -489,15 +526,24 @@ try {
   await page.evaluate(() => {
     document.documentElement.dataset.animEnabled = 'false'
     document.documentElement.style.setProperty('--anim-duration-multiplier', '0')
+    for (const n of document.querySelectorAll('main [data-reveal]')) n.dataset.qmxOld = '1'
   })
   await page.click('a[href="/settings"]').catch(async () => {
     await page.evaluate(() => document.querySelector('a[href="/settings"]').click())
   })
-  await page.waitForTimeout(150)
-  const gated = await page.$$eval('main [data-reveal]', (nodes) => nodes.map((n) => ({
-    inlineOpacity: n.style.opacity,
-    inlineTransform: n.style.transform,
-  })))
+  // 与场景 1 同理：点击只派发事件，新路由的 DOM 还没提交。固定等待 150ms 在冷启动
+  // 或慢机器上会采到上一页（此时 `[]`，断言必挂）。改为在页面内等新区块出现。
+  const gated = await page.evaluate(async () => {
+    const deadline = performance.now() + 30000
+    while (performance.now() < deadline) {
+      const fresh = [...document.querySelectorAll('main [data-reveal]')].filter((n) => !n.dataset.qmxOld)
+      if (fresh.length > 0) {
+        return fresh.map((n) => ({ inlineOpacity: n.style.opacity, inlineTransform: n.style.transform }))
+      }
+      await new Promise((r) => requestAnimationFrame(r))
+    }
+    return []
+  })
   check(
     '门控：关闭动画后不写入内联样式',
     gated.length > 0 && gated.every((s) => s.inlineOpacity === '' && s.inlineTransform === ''),

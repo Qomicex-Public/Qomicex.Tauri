@@ -133,6 +133,8 @@ pub struct AppState {
     /// 版本扫描指纹缓存（`/versions/scan` 的 gameVersion/loader 探测结果，
     /// 按文件指纹复用，避免每次进实例页都全量解析 client jar）。
     pub scan_cache: Arc<VersionScanCache>,
+    /// 配置与存档云同步（issue #403）。
+    pub sync: Arc<crate::services::sync::service::SyncService>,
 }
 
 impl AppState {
@@ -288,6 +290,13 @@ impl AppState {
         );
         let world_view = Arc::new(WorldViewService::new());
         let scan_cache = Arc::new(VersionScanCache::new());
+        // 同步子系统：独立 HTTP 客户端（不继承 ignore_ssl_cert、禁重定向），
+        // 代理与 no_proxy 仍然继承（内网 NAS 场景离不开）。
+        let sync = Arc::new(crate::services::sync::service::SyncService::new(
+            &user_agent,
+            proxy_url.as_deref(),
+            no_proxy,
+        ));
 
         Self {
             core,
@@ -320,6 +329,7 @@ impl AppState {
             curseforge_fetch,
             world_view,
             scan_cache,
+            sync,
         }
     }
 

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { Info } from 'lucide-react'
 import gsap from 'gsap'
+import { Tooltip } from '../../components/ui'
 import { readMotion, sec } from '../../lib/motion.ts'
 import { cn } from '../../lib/utils.ts'
 
-export function SettingSection({ title, icon, children, action, id }: { title: string; icon?: ReactNode; children: ReactNode; action?: ReactNode; id?: string }) {
+export function SettingSection({ title, icon, children, action, id, hint }: { title: string; icon?: ReactNode; children: ReactNode; action?: ReactNode; id?: string; hint?: string }) {
   const ref = useRef<HTMLElement>(null)
 
   useLayoutEffect(() => {
@@ -74,13 +76,28 @@ export function SettingSection({ title, icon, children, action, id }: { title: s
   }, [])
 
   return (
-    <section ref={ref} id={id} data-setting-section className="space-y-1">
-      <div className="flex items-center gap-2 px-1 pb-2 pt-1">
+    <section ref={ref} id={id} data-setting-section className="space-y-2">
+      <div className="flex items-center gap-2 px-1 pb-0.5 pt-1">
         {icon && <span className="text-muted-foreground [&>svg]:h-4 [&>svg]:w-4">{icon}</span>}
-        <h3 className="flex-1 text-sm font-semibold text-foreground/90">{title}</h3>
+        <h3 className="shrink-0 text-sm font-semibold text-foreground/90">{title}</h3>
+        {/* 分区的补充说明走图标 + Tooltip，不占正文行：这些是「一次读完就不再看」
+            的解释，铺成整段文字会挤掉真正的配置项。 */}
+        {hint && (
+          <Tooltip content={hint}>
+            <span
+              tabIndex={0}
+              role="img"
+              aria-label={hint}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-muted-foreground/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <Info className="h-3.5 w-3.5" />
+            </span>
+          </Tooltip>
+        )}
+        <div className="flex-1" />
         {action && <div className="flex shrink-0 items-center">{action}</div>}
       </div>
-      <div className="glass-surface divide-y divide-border/60 rounded-xl border border-border/60 bg-card/40">
+      <div className="glass-surface divide-y divide-border/60 rounded-xl border border-border/60 bg-card/70">
         {children}
       </div>
     </section>

@@ -12,7 +12,7 @@
 //! （不含存活过滤/摘除；终态写入与结算统一由 `crash_watcher` 处理）；
 //! `Stop` 取消 + 杀进程 + 清进度；`CancelAndRemove` 置取消信号并清进度。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -82,9 +82,24 @@ impl Default for LaunchProgress {
 
 /// 启动跟踪器（对应源 `LaunchTracker`）。
 pub struct LaunchTracker {
-    progress: Mutex<HashMap<String, LaunchProgress>>,
-    states: Mutex<HashMap<String, ProcessState>>,
+    /// 进度 / 运行状态 / 启动门共用一把锁。
+    ///
+    /// 三者必须原子：同步侧要「确认没在运行也没在启动 → 设门」，启动侧要
+    /// 「确认门开着 → 登记准备中」。任何两两组合都会留下窗口 ——
+    /// 启动侧检查完门之后、同步侧设门之前落进来的启动，会让游戏跑在刚被替换的
+    /// 存档上。`cancels` 与门无关，保持独立。
+    inner: Mutex<LaunchState>,
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+#[derive(Default)]
+struct LaunchState {
+    progress: HashMap<String, LaunchProgress>,
+    states: HashMap<String, ProcessState>,
+    /// 启动门：同步在替换某个实例的存档期间持有它，阻止该实例启动。
+    ///
+    /// 逐实例而不是全局：同步一个实例不该拦住用户启动另一个。
+    launch_gate: HashSet<String>,
 }
 
 impl Default for LaunchTracker {
@@ -96,35 +111,85 @@ impl Default for LaunchTracker {
 impl LaunchTracker {
     pub fn new() -> Self {
         Self {
-            progress: Mutex::new(HashMap::new()),
-            states: Mutex::new(HashMap::new()),
+            inner: Mutex::new(LaunchState::default()),
             cancels: Mutex::new(HashMap::new()),
         }
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, LaunchState> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 原子地「确认没在运行、也没在启动准备中」并设门。
+    ///
+    /// 同步替换存档前必须用它，而不是「先查运行状态、再设门」：
+    /// 后者读状态与写门之间有窗口 —— 用户点启动恰好落在窗口里时，同步会判定
+    /// 「没在运行」并替换存档，而游戏随后启动在刚被换掉的目录上。
+    ///
+    /// 「在途启动」也要挡住：`launch_instance` 在 spawn 异步任务**之前**就写
+    /// `progress`（stage `starting`），而 `states` 要等进程真正起来（`track`）才有；
+    /// 两者之间是完整性校验、选 Java、组装参数的长链条。
+    ///
+    /// 已在运行或正在启动则返回 `None`（不设门、不阻塞）。
+    pub fn try_block_launch(&self, instance_id: &str) -> Option<LaunchBlockGuard<'_>> {
+        let mut inner = self.lock();
+        if inner.states.contains_key(instance_id) {
+            return None;
+        }
+        if inner
+            .progress
+            .get(instance_id)
+            .is_some_and(|p| p.is_running || p.stage == "starting" || p.stage == "checking")
+        {
+            return None;
+        }
+        inner.launch_gate.insert(instance_id.to_string());
+        drop(inner);
+        Some(LaunchBlockGuard {
+            tracker: self,
+            instance_id: instance_id.to_string(),
+        })
+    }
+
+    /// 启动侧入口：门开着才登记「准备中」，并返回是否放行。
+    ///
+    /// 与 [`Self::try_block_launch`] 互为对偶：两边都在同一把锁内完成
+    /// 「检查对方 + 写自己」，因此不存在「双方都判定可以」的交错。
+    pub fn try_begin_launch(&self, instance_id: &str) -> bool {
+        let mut inner = self.lock();
+        if inner.launch_gate.contains(instance_id) {
+            return false;
+        }
+        inner.progress.insert(
+            instance_id.to_string(),
+            LaunchProgress {
+                stage: "starting".to_string(),
+                message: "准备启动...".to_string(),
+                progress: 0.0,
+                is_running: false,
+                ..Default::default()
+            },
+        );
+        true
+    }
+
     /// 记录运行中的进程（对应源 `Track`）。
     pub fn track(&self, instance_id: &str, process_id: i32) {
-        self.states
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        self.lock()
+            .states
             .insert(instance_id.to_string(), ProcessState::new(process_id));
     }
 
     /// 查询进程状态（对应源 `GetState`）。纯读：存活摘除与终态结算由
     /// `crash_watcher` 在进程退出事件后统一处理，查询路径不再竞争摘除。
     pub fn get_state(&self, instance_id: &str) -> Option<ProcessState> {
-        self.states
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(instance_id)
-            .cloned()
+        self.lock().states.get(instance_id).cloned()
     }
 
     /// 按 PID 反查运行中实例（供崩溃监控定位退出进程的归属实例）。
     pub fn find_by_pid(&self, pid: i32) -> Option<(String, ProcessState)> {
-        self.states
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        self.lock()
+            .states
             .iter()
             .find(|(_, s)| s.process_id == pid)
             .map(|(id, s)| (id.clone(), s.clone()))
@@ -132,17 +197,13 @@ impl LaunchTracker {
 
     /// 移除运行状态记录（崩溃监控写完终态后调用，避免残留）。
     pub fn remove_state(&self, instance_id: &str) {
-        self.states
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(instance_id);
+        self.lock().states.remove(instance_id);
     }
 
     /// 全部运行状态快照（供广播 Lagged 后的对账扫描）。
     pub fn running_states(&self) -> Vec<(String, ProcessState)> {
-        self.states
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        self.lock()
+            .states
             .iter()
             .map(|(id, s)| (id.clone(), s.clone()))
             .collect()
@@ -151,11 +212,7 @@ impl LaunchTracker {
     /// 停止：取消信号 + 杀进程 + 清进度（对应源 `Stop`）。
     pub fn stop(&self, instance_id: &str) -> Option<ProcessState> {
         self.cancel_and_remove(instance_id);
-        let removed = self
-            .states
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(instance_id);
+        let removed = self.lock().states.remove(instance_id);
         if let Some(state) = &removed {
             kill_process(state.process_id);
         }
@@ -164,19 +221,12 @@ impl LaunchTracker {
 
     /// 查询进度快照（对应源 `GetProgress`）。
     pub fn get_progress(&self, instance_id: &str) -> Option<LaunchProgress> {
-        self.progress
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(instance_id)
-            .cloned()
+        self.lock().progress.get(instance_id).cloned()
     }
 
     /// 写入进度快照（对应源 `SetProgress`）。
     pub fn set_progress(&self, instance_id: &str, state: LaunchProgress) {
-        self.progress
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(instance_id.to_string(), state);
+        self.lock().progress.insert(instance_id.to_string(), state);
     }
 
     /// 仅当该实例进度仍处于 `running` 阶段时才原子写入快照，返回是否写入。
@@ -184,10 +234,10 @@ impl LaunchTracker {
     /// 供崩溃监控写终态前声明有效性：若期间用户 stop/cancel 已清掉进度，
     /// 写入被拒绝（否则已取消的流程会被复活成崩溃弹窗并多记游玩时长）。
     pub fn set_progress_if_running(&self, instance_id: &str, state: LaunchProgress) -> bool {
-        let mut guard = self.progress.lock().unwrap_or_else(|p| p.into_inner());
-        match guard.get(instance_id) {
+        let mut guard = self.lock();
+        match guard.progress.get(instance_id) {
             Some(p) if p.stage == "running" => {
-                guard.insert(instance_id.to_string(), state);
+                guard.progress.insert(instance_id.to_string(), state);
                 true
             }
             _ => false,
@@ -213,10 +263,19 @@ impl LaunchTracker {
         {
             flag.store(true, Ordering::SeqCst);
         }
-        self.progress
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(instance_id);
+        self.lock().progress.remove(instance_id);
+    }
+}
+
+/// `try_block_launch` 返回的守卫：丢弃时解除对该实例的启动阻塞。
+pub struct LaunchBlockGuard<'a> {
+    tracker: &'a LaunchTracker,
+    instance_id: String,
+}
+
+impl Drop for LaunchBlockGuard<'_> {
+    fn drop(&mut self) {
+        self.tracker.lock().launch_gate.remove(&self.instance_id);
     }
 }
 

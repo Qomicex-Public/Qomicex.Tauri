@@ -15,7 +15,8 @@ interface InstancesState {
   /** 首次读取：已有数据直接返回，切页不再重复请求。 */
   load: () => Promise<void>
   /** 强制重拉；并发调用共享同一请求。 */
-  refresh: () => Promise<void>
+  /** 强制刷新实例列表：调用方刚改过磁盘数据，不能复用进行中的请求。 */
+  refresh: (opts?: { force?: boolean }) => Promise<void>
   /** 扫描结果直接落库：`syncScan` 已把磁盘状态同步给后端，无需再拉一次。 */
   replace: (instances: GameInstance[]) => void
 }
@@ -36,8 +37,15 @@ export const useInstancesStore = create<InstancesState>((set, get) => ({
     if (get().status === 'ready') return
     await get().refresh()
   },
-  refresh: () => {
-    if (inflight) return inflight
+  refresh: (opts) => {
+    // `force`：恢复/导入这类「刚改了磁盘数据」的场景必须拿到**之后**的列表。
+    // 直接复用进行中的请求会把恢复前发出的那次结果当成最新（旧数据）。
+    // 做法是先等当前 inflight 结束，再发起一次新请求。
+    if (inflight) {
+      if (!opts?.force) return inflight
+      const previous = inflight
+      return previous.then(() => get().refresh({ force: true }))
+    }
     if (get().status === 'idle') set({ status: 'loading' })
     const startListRev = listRev
     const startDefaultRev = defaultRev
@@ -93,7 +101,8 @@ export async function loadInstances(force = false): Promise<GameInstance[]> {
   if (force || state.status !== 'ready') {
     await state.refresh()
     const after = useInstancesStore.getState()
-    if (after.status === 'error' && after.instances.length === 0) throw new Error('instances.load.failed')
+    if (after.status === 'error' && after.instances.length === 0)
+      throw new Error('instances.load.failed')
   }
   return useInstancesStore.getState().instances
 }
@@ -115,7 +124,10 @@ instancesChanged.subscribe((change) => {
   } else {
     listRev += 1
     // 更新默认实例本身也改变默认对象：在途 refresh 不得用旧默认覆盖
-    if (change.type === 'upsert' && useInstancesStore.getState().defaultInstance?.id === change.instance.id) {
+    if (
+      change.type === 'upsert' &&
+      useInstancesStore.getState().defaultInstance?.id === change.instance.id
+    ) {
       defaultRev += 1
     }
   }
