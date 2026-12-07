@@ -4,6 +4,7 @@
 import { useEffect, useState, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { invoke } from '@tauri-apps/api/core'
 import Layout from './components/Layout.tsx'
 import Dashboard from './pages/Dashboard.tsx'
 import Instances from './pages/Instances.tsx'
@@ -78,6 +79,9 @@ const PLUGIN_WEBVIEW_PLUGIN_ID: string | null =
         return p.get('pluginWebview') === '1' ? p.get('pluginId') || '' : null
       })()
     : null
+
+/** 兼容模式提示每次进程只弹一次（StrictMode 会把 effect 跑两遍）。 */
+let compatNoticeShown = false
 
 function OverlayStoreBridge() {
   const { createOverlay, showOverlay, hideOverlay, destroyOverlay, setOverlayHtml, setOverlayPosition, setOverlaySize } = usePluginStore()
@@ -203,6 +207,18 @@ function AppContent() {
     if (backendState !== 'ready') return
     void loadSettings()
   }, [backendState])
+
+  // 兼容模式（Linux + NVIDIA 自动回退 / --compat）触发的渲染降级提示。
+  // 只在 Rust 侧亲自关闭 DMABUF 时为真——用户自己设 env 时不打扰。
+  useEffect(() => {
+    if (backendState !== 'ready' || compatNoticeShown || LOG_WINDOW_INSTANCE) return
+    compatNoticeShown = true
+    invoke<boolean>('webkit_compat_active')
+      .then((active) => {
+        if (active) notify(t('common.compatModeNotice'), 'info')
+      })
+      .catch(() => {})
+  }, [backendState, notify, t])
 
   // 恢复「新建实例时同时安装收藏夹」的待执行条目（issue #223）。
   //

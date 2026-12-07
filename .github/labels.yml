@@ -175,19 +175,23 @@
 
 - name: "size: S"
   color: "0e8a16"
-  description: "小改动：≤ 60 行 | Small: <= 60 changed lines"
+  description: "小改动：≤ 100 行 | Small: <= 100 changed lines"
 
 - name: "size: M"
   color: "fbca04"
-  description: "中等改动：≤ 200 行 | Medium: <= 200 changed lines"
+  description: "中等改动：≤ 400 行 | Medium: <= 400 changed lines"
 
 - name: "size: L"
   color: "e99695"
-  description: "大改动：≤ 600 行 | Large: <= 600 changed lines"
+  description: "大改动：≤ 1000 行 | Large: <= 1000 changed lines"
 
 - name: "size: XL"
   color: "b60205"
-  description: "超大改动：> 600 行，需拆分评审 | Extra large: > 600 changed lines"
+  description: "超大改动：≤ 2000 行，需拆分评审 | Extra large: <= 2000 changed lines"
+
+- name: "size: XXL"
+  color: "8b0000"
+  description: "巨型改动：> 2000 行，必须拆分 | Huge: > 2000 changed lines"
 
 # ---------- policy：流程豁免 ----------
 
