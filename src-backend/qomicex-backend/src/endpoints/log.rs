@@ -68,6 +68,10 @@ async fn list_logs(State(state): State<SharedState>) -> ApiResult<Json<Vec<LogEn
         if !meta.is_file() {
             continue;
         }
+        // 导出产物不是日志：列出来会被当成日志预览/导出，删了也没意义
+        if is_exported_archive(&e.file_name().to_string_lossy()) {
+            continue;
+        }
         let path = e.path();
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let dt: DateTime<Local> = modified.into();
@@ -204,8 +208,8 @@ async fn export_all_to(
     let dest = body
         .dest
         .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
+        // 只用 trim 判断「是不是空」，实际路径原样保留：首尾空格是合法路径字符
+        .filter(|d| !d.trim().is_empty())
         .map(PathBuf::from);
     // 显式 dest 保持覆盖语义（用户选的位置）；默认路径加毫秒并排他创建，
     // 同一秒内连续导出不会互相覆盖。
@@ -576,12 +580,9 @@ fn dos_now() -> (u16, u16) {
     (time, date)
 }
 
-/// `export_all_to` 默认产物名（`logs-<时间戳>.zip`，仅日志根目录）。
+/// `export_all_to` 的产物（日志根目录下的 `.zip`，不论默认名还是用户自选名）。
 fn is_exported_archive(rel: &str) -> bool {
-    match rel.strip_prefix("logs-") {
-        Some(name) => name.ends_with(".zip") && !name.contains('/'),
-        None => false,
-    }
+    !rel.contains('/') && !rel.contains('\\') && rel.to_ascii_lowercase().ends_with(".zip")
 }
 
 /// Recursively read every file under `dir` into memory with a `/`-relative name.
@@ -712,6 +713,8 @@ mod tests {
         let dir = temp_dir();
         std::fs::write(dir.join("a.log"), b"log").unwrap();
         std::fs::write(dir.join("logs-20260101-000000.zip"), b"old").unwrap();
+        // 用户自选的导出文件名同样要排除
+        std::fs::write(dir.join("my-export.zip"), b"old2").unwrap();
         std::fs::create_dir_all(dir.join("nested")).unwrap();
         std::fs::write(dir.join("nested").join("logs-nested.zip"), b"keep").unwrap();
 
@@ -722,6 +725,7 @@ mod tests {
             !raw.contains("logs-20260101-000000.zip"),
             "导出的归档被再次打包"
         );
+        assert!(!raw.contains("my-export.zip"), "自选命名的归档被再次打包");
         // 只在日志根目录排除：嵌套目录里的同名文件不是本端点产物
         assert!(raw.contains("nested/logs-nested.zip"));
         let _ = std::fs::remove_dir_all(&dir);

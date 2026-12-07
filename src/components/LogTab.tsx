@@ -117,9 +117,8 @@ export default function LogTab() {
   }
 
   const handleExportAll = async () => {
-    // 主路径仍是保存对话框（用户选位置）。xdg-portal 不可用时 save() 会抛错，
-    // 这时才退回后端默认目录，并且把「落在哪」明确告诉用户，不再静默。
-    let dialogFailed = false
+    // 主路径是保存对话框。rfd 的 xdg-portal 后端在门户不可用时会返回 null（与用户
+    // 取消无法区分），所以拿不到路径时问一次，确认后才写日志目录，不自动写文件。
     let dest: string | null = null
     try {
       dest = await save({
@@ -127,12 +126,17 @@ export default function LogTab() {
         filters: [{ name: 'Zip', extensions: ['zip'] }],
       })
     } catch (e) {
-      dialogFailed = true
       logWarn('tools.logs.exportAll.dialog', e)
     }
-    if (!dialogFailed && !dest) return // 用户取消
+    if (!dest) {
+      const fallback = await msgConfirm(
+        t('tools.logs.exportDialogUnavailable'),
+        t('tools.logs.exportAll'),
+      )
+      if (!fallback) return
+    }
     try {
-      const res = dest ? await exportAllLogsTo(dest) : await exportAllLogsTo()
+      const res = await exportAllLogsTo(dest ?? undefined)
       notify(t('tools.logs.exportedTo', { dest: res.path }), 'success')
       fetchLogs()
     } catch (e) {
