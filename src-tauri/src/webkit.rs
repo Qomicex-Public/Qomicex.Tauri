@@ -33,6 +33,57 @@ fn has_compat_flag<I: IntoIterator<Item = String>>(args: I) -> bool {
     args.into_iter().any(|a| a == "--compat")
 }
 
+/// 采集判定所需的环境事实，一行落日志。白屏类问题只能靠用户机器上的这些事实定位：
+/// 同一路径在 NVIDIA、无 GPU、虚拟机、正常 Mesa 机器上表现不同，而应用内部看不到。
+#[cfg(target_os = "linux")]
+fn log_probe(has_nvidia: bool) {
+    fn read_trim(path: &str) -> String {
+        std::fs::read_to_string(path)
+            .map(|s| s.trim().replace('\n', " "))
+            .unwrap_or_default()
+    }
+    let dmi = ["sys_vendor", "product_name", "board_vendor"]
+        .iter()
+        .map(|k| format!("{k}={}", read_trim(&format!("/sys/class/dmi/id/{k}"))))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let render_nodes = std::fs::read_dir("/dev/dri")
+        .map(|dir| {
+            dir.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+                .count()
+        })
+        .unwrap_or(0);
+    let mut drivers: Vec<String> = std::fs::read_dir("/sys/class/drm")
+        .map(|dir| {
+            dir.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("card"))
+                .filter_map(|e| std::fs::read_to_string(e.path().join("device/uevent")).ok())
+                .filter_map(|uevent| {
+                    uevent
+                        .lines()
+                        .find_map(|l| l.strip_prefix("DRIVER=").map(str::to_string))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    drivers.sort();
+    drivers.dedup();
+    let overrides: Vec<String> = RENDER_ENV_OVERRIDES
+        .iter()
+        .filter_map(|k| std::env::var(k).ok().map(|v| format!("{k}={v}")))
+        .collect();
+    tauri_log!(
+        "webkit",
+        "probe: nvidia={has_nvidia} nvidia_proc={} dmi[{dmi}] render_nodes={render_nodes} drm_drivers=[{}] session={} gdk_backend={} overrides=[{}]",
+        std::path::Path::new("/proc/driver/nvidia/version").exists(),
+        drivers.join(","),
+        std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),
+        std::env::var("GDK_BACKEND").unwrap_or_default(),
+        overrides.join(","),
+    );
+}
+
 #[cfg(target_os = "linux")]
 fn enable(reason: &str) {
     std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
@@ -58,8 +109,11 @@ pub fn apply_compat_env() {
             return;
         }
         let has_nvidia = std::path::Path::new("/sys/module/nvidia").exists();
+        log_probe(has_nvidia);
         if should_disable_dmabuf(has_nvidia, |k| std::env::var(k).ok()) {
             enable("检测到 NVIDIA 内核模块");
+        } else {
+            tauri_log!("webkit", "probe: 判定不回退");
         }
     }
 }
