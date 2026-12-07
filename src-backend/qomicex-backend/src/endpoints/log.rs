@@ -230,6 +230,13 @@ async fn export_all_to(
             }
         }
     }
+    // 显式 dest 允许覆盖同名导出包，但不能把日志目录里的现有日志覆盖成 zip
+    if !exclusive && targets_existing_log(&log_dir, &dest) {
+        return Err(ApiError::bad_request(
+            "EXPORT_TARGET_IS_LOG",
+            "目标指向日志目录里的现有文件，已拒绝覆盖",
+        ));
+    }
     let zip_bytes = match build_zip(&log_dir) {
         Ok(b) => b,
         Err(e) => return Err(ApiError::bad_request("ZIP_FAILED", e.to_string())),
@@ -581,8 +588,28 @@ fn dos_now() -> (u16, u16) {
 }
 
 /// `export_all_to` 的产物（日志根目录下的 `.zip`，不论默认名还是用户自选名）。
+/// 运行在 Unix 上的保存对话框允许文件名带尾随空格，识别时要容忍。
 fn is_exported_archive(rel: &str) -> bool {
-    !rel.contains('/') && !rel.contains('\\') && rel.to_ascii_lowercase().ends_with(".zip")
+    let name = rel.trim_end();
+    !name.contains('/') && !name.contains('\\') && name.to_ascii_lowercase().ends_with(".zip")
+}
+
+/// 目标是否指向日志目录里的现有非归档文件：覆盖会把日志正文换成 zip。
+fn targets_existing_log(log_dir: &Path, dest: &Path) -> bool {
+    if !dest.exists() {
+        return false;
+    }
+    let (Ok(dir), Ok(target)) = (log_dir.canonicalize(), dest.canonicalize()) else {
+        return false;
+    };
+    if target.parent() != Some(dir.as_path()) {
+        return false;
+    }
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    !is_exported_archive(&name)
 }
 
 /// Recursively read every file under `dir` into memory with a `/`-relative name.
@@ -729,6 +756,39 @@ mod tests {
         // 只在日志根目录排除：嵌套目录里的同名文件不是本端点产物
         assert!(raw.contains("nested/logs-nested.zip"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exported_archive_detection_tolerates_trailing_space() {
+        assert!(is_exported_archive("logs-20260101-000000.zip"));
+        assert!(is_exported_archive("support.zip"));
+        // Unix 保存对话框允许文件名带尾随空格
+        assert!(is_exported_archive("logs-custom.zip "));
+        assert!(!is_exported_archive("app.log"));
+        assert!(!is_exported_archive("nested/support.zip"));
+    }
+
+    #[test]
+    fn overwriting_existing_log_in_log_dir_is_rejected() {
+        let dir = temp_dir();
+        let log = dir.join("app.log");
+        std::fs::write(&log, b"text").unwrap();
+        let archive = dir.join("support.zip");
+        std::fs::write(&archive, b"zip").unwrap();
+        let outside =
+            std::env::temp_dir().join(format!("qomicex-log-outside-{}.log", uuid::Uuid::new_v4()));
+        std::fs::write(&outside, b"text").unwrap();
+
+        // 目录里的现有日志：拒绝
+        assert!(targets_existing_log(&dir, &log));
+        // 导出包本身：允许覆盖
+        assert!(!targets_existing_log(&dir, &archive));
+        // 目录外文件与不存在的目标：不拦
+        assert!(!targets_existing_log(&dir, &outside));
+        assert!(!targets_existing_log(&dir, &dir.join("missing.log")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&outside);
     }
 
     #[test]
