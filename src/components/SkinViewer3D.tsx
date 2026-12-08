@@ -3,6 +3,7 @@
 
 import { useEffect, useRef } from 'react'
 import { SkinViewer } from 'skinview3d'
+import { logError } from '../lib/frontendLog.ts'
 
 type SkinModel = 'classic' | 'slim' | 'auto-detect'
 
@@ -19,17 +20,28 @@ interface Props {
   zoom?: number
   capeUrl?: string | null
   showCape?: boolean
+  onModelDetected?: (model: 'classic' | 'slim') => void
+}
+
+interface SkinRequest {
+  textureUrl: string
+  model: SkinModel
 }
 
 function toSkinModel(model: SkinModel): 'default' | 'slim' | 'auto-detect' {
   return model === 'classic' ? 'default' : model === 'slim' ? 'slim' : 'auto-detect'
 }
 
-export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, width = 300, height = 400, name, showNameTag = true, background = 'rgb(30,30,37)', panoramaUrl, zoom = 0.7, capeUrl = null, showCape = true }: Props) {
+export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, width = 300, height = 400, name, showNameTag = true, background = 'rgb(30,30,37)', panoramaUrl, zoom = 0.7, capeUrl = null, showCape = true, onModelDetected }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const viewerRef = useRef<SkinViewer | null>(null)
-  const loadChain = useRef<Promise<unknown>>(Promise.resolve())
+  const latestRequest = useRef<SkinRequest | null>(null)
   const loadGeneration = useRef(0)
+  const onModelDetectedRef = useRef(onModelDetected)
+
+  useEffect(() => {
+    onModelDetectedRef.current = onModelDetected
+  }, [onModelDetected])
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -44,8 +56,6 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
     viewer.autoRotate = true
     viewer.autoRotateSpeed = 0.5
     viewerRef.current = viewer
-    loadChain.current = Promise.resolve()
-    loadGeneration.current++
     return () => {
       viewerRef.current = null
       viewer.dispose()
@@ -55,14 +65,32 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer) return
+    const request: SkinRequest = { textureUrl, model }
     const generation = ++loadGeneration.current
-    // skinview3d 并发 loadSkin 时后完成者覆盖 model，串行化并按代次丢弃过期请求
-    loadChain.current = loadChain.current
-      .then(() => {
-        if (generation !== loadGeneration.current || viewerRef.current !== viewer) return
-        return viewer.loadSkin(textureUrl, { model: toSkinModel(model) })
-      })
-      .catch(() => {})
+    latestRequest.current = request
+
+    // 每次请求立即发起，不排队等旧请求；旧请求完成时若已过期就按最新请求重载一次
+    const load = (target: SkinRequest, targetGeneration: number) => {
+      Promise.resolve(viewer.loadSkin(target.textureUrl, { model: toSkinModel(target.model) }))
+        .then(() => {
+          if (viewerRef.current !== viewer) return
+          if (targetGeneration !== loadGeneration.current) {
+            const latest = latestRequest.current
+            if (latest) load(latest, loadGeneration.current)
+            return
+          }
+          onModelDetectedRef.current?.(viewer.playerObject.skin.modelType === 'slim' ? 'slim' : 'classic')
+        })
+        .catch((error: unknown) => {
+          if (viewerRef.current !== viewer) return
+          logError('skin.viewer.load', error, { textureUrl: target.textureUrl, model: target.model })
+          if (targetGeneration !== loadGeneration.current) {
+            const latest = latestRequest.current
+            if (latest) load(latest, loadGeneration.current)
+          }
+        })
+    }
+    load(request, generation)
   }, [textureUrl, model, width, height])
 
   useEffect(() => {

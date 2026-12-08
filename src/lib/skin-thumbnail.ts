@@ -60,7 +60,7 @@ export function skinThumbnailDataUrl(textureUrl: string, model: string): Promise
         resolve(textureUrl)
         return
       }
-      const loading = active.loadSkin(textureUrl, { model: model === 'classic' ? 'default' : 'auto-detect' })
+      const loading = active.loadSkin(textureUrl, { model: model === 'slim' ? 'slim' : model === 'classic' ? 'default' : 'auto-detect' })
       Promise.resolve(loading)
         .then(() => {
           active.render()
