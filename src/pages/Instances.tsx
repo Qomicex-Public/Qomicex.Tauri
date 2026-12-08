@@ -145,11 +145,7 @@ const REMOTE_SORT_OPTIONS = [
 
 function cn(...classes: (string | boolean | undefined | null)[]): string { return classes.filter(Boolean).join(' ') }
 
-/** 扫描版本的**实例匹配**键 = 版本目录名（`name` 是版本 JSON 的 id，可与之不同）。
- *  实例记录的 name 恒为目录名，故匹配必须用它；缺失时回退 name（尽力而为，
- *  真实解析由后端按 `dir_name` 缺省路径完成）。
- *  它同时是实例**显示名**：身份键 = 文件夹名 = 用户看到的实例名，卡片标题、
- *  搜索、删除确认与弹窗都取它，避免与详情页（实例记录名）不一致（issue #443）。 */
+/** 实例匹配与显示键 = 版本目录名（name 是版本 JSON 的 id，可与之不同；缺失时回退 name）。 */
 function matchKeyOf(v: ScannedVersion): string {
   return v.dirName ?? v.name
 }
