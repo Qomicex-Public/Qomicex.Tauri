@@ -4,9 +4,11 @@
 import { useEffect, useRef } from 'react'
 import { SkinViewer } from 'skinview3d'
 
+type SkinModel = 'classic' | 'slim' | 'auto-detect'
+
 interface Props {
   textureUrl: string
-  model?: 'classic' | 'slim'
+  model?: SkinModel
   className?: string
   width?: number
   height?: number
@@ -19,32 +21,49 @@ interface Props {
   showCape?: boolean
 }
 
-export function SkinViewer3D({ textureUrl, model = 'classic', className, width = 300, height = 400, name, showNameTag = true, background = 'rgb(30,30,37)', panoramaUrl, zoom = 0.7, capeUrl = null, showCape = true }: Props) {
+function toSkinModel(model: SkinModel): 'default' | 'slim' | 'auto-detect' {
+  return model === 'classic' ? 'default' : model === 'slim' ? 'slim' : 'auto-detect'
+}
+
+export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, width = 300, height = 400, name, showNameTag = true, background = 'rgb(30,30,37)', panoramaUrl, zoom = 0.7, capeUrl = null, showCape = true }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const viewerRef = useRef<SkinViewer | null>(null)
+  const loadChain = useRef<Promise<unknown>>(Promise.resolve())
+  const loadGeneration = useRef(0)
 
   useEffect(() => {
     if (!canvasRef.current) return
+    // 不在构造器里传 skin：那次加载无法与后续 loadSkin 排序，慢的 classic 会盖掉后来的 slim
     const viewer = new SkinViewer({
       canvas: canvasRef.current,
       width,
       height,
-      skin: textureUrl,
-      model: model === 'slim' ? 'slim' : 'default',
       background,
       zoom,
     })
     viewer.autoRotate = true
     viewer.autoRotateSpeed = 0.5
     viewerRef.current = viewer
-    return () => { viewer.dispose() }
+    loadChain.current = Promise.resolve()
+    loadGeneration.current++
+    return () => {
+      viewerRef.current = null
+      viewer.dispose()
+    }
   }, [width, height])
 
   useEffect(() => {
-    if (viewerRef.current) {
-      viewerRef.current.loadSkin(textureUrl, { model: model === 'slim' ? 'slim' : 'default' })
-    }
-  }, [textureUrl, model])
+    const viewer = viewerRef.current
+    if (!viewer) return
+    const generation = ++loadGeneration.current
+    // skinview3d 并发 loadSkin 时后完成者覆盖 model，串行化并按代次丢弃过期请求
+    loadChain.current = loadChain.current
+      .then(() => {
+        if (generation !== loadGeneration.current || viewerRef.current !== viewer) return
+        return viewer.loadSkin(textureUrl, { model: toSkinModel(model) })
+      })
+      .catch(() => {})
+  }, [textureUrl, model, width, height])
 
   useEffect(() => {
     if (viewerRef.current) {
