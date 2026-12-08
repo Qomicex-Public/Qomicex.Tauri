@@ -217,8 +217,14 @@ async fn offline(
 }
 
 /// Offline UUID: MD5("OfflinePlayer:{name}"), version-nibble 3, 32-hex no dash.
-/// Matches the core OfflineAuthProvider.generate_uuid output.
+/// Non-empty names defer to core's `generate_uuid` (same algorithm). Empty names
+/// keep the historical MD5-derived value: core returns an empty string for that
+/// case, which would change the stored UUID of a blank offline account.
 pub(crate) fn offline_uuid(name: &str) -> String {
+    if !name.is_empty() {
+        return qomicex_core::util::platform::generate_uuid(name);
+    }
+
     use md5::{Digest, Md5};
     let mut hasher = Md5::new();
     hasher.update(format!("OfflinePlayer:{name}"));
@@ -714,4 +720,23 @@ fn map_core_err(e: qomicex_core::error::Error) -> ApiError {
 /// Guid.NewGuid().ToString("N") equivalent (lowercase hex, no dashes).
 fn uuid_v4_nodash() -> String {
     uuid::Uuid::new_v4().to_string().replace('-', "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offline_uuid;
+
+    #[test]
+    fn offline_uuid_matches_known_vectors() {
+        assert_eq!(offline_uuid("JunSi"), "1bf9be648d293add8df5869d7277b77a");
+        assert_eq!(offline_uuid("Steve"), "5627dd98e6be3c21b8a8e92344183641");
+        assert_eq!(offline_uuid("Notch"), "b50ad385829d3141a2167e7d7539ba7f");
+    }
+
+    #[test]
+    fn offline_uuid_keeps_historical_empty_name_value() {
+        // 历史行为：MD5("OfflinePlayer:") 改写版本/变体位。core 对空名返回空串，
+        // 直接透传会改变空名离线账户的 UUID，故保留此值。
+        assert_eq!(offline_uuid(""), "fc5bc365aedf30a88b8904e462e29bde");
+    }
 }
