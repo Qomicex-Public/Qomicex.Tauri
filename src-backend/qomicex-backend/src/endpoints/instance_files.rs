@@ -1867,6 +1867,37 @@ fn validate_plain_file_name(file_name: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// 光影包专用的文件名校验。
+///
+/// 不能直接复用 [`validate_plain_file_name`]：Unix 上 `:` 是合法文件名字符
+/// （如 `BSL:test.zip` 真实存在），Windows 上它是盘符/备用数据流必须拒绝。
+fn validate_shaderpack_file_name(file_name: &str) -> ApiResult<()> {
+    let trimmed = file_name.trim();
+    let has_separator = file_name.contains(['/', '\\']);
+    let has_nul = file_name.contains('\0');
+    let is_dot = trimmed == "." || trimmed == "..";
+    let single_normal_component = matches!(
+        (
+            Path::new(file_name).components().count(),
+            Path::new(file_name).components().next()
+        ),
+        (1, Some(std::path::Component::Normal(_)))
+    );
+    if trimmed.is_empty()
+        || has_separator
+        || has_nul
+        || is_dot
+        || !single_normal_component
+        || (cfg!(windows) && file_name.contains(':'))
+    {
+        return Err(ApiError::bad_request(
+            "INVALID_FILE_NAME",
+            "fileName must be a plain file name",
+        ));
+    }
+    Ok(())
+}
+
 /// 把 `tmp` 就位到 `dest`，并在目标已存在时也能成功（跨平台）。
 ///
 /// Windows 上 `rename` 目标存在会直接失败（`ERROR_ALREADY_EXISTS`），而「原地重下
@@ -2249,7 +2280,7 @@ async fn delete_shaderpack(
 ) -> ApiResult<StatusCode> {
     let name = required_name(q.name)?;
     let r = resolve(&id, &state)?;
-    delete_file(&category_dir(&r, "shaderpacks").join(&name));
+    delete_shaderpack_files(&category_dir(&r, "shaderpacks"), &name)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3001,6 +3032,60 @@ fn delete_file(path: &Path) {
     }
 }
 
+/// OptiFine/Iris 把每个包的选项写在同目录的 `{包条目名}.txt`（包名含扩展名，
+/// 即 `BSL.zip.txt`），只删本体会让同名重装沿用旧配置。
+///
+/// 用 `metadata` 而不是 `Path::is_file()`：后者把权限/元数据错误也压成 false，
+/// 会让「无法判断」被当成「不是文件」静默返回 204。
+///
+/// pack 不存在或不是普通文件时不动 sidecar：`.txt` 可能是用户自己创建的同名
+/// 文本，只有确认删掉了 pack（删成功，或删除时已不存在）才清理。
+fn delete_shaderpack_files(dir: &Path, name: &str) -> ApiResult<()> {
+    // 拒绝 `../config/foo` 这类输入：本函数会删两个路径（pack 与 `{name}.txt`），
+    // 拼接前必须保证 name 是单个普通文件名，否则会删到 shaderpacks 目录外。
+    validate_shaderpack_file_name(name)?;
+    let pack = dir.join(name);
+    match std::fs::metadata(&pack) {
+        Ok(meta) if meta.is_file() => match std::fs::remove_file(&pack) {
+            Ok(()) => {}
+            // 并发删除/上一次已删掉：包确实没了，仍可清理 sidecar。
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(map_delete_shaderpack_error(e)),
+        },
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(map_delete_shaderpack_error(e)),
+    }
+    match std::fs::remove_file(dir.join(format!("{name}.txt"))) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        // name 本身合法、加上 `.txt` 才超出文件系统名字上限：不可能存在该 sidecar。
+        Err(e) if is_name_too_long(&e) => Ok(()),
+        Err(e) => Err(map_delete_shaderpack_error(e)),
+    }
+}
+
+/// `.txt` 后缀可能把文件名推到文件系统上限之外（Windows `ERROR_FILENAME_EXCED_RANGE`
+/// 206 / Unix `ENAMETOOLONG`），Rust 1.95 已把两者统一映射到 `InvalidFilename`。
+fn is_name_too_long(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::InvalidFilename
+}
+
+/// 把光影包删除的 io 错误转成对外 `ApiError`：占用 → 409，其余沿用通用映射
+/// （PermissionDenied→403 / 其它→500）。不要把占用和权限错误都压成 500，
+/// 前端要能区分「关掉游戏再试」和「没权限」。
+fn map_delete_shaderpack_error(e: std::io::Error) -> ApiError {
+    if is_file_in_use(&e) {
+        let mut err = ApiError::conflict(
+            "SHADERPACK_FILE_IN_USE",
+            "shaderpack file is in use by another process",
+        );
+        err.detail = Some(e.to_string());
+        return err;
+    }
+    ApiError::from(e)
+}
+
 /// Recursive directory copy (C# CopyDirectory).
 /// Errors propagate: callers must not report success on partial copies.
 fn copy_dir(source: &Path, dest: &Path) -> std::io::Result<()> {
@@ -3335,6 +3420,184 @@ mod tests {
         delete_mod_file(&jar).unwrap();
         assert!(!jar.exists());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OptiFine/Iris 把光影包选项写在同目录的 `{包条目名}.txt`（含扩展名，
+    /// 如 `BSL.zip.txt`）。删除光影包必须一并删掉它，否则同名重装会沿用旧配置；
+    /// 其他包的选项文件不能被牵连。
+    #[test]
+    fn delete_shaderpack_removes_sidecar_options_file() {
+        let dir = temp_dir("shaderpack-options");
+        let pack = dir.join("BSL.zip");
+        let options = dir.join("BSL.zip.txt");
+        let other = dir.join("Photon.zip");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+        std::fs::write(&other, b"zip").unwrap();
+
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+
+        assert!(!pack.exists(), "光影包本体应被删除");
+        assert!(!options.exists(), "同名选项配置应被一并删除");
+        assert!(other.exists(), "其他光影包不应受影响");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `name` 含路径分隔符或 `..` 时拒绝，避免删到 shaderpacks 目录外（含 `.txt`）。
+    #[test]
+    fn delete_shaderpack_rejects_path_traversal() {
+        let dir = temp_dir("shaderpack-traversal");
+        let shaderpacks = dir.join("shaderpacks");
+        let config = dir.join("config");
+        std::fs::create_dir_all(&shaderpacks).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("iris.properties"), b"shaders=BSL").unwrap();
+
+        let err = delete_shaderpack_files(&shaderpacks, "../config/iris.properties").unwrap_err();
+
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(
+            config.join("iris.properties").exists(),
+            "目录外文件不应被删除"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 目录包不是普通文件：保持原语义返回成功，且不碰 `.txt`。
+    #[test]
+    fn delete_shaderpack_keeps_sidecar_for_directory_pack() {
+        let dir = temp_dir("shaderpack-dir-pack");
+        let dir_pack = dir.join("BSL.zip");
+        let dir_options = dir.join("BSL.zip.txt");
+        std::fs::create_dir_all(&dir_pack).unwrap();
+        std::fs::write(&dir_options, b"sun=true").unwrap();
+
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+
+        assert!(dir_pack.is_dir(), "目录条目不应被删除");
+        assert!(dir_options.exists(), "目录包的选项文件不应被误删");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 包已不存在：不动 sidecar。`.txt` 可能是用户自己创建的同名文本，
+    /// 不能因为「重试补删」而误删。
+    #[test]
+    fn delete_shaderpack_keeps_sidecar_when_pack_missing() {
+        let dir = temp_dir("shaderpack-missing-pack");
+        let options = dir.join("BSL.zip.txt");
+        std::fs::write(&options, b"sun=true").unwrap();
+
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+
+        assert!(options.exists(), "pack 不存在时不应删除同名文本");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `.txt` 后缀把名字推出文件系统上限：视为没有 sidecar，返回成功。
+    ///
+    /// 用 255 字符的合法名字（`name` 能落盘、`{name}.txt` 超出单段上限）真实触发
+    /// `InvalidFilename`；文件系统不支持时跳过。
+    #[test]
+    fn delete_shaderpack_tolerates_sidecar_name_too_long() {
+        let dir = temp_dir("shaderpack-long-name");
+        let name = format!("{}.zip", "a".repeat(251));
+        let pack = dir.join(&name);
+        if std::fs::write(&pack, b"zip").is_err() {
+            eprintln!("skip: 文件系统不支持 255 字符文件名");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let sidecar = dir.join(format!("{name}.txt"));
+        assert_eq!(
+            std::fs::remove_file(&sidecar).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidFilename,
+            "加 .txt 后应触发名过长错误，否则用例没覆盖到目标分支"
+        );
+
+        delete_shaderpack_files(&dir, &name).expect("加 .txt 后超长应视为无 sidecar");
+
+        assert!(!pack.exists(), "pack 本体仍应被删除");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Unix 上 `:` 是合法文件名字符（Windows 才需要拒绝盘符/ADS）。
+    #[cfg(unix)]
+    #[test]
+    fn delete_shaderpack_accepts_colon_on_unix() {
+        let dir = temp_dir("shaderpack-colon");
+        let pack = dir.join("BSL:test.zip");
+        let options = dir.join("BSL:test.zip.txt");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+
+        delete_shaderpack_files(&dir, "BSL:test.zip").unwrap();
+
+        assert!(!pack.exists(), "含冒号的光影包应可删除");
+        assert!(!options.exists(), "同名选项文件应一并删除");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows 上逗号以外的 `:` 仍要拒绝（盘符/备用数据流）。
+    #[cfg(windows)]
+    #[test]
+    fn delete_shaderpack_rejects_colon_on_windows() {
+        let err = validate_shaderpack_file_name("C:evil.zip").unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+    }
+
+    /// 连续删除两次：第二次找不到 pack 与 `.txt`，仍应返回成功而不是 404/500。
+    #[test]
+    fn delete_shaderpack_twice_is_ok() {
+        let dir = temp_dir("shaderpack-twice");
+        let pack = dir.join("BSL.zip");
+        let options = dir.join("BSL.zip.txt");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+
+        assert!(!pack.exists());
+        assert!(!options.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pack 被占用时返回 409，且 `.txt` 保留（包还在，配置不能先丢）。
+    ///
+    /// 只在 Windows 上跑：用 `share_mode(0)` 独占打开 pack，`remove_file` 会拿到
+    /// `ERROR_SHARING_VIOLATION`；Unix 上删的是目录项、不理会打开句柄。
+    #[cfg(windows)]
+    #[test]
+    fn delete_shaderpack_reports_conflict_when_pack_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = temp_dir("shaderpack-locked");
+        let pack = dir.join("BSL.zip");
+        let options = dir.join("BSL.zip.txt");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&pack)
+            .unwrap();
+
+        let err = delete_shaderpack_files(&dir, "BSL.zip").unwrap_err();
+        assert_eq!(err.status, StatusCode::CONFLICT, "占用应返回 409");
+        assert_eq!(err.code, "SHADERPACK_FILE_IN_USE");
+        assert!(pack.exists(), "pack 删除失败后本体应仍在");
+        assert!(options.exists(), "pack 删除失败时选项文件不应被删");
+
+        drop(_lock);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
