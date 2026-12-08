@@ -28,6 +28,8 @@ interface SkinRequest {
   model: SkinModel
 }
 
+const SKIN_LOAD_TIMEOUT_MS = 10_000
+
 function toSkinModel(model: SkinModel): 'default' | 'slim' | 'auto-detect' {
   return model === 'classic' ? 'default' : model === 'slim' ? 'slim' : 'auto-detect'
 }
@@ -36,7 +38,9 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const viewerRef = useRef<SkinViewer | null>(null)
   const latestRequest = useRef<SkinRequest | null>(null)
-  const loadGeneration = useRef(0)
+  const pendingRef = useRef<SkinRequest | null>(null)
+  const inFlightRef = useRef<{ generation: number; request: SkinRequest } | null>(null)
+  const generationRef = useRef(0)
   const onModelDetectedRef = useRef(onModelDetected)
 
   useEffect(() => {
@@ -58,6 +62,8 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
     viewerRef.current = viewer
     return () => {
       viewerRef.current = null
+      inFlightRef.current = null
+      pendingRef.current = null
       viewer.dispose()
     }
   }, [width, height])
@@ -65,32 +71,60 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer) return
-    const request: SkinRequest = { textureUrl, model }
-    const generation = ++loadGeneration.current
-    latestRequest.current = request
+    generationRef.current++
+    latestRequest.current = { textureUrl, model }
+    pendingRef.current = latestRequest.current
 
-    // 每次请求立即发起，不排队等旧请求；旧请求完成时若已过期就按最新请求重载一次
-    const load = (target: SkinRequest, targetGeneration: number) => {
-      Promise.resolve(viewer.loadSkin(target.textureUrl, { model: toSkinModel(target.model) }))
+    // 单飞：同一时刻只跑一个 loadSkin，期间的新请求只保留最新的一个
+    const kick = () => {
+      if (inFlightRef.current) return
+      const next = pendingRef.current
+      if (!next || viewerRef.current !== viewer) return
+      pendingRef.current = null
+      const requestGeneration = generationRef.current
+      inFlightRef.current = { generation: requestGeneration, request: next }
+
+      let completed = false
+      const release = () => {
+        clearTimeout(timer)
+        if (inFlightRef.current?.generation === requestGeneration) inFlightRef.current = null
+      }
+
+      // 旧请求可能永不 settle：超时后继续处理待处理请求，不再无限等待
+      const timer = setTimeout(() => {
+        if (completed) return
+        release()
+        kick()
+      }, SKIN_LOAD_TIMEOUT_MS)
+
+      const superseded = () => requestGeneration !== generationRef.current
+      const rearm = () => {
+        pendingRef.current = latestRequest.current
+        kick()
+      }
+
+      Promise.resolve(viewer.loadSkin(next.textureUrl, { model: toSkinModel(next.model) }))
         .then(() => {
+          if (completed) return
+          completed = true
+          release()
           if (viewerRef.current !== viewer) return
-          if (targetGeneration !== loadGeneration.current) {
-            const latest = latestRequest.current
-            if (latest) load(latest, loadGeneration.current)
+          if (superseded()) {
+            rearm()
             return
           }
           onModelDetectedRef.current?.(viewer.playerObject.skin.modelType === 'slim' ? 'slim' : 'classic')
         })
         .catch((error: unknown) => {
+          if (completed) return
+          completed = true
+          release()
           if (viewerRef.current !== viewer) return
-          logError('skin.viewer.load', error, { textureUrl: target.textureUrl, model: target.model })
-          if (targetGeneration !== loadGeneration.current) {
-            const latest = latestRequest.current
-            if (latest) load(latest, loadGeneration.current)
-          }
+          logError('skin.viewer.load', error, { textureUrl: next.textureUrl, model: next.model })
+          if (superseded()) rearm()
         })
     }
-    load(request, generation)
+    kick()
   }, [textureUrl, model, width, height])
 
   useEffect(() => {

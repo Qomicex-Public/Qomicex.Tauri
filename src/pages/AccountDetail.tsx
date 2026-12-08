@@ -48,7 +48,7 @@ export default function AccountDetail() {
   const [modelDialogOpen, setModelDialogOpen] = useState(false)
   const [showMicrosoftReauth, setShowMicrosoftReauth] = useState(false)
   const [skinRefreshing, setSkinRefreshing] = useState(false)
-  const [detectedModel, setDetectedModel] = useState<'classic' | 'slim' | null>(null)
+  const [detectedModel, setDetectedModel] = useState<{ textureUrl: string; model: 'classic' | 'slim' } | null>(null)
   const capeImagesRef = useRef<Map<string, string>>(new Map())
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -222,9 +222,11 @@ export default function AccountDetail() {
     return <div className="flex flex-1 h-full items-center justify-center overflow-y-auto text-muted-foreground">{t('accountDetail.loading')}</div>
   }
 
-  // 预览：已知模型直传，未知才交给 skinview3d 检测；保存只用 classic/slim
+  // 预览：已知模型直传，未知才交给 skinview3d 检测；检测结果只对当前纹理有效
   const previewModel = profile?.model === 'slim' ? 'slim' : profile?.model === 'classic' ? 'classic' : 'auto-detect'
-  const currentModel = previewModel === 'auto-detect' ? detectedModel ?? 'classic' : previewModel
+  const currentModel = previewModel === 'auto-detect'
+    ? (detectedModel?.textureUrl === textureUrl ? detectedModel.model : null)
+    : previewModel
 
   return (
     <PageShell className="space-y-6 p-8 overflow-y-auto scroll-fade-mask">
@@ -238,7 +240,7 @@ export default function AccountDetail() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="lg:col-span-1">
             <div className="glass-surface flex flex-col items-center gap-3 rounded-xl border bg-card p-6">
-              <SkinViewer3D textureUrl={textureUrl} model={previewModel} onModelDetected={setDetectedModel} width={280} height={380} className="rounded-lg" name={account.name} showNameTag={showNameTag} panoramaUrl="/panorama.png" capeUrl={capeUrl} showCape={showCape} />
+              <SkinViewer3D textureUrl={textureUrl} model={previewModel} onModelDetected={(model) => setDetectedModel({ textureUrl, model })} width={280} height={380} className="rounded-lg" name={account.name} showNameTag={showNameTag} panoramaUrl="/panorama.png" capeUrl={capeUrl} showCape={showCape} />
               <div className="flex flex-wrap items-center justify-center gap-4">
                 <button onClick={() => setShowNameTag(v => !v)} className={`flex items-center gap-2 text-xs ${showNameTag ? 'text-primary' : 'text-muted-foreground'}`}>
                   <div className={`h-3.5 w-7 rounded-full p-0.5 transition-colors ${showNameTag ? 'bg-primary' : 'bg-input'}`}>
