@@ -3620,9 +3620,16 @@ mod tests {
                         { "filename": "fabric-api.jar", "url": "https://cdn/fabric-api.jar", "size": 2, "primary": true },
                         { "filename": "extra.jar", "url": "https://cdn/extra.jar", "size": 3, "primary": false }
                     ]
+                },
+                {
+                    "id": "v3", "project_id": "p1", "name": "v3",
+                    "date_published": "2024-03-01T00:00:00Z", "downloads": 0,
+                    "game_versions": ["1.20.1"],
+                    "files": [{ "filename": "v3.jar", "url": "https://cdn/v3.jar", "size": 4, "primary": true }]
                 }
             ]"#,
         );
+        // v3 同样匹配 1.20.1，取首个匹配版本的实现在这里不能退化成取最后一个。
         assert_eq!(
             pick_modrinth_addon(&versions, "1.20.1"),
             Some(("https://cdn/fabric-api.jar", "fabric-api.jar"))
