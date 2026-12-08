@@ -2249,7 +2249,7 @@ async fn delete_shaderpack(
 ) -> ApiResult<StatusCode> {
     let name = required_name(q.name)?;
     let r = resolve(&id, &state)?;
-    delete_file(&category_dir(&r, "shaderpacks").join(&name));
+    delete_shaderpack_files(&category_dir(&r, "shaderpacks"), &name);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3001,6 +3001,15 @@ fn delete_file(path: &Path) {
     }
 }
 
+/// 光影包连同它的选项文件一起删除。
+///
+/// OptiFine/Iris 把每个包的选项写在同目录的 `{包条目名}.txt`（包名含扩展名，
+/// 即 `BSL.zip.txt`），只删本体会让同名重装沿用旧配置。
+fn delete_shaderpack_files(dir: &Path, name: &str) {
+    delete_file(&dir.join(name));
+    delete_file(&dir.join(format!("{name}.txt")));
+}
+
 /// Recursive directory copy (C# CopyDirectory).
 /// Errors propagate: callers must not report success on partial copies.
 fn copy_dir(source: &Path, dest: &Path) -> std::io::Result<()> {
@@ -3334,6 +3343,28 @@ mod tests {
 
         delete_mod_file(&jar).unwrap();
         assert!(!jar.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OptiFine/Iris 把光影包选项写在同目录的 `{包条目名}.txt`（含扩展名，
+    /// 如 `BSL.zip.txt`）。删除光影包必须一并删掉它，否则同名重装会沿用旧配置；
+    /// 其他包的选项文件不能被牵连。
+    #[test]
+    fn delete_shaderpack_removes_sidecar_options_file() {
+        let dir = temp_dir("shaderpack-options");
+        let pack = dir.join("BSL.zip");
+        let options = dir.join("BSL.zip.txt");
+        let other = dir.join("Photon.zip");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+        std::fs::write(&other, b"zip").unwrap();
+
+        delete_shaderpack_files(&dir, "BSL.zip");
+
+        assert!(!pack.exists(), "光影包本体应被删除");
+        assert!(!options.exists(), "同名选项配置应被一并删除");
+        assert!(other.exists(), "其他光影包不应受影响");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
