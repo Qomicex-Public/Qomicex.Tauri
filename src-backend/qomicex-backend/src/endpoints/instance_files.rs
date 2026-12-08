@@ -2249,7 +2249,7 @@ async fn delete_shaderpack(
 ) -> ApiResult<StatusCode> {
     let name = required_name(q.name)?;
     let r = resolve(&id, &state)?;
-    delete_shaderpack_files(&category_dir(&r, "shaderpacks"), &name);
+    delete_shaderpack_files(&category_dir(&r, "shaderpacks"), &name)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3005,9 +3005,23 @@ fn delete_file(path: &Path) {
 ///
 /// OptiFine/Iris 把每个包的选项写在同目录的 `{包条目名}.txt`（包名含扩展名，
 /// 即 `BSL.zip.txt`），只删本体会让同名重装沿用旧配置。
-fn delete_shaderpack_files(dir: &Path, name: &str) {
-    delete_file(&dir.join(name));
-    delete_file(&dir.join(format!("{name}.txt")));
+///
+/// 只有 pack 本体是普通文件、且已删除成功时才动 sidecar：`name` 可能指向目录，
+/// 包也可能被占用或只读。此时保留 `.txt`，避免包还在而配置先丢。
+fn delete_shaderpack_files(dir: &Path, name: &str) -> ApiResult<()> {
+    let pack = dir.join(name);
+    if !pack.is_file() {
+        return Ok(());
+    }
+    std::fs::remove_file(&pack)
+        .map_err(|e| ApiError::internal(format!("删除光影包 {name} 失败: {e}")))?;
+    match std::fs::remove_file(dir.join(format!("{name}.txt"))) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ApiError::internal(format!(
+            "光影包已删除，但清理选项文件 {name}.txt 失败: {e}"
+        ))),
+    }
 }
 
 /// Recursive directory copy (C# CopyDirectory).
@@ -3360,11 +3374,63 @@ mod tests {
         std::fs::write(&options, b"sun=true").unwrap();
         std::fs::write(&other, b"zip").unwrap();
 
-        delete_shaderpack_files(&dir, "BSL.zip");
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
 
         assert!(!pack.exists(), "光影包本体应被删除");
         assert!(!options.exists(), "同名选项配置应被一并删除");
         assert!(other.exists(), "其他光影包不应受影响");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 目录包和不存在的包都不是「普通文件」：保持原语义返回成功，且不碰 `.txt`，
+    /// 否则包还在而配置先丢。
+    #[test]
+    fn delete_shaderpack_keeps_sidecar_when_pack_missing_or_directory() {
+        let dir = temp_dir("shaderpack-noop");
+        let dir_pack = dir.join("BSL.zip");
+        let dir_options = dir.join("BSL.zip.txt");
+        let missing_options = dir.join("Photon.zip.txt");
+        std::fs::create_dir_all(&dir_pack).unwrap();
+        std::fs::write(&dir_options, b"sun=true").unwrap();
+        std::fs::write(&missing_options, b"sun=false").unwrap();
+
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+        delete_shaderpack_files(&dir, "Photon.zip").unwrap();
+
+        assert!(dir_pack.is_dir(), "目录条目不应被删除");
+        assert!(dir_options.exists(), "目录包的选项文件不应被误删");
+        assert!(missing_options.exists(), "包不存在时选项文件不应被误删");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pack 删除失败必须冒泡为错误，且 `.txt` 保留。
+    ///
+    /// 只在 Windows 上跑：用 `share_mode(0)` 独占打开 pack，`remove_file` 会拿到
+    /// 共享冲突；Unix 上删的是目录项、不理会打开句柄，构造不出失败。
+    #[cfg(windows)]
+    #[test]
+    fn delete_shaderpack_keeps_sidecar_when_pack_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = temp_dir("shaderpack-locked");
+        let pack = dir.join("BSL.zip");
+        let options = dir.join("BSL.zip.txt");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&pack)
+            .unwrap();
+
+        assert!(
+            delete_shaderpack_files(&dir, "BSL.zip").is_err(),
+            "pack 删除失败应返回错误"
+        );
+        assert!(pack.exists(), "pack 删除失败后本体应仍在");
+        assert!(options.exists(), "pack 删除失败时选项文件不应被删");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

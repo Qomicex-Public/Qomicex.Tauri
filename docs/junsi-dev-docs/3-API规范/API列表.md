@@ -687,7 +687,7 @@ Yggdrasil.MinecraftToken.Create Yggdrasil.Server.Join`。
 |------|------|------|
 | GET | `/shaderpacks` | 列出光影包 |
 | GET | `/shaderpacks/metadata` | 光影包元数据 |
-| DELETE | `/shaderpacks?name=...` | 删除光影包，同时删除同目录的同名选项文件 `{name}.txt`（如 `BSL.zip.txt`） |
+| DELETE | `/shaderpacks?name=...` | 删除光影包；仅当 pack 本体删除成功时才删除同目录的同名选项文件 `{name}.txt`（如 `BSL.zip.txt`），包是目录或不存在时不删 `.txt` |
 
 ### DataPacks
 
@@ -3434,4 +3434,4 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 
 #### 光影包删除同步清理选项文件（#456）
 
-`DELETE /api/instances/{id}/shaderpacks?name=...` 除删包本体外，还删除同目录的同名选项文件 `{name}.txt`（`name` 含扩展名，即 `BSL.zip` → `BSL.zip.txt`，由 OptiFine/Iris 随加载写入）。`config/iris.properties` 是全局配置，不随单个包删除；去扩展名的 `BSL.txt` 不删（可能是用户笔记或目录包配置）。
+`DELETE /api/instance/{id}/files/shaderpacks?name=...` 除删包本体外，还删除同目录的同名选项文件 `{name}.txt`（`name` 含扩展名，即 `BSL.zip` → `BSL.zip.txt`，由 OptiFine/Iris 随加载写入）。仅当 pack 本体是普通文件且删除成功时才删 `.txt`：`name` 指向目录或不存在时不动 `.txt`；pack 删除失败返回错误、不删 `.txt`。`config/iris.properties` 等全局配置不随单个包删除；去扩展名的 `BSL.txt` 不删（可能是用户笔记或目录包配置）。
