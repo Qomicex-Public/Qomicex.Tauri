@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use qomicex_core::core::GameCore;
 use qomicex_core::models::installer::ModLoaderType;
+use qomicex_core::util::murmurhash2::curse_forge_fingerprint;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use zip::write::SimpleFileOptions;
@@ -590,55 +591,6 @@ struct ResolvedMod {
     mr_size: Option<i64>,
 }
 
-/// CurseForge 文件指纹：32 位 MurmurHash2（SEED=1、MULT=1540483477），
-/// 忽略空白字节（9=Tab / 10=LF / 13=CR / 32=Space）。
-///
-/// 参考实现：dstvx/cf_fingerprint（CF 官方 fingerprint DLL 的 Python 移植）。
-fn cf_fingerprint(data: &[u8]) -> u32 {
-    const MULT: u32 = 1540483477;
-    const SEED: u32 = 1;
-
-    let clean: Vec<u8> = data
-        .iter()
-        .copied()
-        .filter(|&b| b != 9 && b != 10 && b != 13 && b != 32)
-        .collect();
-    let len = clean.len() as u32;
-    let mut fp = SEED ^ len;
-
-    let chunk_count = clean.len() / 4;
-    let mut i = 0;
-    for _ in 0..chunk_count {
-        let mut val = u32::from_le_bytes([clean[i], clean[i + 1], clean[i + 2], clean[i + 3]]);
-        val = val.wrapping_mul(MULT);
-        val ^= val >> 24;
-        val = val.wrapping_mul(MULT);
-        fp = fp.wrapping_mul(MULT) ^ val;
-        i += 4;
-    }
-
-    let tail = &clean[i..];
-    let mut tail_word: u32 = 0;
-    let tl = tail.len();
-    if tl >= 3 {
-        tail_word ^= (tail[2] as u32) << 16;
-    }
-    if tl >= 2 {
-        tail_word ^= (tail[1] as u32) << 8;
-    }
-    if tl >= 1 {
-        tail_word ^= tail[0] as u32;
-    }
-    if tl > 0 {
-        fp = (fp ^ tail_word).wrapping_mul(MULT);
-    }
-
-    fp ^= fp >> 13;
-    fp = fp.wrapping_mul(MULT);
-    fp ^= fp >> 15;
-    fp
-}
-
 async fn cf_reverse_lookup<P: FnMut(ExportProgress)>(
     core: &Arc<GameCore>,
     cf_api_key: &str,
@@ -656,7 +608,7 @@ async fn cf_reverse_lookup<P: FnMut(ExportProgress)>(
         }
         let bytes =
             std::fs::read(&e.abs).map_err(|err| format!("读取 mod 失败 {}: {err}", e.rel))?;
-        fingerprints.push(cf_fingerprint(&bytes) as i64);
+        fingerprints.push(curse_forge_fingerprint(&bytes));
         progress(ExportProgress {
             stage: "lookup",
             percent: 15.0 * (i as f64 + 1.0) / n,
@@ -1171,9 +1123,11 @@ fn write_overrides<W: Write + std::io::Seek, P: FnMut(ExportProgress)>(
 mod tests {
     use std::path::PathBuf;
 
+    use qomicex_core::util::murmurhash2::curse_forge_fingerprint;
+
     use super::{
-        cf_fingerprint, collect_export_tree, filter_by_include, flatten_tree, meta_override,
-        sha1_file_hex, sha1_hex, ExportTreeNode,
+        collect_export_tree, filter_by_include, flatten_tree, meta_override, sha1_file_hex,
+        sha1_hex, ExportTreeNode,
     };
 
     /// 流式 `sha1_file_hex` 必须与整包 `sha1_hex` 逐字节一致。
@@ -1346,25 +1300,26 @@ mod tests {
     }
 
     #[test]
-    fn cf_fingerprint_matches_reference_vectors() {
-        assert_eq!(cf_fingerprint(&[0x41; 1024]), 1_458_723_592);
+    fn curse_forge_fingerprint_matches_reference_vectors() {
+        assert_eq!(curse_forge_fingerprint(&[0x41; 1024]), 1_458_723_592);
         let range: Vec<u8> = (0u8..=255).collect();
         let mut data = Vec::new();
         for _ in 0..4 {
             data.extend_from_slice(&range);
         }
-        assert_eq!(cf_fingerprint(&data), 3_164_413_637);
+        assert_eq!(curse_forge_fingerprint(&data), 3_164_413_637);
         // 空白字节（9/10/13/32）被忽略
-        assert_eq!(cf_fingerprint(b"hello world\n"), 2_824_650_221);
+        assert_eq!(curse_forge_fingerprint(b"hello world\n"), 2_824_650_221);
     }
 
     #[test]
-    fn cf_fingerprint_is_uint32_range() {
+    fn curse_forge_fingerprint_is_uint32_range() {
         // CF API 的 fingerprints 字段为 UInt32（实测 400：超出 2^32-1 报错）。
-        // 上界由返回类型 u32 保证，这里只验证非零 + 不同输入给出不同指纹
-        // （这正是把整包读成 u32 指纹的意义）。
-        let fp = cf_fingerprint(&[0xAB; 777]);
+        // core 返回 i64，但取值域仍是 [0, 2^32)；这里验证上界、非零，
+        // 以及不同输入给出不同指纹。
+        let fp = curse_forge_fingerprint(&[0xAB; 777]);
         assert!(fp > 0);
-        assert_ne!(fp, cf_fingerprint(&[0xAB; 778]));
+        assert!(fp <= u32::MAX as i64);
+        assert_ne!(fp, curse_forge_fingerprint(&[0xAB; 778]));
     }
 }
