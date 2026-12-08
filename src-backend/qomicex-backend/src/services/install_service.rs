@@ -1373,23 +1373,32 @@ async fn resolve_addons(
     (result, failed)
 }
 
-/// 取第一个声明支持 `game_version` 的版本的首个文件 `(下载 URL, 文件名)`。
-/// 首个匹配版本没有可用文件时直接返回 `None`（不再回退到后续版本），
-/// 与旧行为一致：命中即停，URL 为空视为未解析。
+/// 取第一个声明支持 `game_version` 且带可用文件的版本的首个文件
+/// `(下载 URL, 文件名)`。与旧行为一致：
+/// - `files` 缺失 → 继续找后续匹配版本；
+/// - `files` 为空数组、首个文件 URL 为空 → 停止并返回 `None`。
 fn pick_modrinth_addon<'a>(
     versions: &'a [ProjectVersionInfo],
     game_version: &str,
 ) -> Option<(&'a str, &'a str)> {
-    let version = versions.iter().find(|v| {
-        v.game_version_ids
+    for version in versions {
+        let matches_game = version
+            .game_version_ids
             .as_ref()
-            .is_some_and(|ids| ids.iter().any(|id| id == game_version))
-    })?;
-    let file = version.files.as_ref()?.first()?;
-    if file.download_url.is_empty() {
-        return None;
+            .is_some_and(|ids| ids.iter().any(|id| id == game_version));
+        if !matches_game {
+            continue;
+        }
+        let Some(files) = version.files.as_ref() else {
+            continue;
+        };
+        let file = files.first()?;
+        if file.download_url.is_empty() {
+            return None;
+        }
+        return Some((file.download_url.as_str(), file.filename.as_str()));
     }
-    Some((file.download_url.as_str(), file.filename.as_str()))
+    None
 }
 
 /// 判断 URL 是否属于 CurseForge 域名（源 `IsCfDomain`）。
@@ -3619,6 +3628,30 @@ mod tests {
             Some(("https://cdn/fabric-api.jar", "fabric-api.jar"))
         );
         assert_eq!(pick_modrinth_addon(&versions, "1.21.1"), None);
+    }
+
+    #[test]
+    fn pick_modrinth_addon_falls_back_when_files_missing() {
+        let versions = modrinth_versions(
+            r#"[
+                {
+                    "id": "v1", "project_id": "p1", "name": "v1",
+                    "date_published": "2024-01-01T00:00:00Z", "downloads": 0,
+                    "game_versions": ["1.20.1"]
+                },
+                {
+                    "id": "v2", "project_id": "p1", "name": "v2",
+                    "date_published": "2024-02-01T00:00:00Z", "downloads": 0,
+                    "game_versions": ["1.20.1"],
+                    "files": [{ "filename": "fallback.jar", "url": "https://cdn/fallback.jar", "size": 1, "primary": true }]
+                }
+            ]"#,
+        );
+        // 旧实现：首个匹配版本 files 不是数组 → continue，取后续匹配版本。
+        assert_eq!(
+            pick_modrinth_addon(&versions, "1.20.1"),
+            Some(("https://cdn/fallback.jar", "fallback.jar"))
+        );
     }
 
     #[test]
