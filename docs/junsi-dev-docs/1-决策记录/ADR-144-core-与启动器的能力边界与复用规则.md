@@ -45,8 +45,8 @@ pub 导出；输入输出使用通用模型；覆盖真实样本与边界（残�
 五、迁移顺序
 1) 用真实 JSON/目录样本固定旧行为；
 2) core 暴露或新增 API，core PR 先合；
-3) 主仓切换到 core，删除副本；
-4) 主仓 bump qomicex-core-rust pin；
+3) 主仓在**同一提交**里切换到 core，并把 qomicex-core-rust pin bump 到已合入的 core 提交，删除副本；
+4) 跑主仓 CI（checkout 能拉到该 core 提交）；
 5) 桌面 UI、/versions/installed、Android JNI 使用同一份结果。
 
 六、评审规则
@@ -72,14 +72,15 @@ pub 导出；输入输出使用通用模型；覆盖真实样本与边界（残�
 ## 影响
 
 - core 公共 API 面扩大，需要 rustdoc、边界测试和版本兼容说明
-- 主仓删除重复实现后，部分输出会变正确（NeoForge 1.20.1、/versions/installed、CF loader 映射、options.txt 分隔符），需要逐项复现并在 PR 说明
+- 主仓删除重复实现后，部分输出会变正确（NeoForge 1.20.1、/versions/installed、CF loader 映射），需要逐项复现并在 PR 说明
+- options.txt 迁移前必须先修 core 的分隔符处理（core 按第一个 `=` 切，值含 `=` 会截断），否则迁移会把合法选项值改错
 - 子模块 pin bump 成为常规流程；主仓 CI 需能拉取 core 分支/提交（actions/checkout submodules: recursive）
 - 新增评审门禁：识别/解析/协议逻辑不得在主仓复制；临时例外需 issue 记录移除计划
 - core 独立开源：公开 API 的命名、文档和破坏性变更需按库的标准处理
 
 ## 附录：审计范围与重复清单
 
-2026-12-08 对以下五域做只读审计（未编译、未跑测试；【已证明】为代码或数据确定，【潜在】需先复现）。跨域重复（加载器检测、CF 分页、SHA1、镜像改写）在表内重复计数：
+2026-12-08 对以下五域做只读审计（未编译、未跑测试；【已证明】为代码或数据确定，【已读证】为已读代码确认路径存在但未构造恶意样本复现，【潜在】需先复现）。跨域重复（加载器检测、CF 分页、SHA1、镜像改写）在表内重复计数：
 
 | 域 | A 纯重复 | B 夹带重复 | 代表项 |
 |---|---:|---:|---|
@@ -94,9 +95,9 @@ pub 导出；输入输出使用通用模型；覆盖真实样本与边界（残�
 - NeoForge 1.20.1 被判为 Forge（issue #444）。
 - `/versions/installed` 与 `/versions/scan` 对同一磁盘给出不同 loader/版本结论。
 - CurseForge `modLoader` 枚举映射漂移（`resource_center.rs` 将 2 当 Forge）。
-- options.txt 分隔符：core 取第一个 `=`，主仓取 `=`/`:` 较早者。
+- options.txt 分隔符：core 按第一个 `=` 切，值里含 `=` 会被截断；主仓取 `=`/`:` 较早者，是兼容基准。**迁移前必须先修 core 的 `=` 处理**，否则合法选项值会被破坏。
 - GC 参数：core 恒注入 G1，主仓允许 ZGC/Parallel 等（【潜在】，需实跑 JVM）。
-- QML 覆盖目录解压缺少路径穿越校验与回滚（【潜在】）。
+- QML 覆盖目录解压缺少路径穿越校验与回滚（【已读证】：`release_qml_overrides` 把 `overrides/` 后的 zip 条目名直接交给 `modpack_target_path` 拼接并创建文件，`..` 条目可写出实例目录外；未构造恶意 zip 实测）。**发布阻断项，发布前必须修复。**
 
 ## 修订记录
 
