@@ -71,7 +71,7 @@ interface Props {
   onClose: () => void
   account: Account | null
   currentTextureUrl: string
-  currentModel: string
+  currentModel: string | null
   onApplied: () => void
 }
 
@@ -335,7 +335,7 @@ export function SkinLibraryDrawer({
   }
 
   async function handleSaveCurrent() {
-    if (!account) return
+    if (!account || !currentModel) return
     setBusy(true)
     try {
       const resp = await fetch(currentTextureUrl)
@@ -559,7 +559,7 @@ export function SkinLibraryDrawer({
                 size="sm"
                 variant="outline"
                 onClick={handleSaveCurrent}
-                disabled={busy || !account}
+                disabled={busy || !account || !currentModel}
               >
                 <BookmarkPlus className="mr-1 h-3.5 w-3.5" />
                 {t('dialogs.skinLibrary.saveCurrent')}

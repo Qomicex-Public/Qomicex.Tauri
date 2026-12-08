@@ -9,8 +9,8 @@
 //!
 //! SkinService is a file-private struct; uploaded skin PNG files are cached
 //! under `{BaseDir}/QML/skins` keyed by uuid-without-dashes. The C# backend
-//! embeds `Alex.png` as the default skin; here a 1x1 transparent PNG is used
-//! as a placeholder (see DEFAULT_SKIN_LITERAL).
+//! embeds `Alex.png` as the default skin; here the same 64x64 Mojang Alex
+//! (slim) PNG is embedded (see DEFAULT_SKIN_LITERAL).
 //!
 //! Login methods (query `type`): "Microsoft", "Offline", "Yggdrasil",
 //! and "TongYiPassport" (matches the Chinese value used by the C# backend,
@@ -46,7 +46,7 @@ fn mc_profile_cache() -> &'static Mutex<HashMap<String, (Instant, Value)>> {
     MC_PROFILE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Default skin bytes: the real Mojang Alex.png (64x32), embedded from
+/// Default skin bytes: the real Mojang Alex.png (64x64, slim), embedded from
 /// `Resources/Alex.png` (same blob the previous C# backend shipped).
 const DEFAULT_SKIN_LITERAL: &[u8] = include_bytes!("../../Resources/Alex.png");
 
