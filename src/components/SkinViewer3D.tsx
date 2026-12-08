@@ -20,12 +20,14 @@ interface Props {
   zoom?: number
   capeUrl?: string | null
   showCape?: boolean
-  onModelDetected?: (model: 'classic' | 'slim') => void
+  onModelDetected?: (model: 'classic' | 'slim', textureUrl: string) => void
 }
 
 interface SkinRequest {
   textureUrl: string
   model: SkinModel
+  /** 超时重试标记：每个请求最多重试一次，避免同一请求无限超时重试 */
+  retried?: boolean
 }
 
 const SKIN_LOAD_TIMEOUT_MS = 10_000
@@ -39,7 +41,8 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
   const viewerRef = useRef<SkinViewer | null>(null)
   const latestRequest = useRef<SkinRequest | null>(null)
   const pendingRef = useRef<SkinRequest | null>(null)
-  const inFlightRef = useRef<{ generation: number; request: SkinRequest } | null>(null)
+  const inFlightRef = useRef<{ attemptId: number; generation: number; request: SkinRequest } | null>(null)
+  const attemptRef = useRef(0)
   const generationRef = useRef(0)
   const onModelDetectedRef = useRef(onModelDetected)
 
@@ -81,47 +84,76 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
       const next = pendingRef.current
       if (!next || viewerRef.current !== viewer) return
       pendingRef.current = null
+      const attemptId = ++attemptRef.current
       const requestGeneration = generationRef.current
-      inFlightRef.current = { generation: requestGeneration, request: next }
+      inFlightRef.current = { attemptId, generation: requestGeneration, request: next }
 
-      let completed = false
-      const release = () => {
+      let timedOut = false
+      let finished = false
+      const finish = () => {
+        finished = true
         clearTimeout(timer)
-        if (inFlightRef.current?.generation === requestGeneration) inFlightRef.current = null
+        if (inFlightRef.current?.attemptId === attemptId) inFlightRef.current = null
       }
-
-      // 旧请求可能永不 settle：超时后继续处理待处理请求，不再无限等待
-      const timer = setTimeout(() => {
-        if (completed) return
-        release()
-        kick()
-      }, SKIN_LOAD_TIMEOUT_MS)
-
-      const superseded = () => requestGeneration !== generationRef.current
-      const rearm = () => {
+      // 迟到完成可能用旧纹理覆盖当前画面；没有在途请求时按最新请求重载
+      const rearmLatest = () => {
+        if (inFlightRef.current) return
         pendingRef.current = latestRequest.current
         kick()
       }
 
+      // 旧请求可能永不 settle：超时后继续处理待处理请求，不再无限等待
+      const timer = setTimeout(() => {
+        if (finished) return
+        timedOut = true
+        if (inFlightRef.current?.attemptId === attemptId) inFlightRef.current = null
+        if (viewerRef.current !== viewer) return
+        if (pendingRef.current) {
+          kick()
+          return
+        }
+        // 没有更新请求：当前请求重试一次，避免永久丢失；重试后仍超时则不再排队
+        if (!next.retried && requestGeneration === generationRef.current) {
+          const retry: SkinRequest = { ...next, retried: true }
+          latestRequest.current = retry
+          pendingRef.current = retry
+          kick()
+        }
+      }, SKIN_LOAD_TIMEOUT_MS)
+
+      const superseded = () => requestGeneration !== generationRef.current
+
       Promise.resolve(viewer.loadSkin(next.textureUrl, { model: toSkinModel(next.model) }))
         .then(() => {
-          if (completed) return
-          completed = true
-          release()
+          if (finished) return
+          finish()
           if (viewerRef.current !== viewer) return
-          if (superseded()) {
-            rearm()
+          // 超时后迟到或已被新请求取代：不报告模型；只剩过期纹理覆盖时才需要重载最新
+          if (timedOut) {
+            if (superseded()) rearmLatest()
             return
           }
-          onModelDetectedRef.current?.(viewer.playerObject.skin.modelType === 'slim' ? 'slim' : 'classic')
+          if (superseded()) {
+            rearmLatest()
+            return
+          }
+          onModelDetectedRef.current?.(viewer.playerObject.skin.modelType === 'slim' ? 'slim' : 'classic', next.textureUrl)
+          kick()
         })
         .catch((error: unknown) => {
-          if (completed) return
-          completed = true
-          release()
+          if (finished) return
+          finish()
           if (viewerRef.current !== viewer) return
+          if (timedOut) {
+            if (superseded()) rearmLatest()
+            return
+          }
           logError('skin.viewer.load', error, { textureUrl: next.textureUrl, model: next.model })
-          if (superseded()) rearm()
+          if (superseded()) {
+            rearmLatest()
+            return
+          }
+          kick()
         })
     }
     kick()

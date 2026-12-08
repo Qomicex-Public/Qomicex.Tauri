@@ -64,6 +64,11 @@ export default function AccountDetail() {
 
   const textureUrl = `${API_BASE}/skin/texture/${uuid}?type=${account?.loginMethod ?? 'Microsoft'}${account?.serverUrl ? `&server=${encodeURIComponent(account.serverUrl)}` : ''}&t=${skinVersion}`
 
+  // 账号或纹理变化后，旧检测结果不再对应当前预览
+  useEffect(() => {
+    setDetectedModel(null)
+  }, [uuid, textureUrl])
+
   // 披风图源：非微软 → /skin/cape（profile capeUrl）；微软 → mcCapes 的 ACTIVE 披风裁剪图（见下方）。
   useEffect(() => {
     if (!uuid || !account || account.loginMethod === 'Microsoft') return
@@ -240,7 +245,7 @@ export default function AccountDetail() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="lg:col-span-1">
             <div className="glass-surface flex flex-col items-center gap-3 rounded-xl border bg-card p-6">
-              <SkinViewer3D textureUrl={textureUrl} model={previewModel} onModelDetected={(model) => setDetectedModel({ textureUrl, model })} width={280} height={380} className="rounded-lg" name={account.name} showNameTag={showNameTag} panoramaUrl="/panorama.png" capeUrl={capeUrl} showCape={showCape} />
+              <SkinViewer3D textureUrl={textureUrl} model={previewModel} onModelDetected={(model, url) => { if (url === textureUrl) setDetectedModel({ textureUrl: url, model }) }} width={280} height={380} className="rounded-lg" name={account.name} showNameTag={showNameTag} panoramaUrl="/panorama.png" capeUrl={capeUrl} showCape={showCape} />
               <div className="flex flex-wrap items-center justify-center gap-4">
                 <button onClick={() => setShowNameTag(v => !v)} className={`flex items-center gap-2 text-xs ${showNameTag ? 'text-primary' : 'text-muted-foreground'}`}>
                   <div className={`h-3.5 w-7 rounded-full p-0.5 transition-colors ${showNameTag ? 'bg-primary' : 'bg-input'}`}>
