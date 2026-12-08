@@ -22,6 +22,7 @@ use qomicex_core::api::installer::InstallerFactory;
 use qomicex_core::builder::GameCoreBuilder;
 use qomicex_core::core::GameCore;
 use qomicex_core::models::download::DownloadMirror;
+use qomicex_core::models::expansion::modrinth::ProjectVersionInfo;
 use qomicex_core::models::installer::{MissFileInfo, ModLoaderType};
 use qomicex_core::models::java::{JavaResult, JavaSearchMode, JavaState};
 use qomicex_core::models::version_metadata::{CompleteVersionMetadata, JavaVersion};
@@ -519,7 +520,7 @@ pub async fn run_install_pipeline(
     let mgr_c = download_manager.clone();
     let root_c = game_root.clone();
     let gv_c = game_version.clone();
-    let hc_c = http_client.clone();
+    let core_addons = install_core.clone();
     let key_c = curse_forge_api_key.to_string();
     let addons_c = std::mem::take(&mut resolved_addons);
     // 加载器必装 addon（fabric-api / qsl）：这些解析失败必须让安装失败，
@@ -538,7 +539,7 @@ pub async fn run_install_pipeline(
         h_c.mark_step("download-addons", "active");
         h_c.set_stage("downloading-addons");
         let (all_additional_files, failed_addons) =
-            resolve_addons(&hc_c, &addons_c, &gv_c, download_source_id).await;
+            resolve_addons(&core_addons, &addons_c, &gv_c, download_source_id).await;
 
         let missing_required: Vec<&String> = failed_addons
             .iter()
@@ -1294,7 +1295,7 @@ fn merge_addons(user_addons: &[String], loader: Option<&str>) -> Vec<String> {
 /// （`default_loader_addons`，如 fabric-api / qsl）判断是否让安装失败 —— 否则会
 /// 产出「安装报成功但缺少 fabric-api」的实例，启动后大量 mod 报错且无任何线索。
 async fn resolve_addons(
-    http_client: &reqwest::Client,
+    core: &GameCore,
     addon_ids: &[String],
     game_version: &str,
     download_source_id: i32,
@@ -1345,72 +1346,50 @@ async fn resolve_addons(
     }
 
     // 查询 Modrinth（源并发 12，这里顺序查询足够）。
+    let mr = core.create_modrinth_source();
     for slug in &slug_list {
-        let url = format!("https://api.modrinth.com/v2/project/{slug}/version");
-        let text = match http_client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.text().await {
-                Ok(t) => t,
-                Err(e) => {
-                    tracing::warn!(addon = %slug, error = %e, "addon 版本请求体读取失败");
-                    failed.push(slug.clone());
-                    continue;
-                }
-            },
-            Ok(resp) => {
-                tracing::warn!(addon = %slug, status = %resp.status(), "addon 版本请求失败");
-                failed.push(slug.clone());
-                continue;
-            }
+        let versions = match mr.get_project_version_info(slug).await {
+            Ok(v) => v,
             Err(e) => {
-                tracing::warn!(addon = %slug, error = %e, "addon 版本请求发送失败");
+                tracing::warn!(addon = %slug, error = %e, "addon 版本请求失败");
                 failed.push(slug.clone());
                 continue;
             }
         };
-        let Ok(versions) = serde_json::from_str::<Value>(&text) else {
-            tracing::warn!(addon = %slug, "addon 版本响应不是合法 JSON");
-            failed.push(slug.clone());
-            continue;
-        };
-        let Some(arr) = versions.as_array() else {
-            tracing::warn!(addon = %slug, "addon 版本响应不是数组");
-            failed.push(slug.clone());
-            continue;
-        };
-        let mut resolved = false;
-        for v in arr {
-            let matches_game = v["game_versions"]
-                .as_array()
-                .map(|a| a.iter().any(|x| x.as_str() == Some(game_version)))
-                .unwrap_or(false);
-            if !matches_game {
-                continue;
+        match pick_modrinth_addon(&versions, game_version) {
+            Some((url, filename)) => result.push(AdditionalFile {
+                source: "modrinth".to_string(),
+                identifier: url.to_string(),
+                relative_path: format!("mods/{filename}"),
+            }),
+            None => {
+                // 有响应但没有匹配 game_version 的文件：等价于没解析出这个 addon。
+                tracing::warn!(addon = %slug, game_version = %game_version, "addon 无匹配游戏版本的文件");
+                failed.push(slug.clone());
             }
-            let Some(files) = v["files"].as_array() else {
-                continue;
-            };
-            if let Some(f0) = files.first() {
-                let file_url = f0["url"].as_str().unwrap_or("");
-                let filename = f0["filename"].as_str().unwrap_or("");
-                if !file_url.is_empty() {
-                    result.push(AdditionalFile {
-                        source: "modrinth".to_string(),
-                        identifier: file_url.to_string(),
-                        relative_path: format!("mods/{filename}"),
-                    });
-                    resolved = true;
-                }
-            }
-            break;
-        }
-        if !resolved {
-            // 有响应但没有匹配 game_version 的文件：等价于没解析出这个 addon。
-            tracing::warn!(addon = %slug, game_version = %game_version, "addon 无匹配游戏版本的文件");
-            failed.push(slug.clone());
         }
     }
 
     (result, failed)
+}
+
+/// 取第一个声明支持 `game_version` 的版本的首个文件 `(下载 URL, 文件名)`。
+/// 首个匹配版本没有可用文件时直接返回 `None`（不再回退到后续版本），
+/// 与旧行为一致：命中即停，URL 为空视为未解析。
+fn pick_modrinth_addon<'a>(
+    versions: &'a [ProjectVersionInfo],
+    game_version: &str,
+) -> Option<(&'a str, &'a str)> {
+    let version = versions.iter().find(|v| {
+        v.game_version_ids
+            .as_ref()
+            .is_some_and(|ids| ids.iter().any(|id| id == game_version))
+    })?;
+    let file = version.files.as_ref()?.first()?;
+    if file.download_url.is_empty() {
+        return None;
+    }
+    Some((file.download_url.as_str(), file.filename.as_str()))
 }
 
 /// 判断 URL 是否属于 CurseForge 域名（源 `IsCfDomain`）。
@@ -3608,5 +3587,77 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(dropped.len(), 1);
         assert_eq!(miss_file_key(&kept[0].path, &root), dropped[0].key);
+    }
+
+    fn modrinth_versions(json: &str) -> Vec<ProjectVersionInfo> {
+        serde_json::from_str(json).expect("fixture is valid ProjectVersionInfo[]")
+    }
+
+    #[test]
+    fn pick_modrinth_addon_takes_first_matching_version_and_file() {
+        let versions = modrinth_versions(
+            r#"[
+                {
+                    "id": "v1", "project_id": "p1", "name": "v1",
+                    "date_published": "2024-01-01T00:00:00Z", "downloads": 0,
+                    "game_versions": ["1.19.2"],
+                    "files": [{ "filename": "old.jar", "url": "https://cdn/old.jar", "size": 1, "primary": true }]
+                },
+                {
+                    "id": "v2", "project_id": "p1", "name": "v2",
+                    "date_published": "2024-02-01T00:00:00Z", "downloads": 0,
+                    "game_versions": ["1.20.1"],
+                    "files": [
+                        { "filename": "fabric-api.jar", "url": "https://cdn/fabric-api.jar", "size": 2, "primary": true },
+                        { "filename": "extra.jar", "url": "https://cdn/extra.jar", "size": 3, "primary": false }
+                    ]
+                }
+            ]"#,
+        );
+        assert_eq!(
+            pick_modrinth_addon(&versions, "1.20.1"),
+            Some(("https://cdn/fabric-api.jar", "fabric-api.jar"))
+        );
+        assert_eq!(pick_modrinth_addon(&versions, "1.21.1"), None);
+    }
+
+    #[test]
+    fn pick_modrinth_addon_rejects_missing_or_empty_files() {
+        let empty_files = modrinth_versions(
+            r#"[
+                {
+                    "id": "v1", "project_id": "p1", "name": "v1",
+                    "date_published": "2024-01-01T00:00:00Z", "downloads": 0,
+                    "game_versions": ["1.20.1"], "files": []
+                }
+            ]"#,
+        );
+        assert_eq!(pick_modrinth_addon(&empty_files, "1.20.1"), None);
+
+        let no_files = modrinth_versions(
+            r#"[
+                {
+                    "id": "v1", "project_id": "p1", "name": "v1",
+                    "date_published": "2024-01-01T00:00:00Z", "downloads": 0,
+                    "game_versions": ["1.20.1"]
+                }
+            ]"#,
+        );
+        assert_eq!(pick_modrinth_addon(&no_files, "1.20.1"), None);
+    }
+
+    #[test]
+    fn pick_modrinth_addon_rejects_empty_download_url() {
+        let versions = modrinth_versions(
+            r#"[
+                {
+                    "id": "v1", "project_id": "p1", "name": "v1",
+                    "date_published": "2024-01-01T00:00:00Z", "downloads": 0,
+                    "game_versions": ["1.20.1"],
+                    "files": [{ "filename": "blank.jar", "url": "", "size": 1, "primary": true }]
+                }
+            ]"#,
+        );
+        assert_eq!(pick_modrinth_addon(&versions, "1.20.1"), None);
     }
 }
