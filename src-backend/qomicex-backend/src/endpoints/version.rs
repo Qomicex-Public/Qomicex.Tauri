@@ -412,7 +412,12 @@ fn scan_one_version(
         .get("clientVersion")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    let loaders = detect_loaders(&root);
+    let main_class = root
+        .get("mainClass")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let loaders = detect_loaders(&root, &main_class, &id, inherits_from.as_deref());
     let loaders_opt = (!loaders.is_empty()).then_some(loaders);
 
     // ── 指纹命中：直接复用 jar 级探测结果，完全不打开 jar ──
@@ -746,15 +751,49 @@ fn extract_version_prefix(s: &str) -> Option<String> {
 }
 
 /// 加载器探测：委托 core 的统一实现（`services::version::loader_detect`）。
+/// 只从 JSON 取 libraries / arguments.game；`id`/`inheritsFrom`/`mainClass`
+/// 由调用方传入（扫描侧可能用目录名兜底 JSON 缺失的 id）。
 /// pub(crate)：connector.rs host_port 复用。
-pub(crate) fn detect_loaders(root: &serde_json::Value) -> Vec<ScannedLoaderEntry> {
-    qomicex_core::services::version::loader_detect::detect_loaders_from_json(root)
-        .into_iter()
-        .map(|m| ScannedLoaderEntry {
-            r#type: m.r#type.as_str().to_string(),
-            version: m.version,
+pub(crate) fn detect_loaders(
+    root: &serde_json::Value,
+    main_class: &str,
+    id: &str,
+    inherits_from: Option<&str>,
+) -> Vec<ScannedLoaderEntry> {
+    let library_names: Vec<String> = root
+        .get("libraries")
+        .and_then(|v| v.as_array())
+        .map(|libs| {
+            libs.iter()
+                .filter_map(|lib| lib.get("name").and_then(|v| v.as_str()))
+                .map(str::to_string)
+                .collect()
         })
-        .collect()
+        .unwrap_or_default();
+    let game_arguments: Vec<String> = root
+        .pointer("/arguments/game")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    qomicex_core::services::version::loader_detect::detect_loaders(
+        &library_names,
+        main_class,
+        id,
+        inherits_from,
+        &game_arguments,
+    )
+    .into_iter()
+    .map(|m| ScannedLoaderEntry {
+        r#type: m.r#type.as_str().to_string(),
+        version: m.version,
+    })
+    .collect()
 }
 
 /// 自动修复 gameVersion 不匹配的既有实例（对应源 FixInstanceGameVersions）。
@@ -825,11 +864,12 @@ fn fix_instance_loaders(
                 new_ver = %first.version,
                 "scan: fixing instance loader"
             );
-            let mut updated = inst.clone();
-            updated.loader = Some(first.r#type.clone());
-            updated.loader_version = Some(first.version.clone());
-            let uid = updated.id.clone();
-            if let Err(e) = instances.update(&uid, updated) {
+            // 用 update_with 在实例锁内基于最新记录打补丁：克隆旧快照再 update
+            // 会用旧值覆盖并发编辑的其它字段。
+            if let Err(e) = instances.update_with(&inst.id, |current| {
+                current.loader = Some(first.r#type.clone());
+                current.loader_version = Some(first.version.clone());
+            }) {
                 tracing::warn!(error = %e, "同步实例 loader 到独立配置失败");
             }
         }
@@ -1025,9 +1065,51 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let loaders = super::detect_loaders(&root);
+        let loaders = super::detect_loaders(
+            &root,
+            "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "1.20.1-neoforge-47.1.106",
+            Some("1.20.1"),
+        );
         assert_eq!(loaders.len(), 1);
         assert_eq!(loaders[0].r#type, "NeoForge");
         assert_eq!(loaders[0].version, "47.1.106");
+    }
+
+    /// JSON 缺 libraries/arguments 时，端点传入的 id/inheritsFrom 仍要参与识别
+    /// （扫描侧 id 来自目录名兜底，不能只读 JSON 里的 id）。
+    #[test]
+    fn detect_loaders_uses_endpoint_id_and_inherits_context() {
+        let root = serde_json::json!({});
+        let loaders = super::detect_loaders(&root, "", "1.20.1-NeoForge-47.1.106", Some("1.20.1"));
+        assert_eq!(loaders.len(), 1);
+        assert_eq!(loaders[0].r#type, "NeoForge");
+    }
+
+    /// 自动修复 loader 时只改 loader 两个字段，其它字段（并发编辑/用户设置）保留。
+    #[test]
+    fn fix_instance_loaders_preserves_other_fields() {
+        let dir = temp_dir("fix-loader");
+        let svc = InstanceService::new_for_test(&dir);
+        let mut created = instance("1.20.1-NeoForge-47.1.106", "C:/mc", "1.20.1");
+        created.loader = Some("Forge".to_string());
+        created.loader_version = Some("47.1.0".to_string());
+        created.java_path = Some("C:/java/bin/java.exe".to_string());
+        created.max_memory = 4096;
+        let saved = svc.create(created).unwrap();
+
+        let mut scanned = entry("1.20.1-NeoForge-47.1.106", "1.20.1", "Available");
+        scanned.loaders = Some(vec![super::ScannedLoaderEntry {
+            r#type: "NeoForge".to_string(),
+            version: "47.1.106".to_string(),
+        }]);
+        super::fix_instance_loaders(&svc, &[scanned], "C:/mc");
+
+        let updated = svc.get_all().into_iter().next().unwrap();
+        assert_eq!(updated.id, saved.id);
+        assert_eq!(updated.loader.as_deref(), Some("NeoForge"));
+        assert_eq!(updated.loader_version.as_deref(), Some("47.1.106"));
+        assert_eq!(updated.java_path.as_deref(), Some("C:/java/bin/java.exe"));
+        assert_eq!(updated.max_memory, 4096);
     }
 }

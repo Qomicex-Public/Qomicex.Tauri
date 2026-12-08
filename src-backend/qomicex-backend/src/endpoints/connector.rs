@@ -616,6 +616,11 @@ fn read_host_game_info(root: &str, version: &str) -> Option<ConnectorGameInfo> {
         .get("clientVersion")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let main_class = root_val
+        .get("mainClass")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let version_dir = json_path
         .parent()
         .map(|p| p.to_path_buf())
@@ -629,7 +634,7 @@ fn read_host_game_info(root: &str, version: &str) -> Option<ConnectorGameInfo> {
         mc_version.as_deref(),
         &version_dir,
     );
-    let loaders = detect_loaders(&root_val);
+    let loaders = detect_loaders(&root_val, &main_class, &id, inherits_from.as_deref());
     // 首个非 Vanilla/Unknown 的 loader 作为 loader/loader_version（对齐实例语义：
     // 原版/未知版本 loader 留空）
     let (loader, loader_version) = loaders
