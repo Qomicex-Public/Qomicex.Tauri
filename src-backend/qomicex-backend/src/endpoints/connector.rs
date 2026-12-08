@@ -591,7 +591,7 @@ async fn scan_mods_to_entries(
 /// （game_version 6 级回退 + loader 探测，复用 version.rs 的解析逻辑）。
 /// 读不到/解析失败返回 None（调用方回退 --version 原值）。
 fn read_host_game_info(root: &str, version: &str) -> Option<ConnectorGameInfo> {
-    use crate::endpoints::version::{detect_loaders, resolve_game_version, ScannedLoaderEntry};
+    use crate::endpoints::version::{detect_loaders, resolve_game_version};
 
     let json_path = std::path::Path::new(root)
         .join("versions")
@@ -616,11 +616,6 @@ fn read_host_game_info(root: &str, version: &str) -> Option<ConnectorGameInfo> {
         .get("clientVersion")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    let main_class = root_val
-        .get("mainClass")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
     let version_dir = json_path
         .parent()
         .map(|p| p.to_path_buf())
@@ -634,12 +629,12 @@ fn read_host_game_info(root: &str, version: &str) -> Option<ConnectorGameInfo> {
         mc_version.as_deref(),
         &version_dir,
     );
-    let loaders = detect_loaders(&root_val, &main_class, &id, inherits_from.as_deref());
+    let loaders = detect_loaders(&root_val);
     // 首个非 Vanilla/Unknown 的 loader 作为 loader/loader_version（对齐实例语义：
     // 原版/未知版本 loader 留空）
     let (loader, loader_version) = loaders
         .iter()
-        .find(|l: &&ScannedLoaderEntry| l.r#type != "Vanilla" && l.r#type != "Unknown")
+        .find(|l| l.r#type != "Vanilla" && l.r#type != "Unknown")
         .map(|l| (Some(l.r#type.clone()), Some(l.version.clone())))
         .unwrap_or((None, None));
     // issue #255：mods 扫描按「实际游戏加载器」选元数据侧，不能沿用上面的展示 loader——

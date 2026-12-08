@@ -412,13 +412,7 @@ fn scan_one_version(
         .get("clientVersion")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    let main_class = root
-        .get("mainClass")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let loaders = detect_loaders(&root, &main_class, &id, inherits_from.as_deref());
+    let loaders = detect_loaders(&root);
     let loaders_opt = (!loaders.is_empty()).then_some(loaders);
 
     // ── 指纹命中：直接复用 jar 级探测结果，完全不打开 jar ──
@@ -751,277 +745,16 @@ fn extract_version_prefix(s: &str) -> Option<String> {
     Some(s[..i].to_string())
 }
 
-/// Loader 探测（逐字移植源 DetectLoaders）。
-/// 提取 loader 版本（对齐 C# core `GetModloaderType`：版本号含 `-` 且恰好 2 段时取后段，
-/// 否则用全名。如 `1.12.2-14.23.5.2860` → `14.23.5.2860`；`21.1.233` → `21.1.233`）。
-fn extract_loader_version(raw: &str) -> String {
-    let ver_parts: Vec<&str> = raw.split('-').collect();
-    if ver_parts.len() == 2 {
-        ver_parts[1].to_string()
-    } else {
-        raw.to_string()
-    }
-}
-
-fn has_loader(types: &[ScannedLoaderEntry], r#type: &str) -> bool {
-    types.iter().any(|t| t.r#type == r#type)
-}
-
-/// 加载器探测（对齐 C# core `DefaultVersionLocator.GetModloaderType` 的完整语义；
-/// 补充 Neo 端点的 inheritsFrom 猜测作为 Unknown 兜底前的最后一级）：
-/// - libraries：OptiFine / LiteLoader / Cleanroom / 老版 Forge（`parts[1]=="forge"`）/
-///   新版 Forge（`fmlloader`）/ Babric / Fabric（含 LegacyFabric）/ Quilt
-/// - arguments：`--fml.neoForgeVersion` / `--fml.forgeVersion` 下一元素
-/// - mainClass 精确匹配（Vanilla / Quilt / NeoForge / Fabric / Forge / Cleanroom）
-/// - `net.minecraft.launchwrapper.Launch`（无其他 loader 时）→ Vanilla
-/// - 兜底：inheritsFrom 按 id 猜测 → 仍空则 Unknown
+/// 加载器探测：委托 core 的统一实现（`services::version::loader_detect`）。
 /// pub(crate)：connector.rs host_port 复用。
-pub(crate) fn detect_loaders(
-    root: &serde_json::Value,
-    main_class: &str,
-    id: &str,
-    inherits_from: Option<&str>,
-) -> Vec<ScannedLoaderEntry> {
-    let mut types: Vec<ScannedLoaderEntry> = Vec::new();
-
-    // ── 1. libraries（对齐 C#：name.ToLower() 全名 contains 预过滤 + parts 精确判定）──
-    if let Some(serde_json::Value::Array(libs)) = root.get("libraries") {
-        for lib in libs {
-            let name = lib.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if name.is_empty() {
-                continue;
-            }
-            let lower = name.to_lowercase();
-            let parts: Vec<&str> = name.split(':').collect();
-            if parts.len() < 3 {
-                continue;
-            }
-
-            if lower.contains("optifine")
-                && parts[1] == "optifine"
-                && !has_loader(&types, "OptiFine")
-            {
-                types.push(ScannedLoaderEntry {
-                    r#type: "OptiFine".into(),
-                    version: extract_loader_version(parts[2]),
-                });
-            }
-            if lower.contains("liteloader")
-                && parts[1] == "liteloader"
-                && !has_loader(&types, "LiteLoader")
-            {
-                types.push(ScannedLoaderEntry {
-                    r#type: "LiteLoader".into(),
-                    version: extract_loader_version(parts[2]),
-                });
-            }
-            if lower.contains("cleanroom")
-                && parts[1].to_lowercase().contains("cleanroom")
-                && !has_loader(&types, "Cleanroom")
-            {
-                types.push(ScannedLoaderEntry {
-                    r#type: "Cleanroom".into(),
-                    version: extract_loader_version(parts[2]),
-                });
-            }
-            // 老版 Forge（≤1.12.2）：`net.minecraftforge:forge:1.12.2-14.23.5.2860`
-            if lower.contains("forge") && parts[1] == "forge" && !has_loader(&types, "Forge") {
-                types.push(ScannedLoaderEntry {
-                    r#type: "Forge".into(),
-                    version: extract_loader_version(parts[2]),
-                });
-            }
-            // 新版 Forge（1.13+）：`net.minecraftforge:fmlloader:1.20.1-47.2.0`
-            if lower.contains("minecraftforge")
-                && parts[1] == "fmlloader"
-                && !has_loader(&types, "Forge")
-            {
-                types.push(ScannedLoaderEntry {
-                    r#type: "Forge".into(),
-                    version: extract_loader_version(parts[2]),
-                });
-            }
-            // NeoForge：`net.neoforged:neoforge:{ver}` 库形态（部分版本 JSON 无
-            // --fml.neoForgeVersion 参数时靠此识别；mainClass 精确匹配兜底）
-            if lower.contains("neoforge")
-                && parts[1] == "neoforge"
-                && !has_loader(&types, "NeoForge")
-            {
-                types.push(ScannedLoaderEntry {
-                    r#type: "NeoForge".into(),
-                    version: extract_loader_version(parts[2]),
-                });
-            }
-            if lower.contains("babric")
-                && parts[0].eq_ignore_ascii_case("babric")
-                && !has_loader(&types, "Babric")
-            {
-                types.push(ScannedLoaderEntry {
-                    r#type: "Babric".into(),
-                    version: "Unknown".into(),
-                });
-            }
-            if lower.contains("fabric")
-                && !has_loader(&types, "Babric")
-                && (parts[1] == "fabric" || parts[1] == "fabric-loader")
-            {
-                if parts[0].to_lowercase().contains("legacyfabric") {
-                    if !has_loader(&types, "LegacyFabric") {
-                        types.push(ScannedLoaderEntry {
-                            r#type: "LegacyFabric".into(),
-                            version: parts[2].to_string(),
-                        });
-                    }
-                } else if !has_loader(&types, "Fabric") {
-                    types.push(ScannedLoaderEntry {
-                        r#type: "Fabric".into(),
-                        version: parts[2].to_string(),
-                    });
-                }
-            }
-            if lower.contains("quilt")
-                && (parts[1] == "quilt" || parts[1] == "quilt-loader")
-                && !has_loader(&types, "Quilt")
-            {
-                types.push(ScannedLoaderEntry {
-                    r#type: "Quilt".into(),
-                    version: parts[2].to_string(),
-                });
-            }
-        }
-    }
-
-    // ── 2. arguments（对齐 C#：--fml.neoForgeVersion / --fml.forgeVersion 的下一非参数元素）──
-    if let Some(serde_json::Value::Array(game)) = root.pointer("/arguments/game") {
-        let mut prev: Option<String> = None;
-        for item in game {
-            let Some(s) = item.as_str() else {
-                prev = None;
-                continue;
-            };
-            if prev.as_deref() == Some("--fml.neoForgeVersion") && !s.starts_with("--") {
-                if !has_loader(&types, "NeoForge") {
-                    types.push(ScannedLoaderEntry {
-                        r#type: "NeoForge".into(),
-                        version: s.to_string(),
-                    });
-                }
-                break;
-            }
-            if prev.as_deref() == Some("--fml.forgeVersion")
-                && !s.starts_with("--")
-                && !has_loader(&types, "Forge")
-            {
-                types.push(ScannedLoaderEntry {
-                    r#type: "Forge".into(),
-                    version: s.to_string(),
-                });
-            }
-            prev = Some(s.to_string());
-        }
-    }
-
-    // ── 3. mainClass 精确匹配（对齐 C#：小写精确字符串）──
-    let mc = main_class.to_lowercase();
-    if mc == "net.minecraft.client.main.main" {
-        return vec![ScannedLoaderEntry {
-            r#type: "Vanilla".into(),
-            version: String::new(),
-        }];
-    }
-    if !has_loader(&types, "Quilt") && mc == "org.quiltmc.loader.impl.launch.knot.knotclient" {
-        types.push(ScannedLoaderEntry {
-            r#type: "Quilt".into(),
-            version: String::new(),
-        });
-    }
-    if !has_loader(&types, "NeoForge")
-        && !has_loader(&types, "Forge")
-        && mc == "cpw.mods.bootstraplauncher.bootstraplauncher"
-    {
-        types.push(ScannedLoaderEntry {
-            r#type: "NeoForge".into(),
-            version: String::new(),
-        });
-    }
-    if !has_loader(&types, "Fabric")
-        && !has_loader(&types, "Babric")
-        && mc == "net.fabricmc.loader.impl.launch.knot.knotclient"
-    {
-        types.push(ScannedLoaderEntry {
-            r#type: "Fabric".into(),
-            version: String::new(),
-        });
-    }
-    if !has_loader(&types, "Forge") && mc == "net.minecraftforge.bootstrap.bootstraplauncher" {
-        types.push(ScannedLoaderEntry {
-            r#type: "Forge".into(),
-            version: String::new(),
-        });
-    }
-    if !has_loader(&types, "Cleanroom") && mc == "top.outlands.foundation.boot.foundation" {
-        types.push(ScannedLoaderEntry {
-            r#type: "Cleanroom".into(),
-            version: String::new(),
-        });
-    }
-
-    // ── 4. 老版原版（≤1.12.2）：launchwrapper 且无任何 loader → Vanilla ──
-    if mc == "net.minecraft.launchwrapper.launch"
-        && !has_loader(&types, "OptiFine")
-        && !has_loader(&types, "Forge")
-        && !has_loader(&types, "NeoForge")
-        && !has_loader(&types, "LiteLoader")
-        && !has_loader(&types, "Fabric")
-        && !has_loader(&types, "Quilt")
-        && !has_loader(&types, "Cleanroom")
-        && !has_loader(&types, "Babric")
-    {
-        return vec![ScannedLoaderEntry {
-            r#type: "Vanilla".into(),
-            version: String::new(),
-        }];
-    }
-
-    // ── 5. 兜底：inheritsFrom 按 id 猜测（Neo 端点级，C# core 无此级）→ 仍空则 Unknown ──
-    if types.is_empty() {
-        if let Some(inherits) = inherits_from {
-            if inherits != id {
-                let lower_id = id.to_lowercase();
-                let guess = if lower_id.contains("-forge-") {
-                    Some("Forge")
-                } else if lower_id.contains("-fabric-") {
-                    Some("Fabric")
-                } else if lower_id.contains("-quilt-") {
-                    Some("Quilt")
-                } else if lower_id.contains("-neoforge-") {
-                    Some("NeoForge")
-                } else if lower_id.contains("-cleanroom") {
-                    Some("Cleanroom")
-                } else if lower_id.contains("-legacyfabric-") {
-                    Some("LegacyFabric")
-                } else if lower_id.contains("-babric-") {
-                    Some("Babric")
-                } else {
-                    None
-                };
-                if let Some(g) = guess {
-                    types.push(ScannedLoaderEntry {
-                        r#type: g.into(),
-                        version: id.to_string(),
-                    });
-                }
-            }
-        }
-    }
-    if types.is_empty() {
-        types.push(ScannedLoaderEntry {
-            r#type: "Unknown".into(),
-            version: "Unknown".into(),
-        });
-    }
-
-    types
+pub(crate) fn detect_loaders(root: &serde_json::Value) -> Vec<ScannedLoaderEntry> {
+    qomicex_core::services::version::loader_detect::detect_loaders_from_json(root)
+        .into_iter()
+        .map(|m| ScannedLoaderEntry {
+            r#type: m.r#type.as_str().to_string(),
+            version: m.version,
+        })
+        .collect()
 }
 
 /// 自动修复 gameVersion 不匹配的既有实例（对应源 FixInstanceGameVersions）。
@@ -1274,5 +1007,27 @@ mod tests {
             super::from_jar_game_version(&jar_path).as_deref(),
             Some("1.2.3-probe")
         );
+    }
+
+    /// Issue #444：NeoForge 1.20.1 沿用 Forge 的参数与坐标，必须识别为 NeoForge。
+    #[test]
+    fn detect_loaders_uses_core_for_neoforge_1_20_1() {
+        let root: serde_json::Value = serde_json::from_str(
+            r#"{
+                "id": "1.20.1-neoforge-47.1.106",
+                "inheritsFrom": "1.20.1",
+                "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+                "libraries": [
+                    {"name": "net.neoforged.fancymodloader:loader:47.2.2"},
+                    {"name": "net.neoforged:forge:1.20.1-47.1.106"}
+                ],
+                "arguments": {"game": ["--fml.forgeVersion", "47.1.106"]}
+            }"#,
+        )
+        .unwrap();
+        let loaders = super::detect_loaders(&root);
+        assert_eq!(loaders.len(), 1);
+        assert_eq!(loaders[0].r#type, "NeoForge");
+        assert_eq!(loaders[0].version, "47.1.106");
     }
 }
