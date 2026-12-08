@@ -52,18 +52,20 @@ pub fn os_display_name() -> String {
         // Windows 11），返回如 "Windows 11 Pro"。
         "windows" => System::long_os_version().unwrap_or_else(os_description),
         // macOS：sysinfo 返回 "MacOS <版本> <代号>"，14.5/15.x 无代号时留下尾随空格，
-        // 规范化后如 "macOS 14.5"。
-        "osx" => System::long_os_version()
-            .map(|raw| normalize_macos_name(&raw))
-            .unwrap_or_else(os_description),
+        // 规范化后如 "macOS 14.5"；回退路径（"macos-aarch64"）同样需要规范化。
+        "osx" => normalize_macos_name(&System::long_os_version().unwrap_or_else(os_description)),
         _ => os_description(),
     }
 }
 
 /// sysinfo 在 macOS 上返回 `MacOS {版本} {代号}`：拼写是 "MacOS"，且 14.5/15.x
-/// 的代号为空时尾部多一个空格。
+/// 的代号为空时尾部多一个空格。回退的 `os_description` 形如 "macos-aarch64"。
 fn normalize_macos_name(raw: &str) -> String {
-    raw.replacen("MacOS", "macOS", 1).trim_end().to_string()
+    let trimmed = raw.trim_end();
+    if trimmed.starts_with("MacOS") || trimmed.starts_with("macos") {
+        return format!("macOS{}", &trimmed[5..]);
+    }
+    trimmed.to_string()
 }
 
 fn linux_pretty_name() -> Option<String> {
@@ -180,6 +182,7 @@ mod tests {
         // sysinfo 0.30 在 14.5/15.x 上代号为空，产出 "MacOS 14.5 "。
         assert_eq!(normalize_macos_name("MacOS 14.5 "), "macOS 14.5");
         assert_eq!(normalize_macos_name("macOS 14.5"), "macOS 14.5");
+        assert_eq!(normalize_macos_name("macos-aarch64"), "macOS-aarch64");
         assert_eq!(normalize_macos_name("Windows 11 Pro"), "Windows 11 Pro");
     }
 
