@@ -1759,7 +1759,7 @@ technic **纳入聚合源**（`source=all` + `category=modpack`）：接受其�
 
 系统信息。`osDisplayName` 为友好的操作系统显示名：
 - Windows：读注册表 `ProductName`（sysinfo 自动把 "Windows 10 " 前缀映射为 Windows 11），如 `Windows 11 Pro`
-- macOS：`macOS <版本> <代号>`，如 `macOS 14.5`
+- macOS：`macOS <版本>（代号可选）`，如 `macOS 14.5`；有代号时为 `macOS 14.0 Sonoma`
 - Linux：`/etc/os-release` 的 `PRETTY_NAME`，如 `Ubuntu 24.04.1 LTS`
 
 **响应：** `SystemInfoResponse`
@@ -2387,7 +2387,7 @@ full 请求）。作用范围仅限本端点，不影响启动/安装/整合包/
 
 系统信息。`osDisplayName` 为友好的操作系统显示名：
 - Windows：读注册表 `ProductName`（sysinfo 自动把 "Windows 10 " 前缀映射为 Windows 11），如 `Windows 11 Pro`
-- macOS：`macOS <版本> <代号>`，如 `macOS 14.5`
+- macOS：`macOS <版本>（代号可选）`，如 `macOS 14.5`；有代号时为 `macOS 14.0 Sonoma`
 - Linux：`/etc/os-release` 的 `PRETTY_NAME`，如 `Ubuntu 24.04.1 LTS`
 
 **响应：** `SystemInfoResponse`
@@ -2416,7 +2416,7 @@ full 请求）。作用范围仅限本端点，不影响启动/安装/整合包/
 
 系统信息。`osDisplayName` 为友好的操作系统显示名：
 - Windows：读注册表 `ProductName`（sysinfo 自动把 "Windows 10 " 前缀映射为 Windows 11），如 `Windows 11 Pro`
-- macOS：`macOS <版本> <代号>`，如 `macOS 14.5`
+- macOS：`macOS <版本>（代号可选）`，如 `macOS 14.5`；有代号时为 `macOS 14.0 Sonoma`
 - Linux：`/etc/os-release` 的 `PRETTY_NAME`，如 `Ubuntu 24.04.1 LTS`
 
 **响应：** `SystemInfoResponse`

@@ -179,9 +179,7 @@ mod tests {
     fn macos_name_is_normalized() {
         // sysinfo 0.30 在 14.5/15.x 上代号为空，产出 "MacOS 14.5 "。
         assert_eq!(normalize_macos_name("MacOS 14.5 "), "macOS 14.5");
-        // 已规范化的输入不应被再次改写。
         assert_eq!(normalize_macos_name("macOS 14.5"), "macOS 14.5");
-        // 非 macOS 字符串保持原样。
         assert_eq!(normalize_macos_name("Windows 11 Pro"), "Windows 11 Pro");
     }
 
