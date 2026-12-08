@@ -3006,22 +3006,43 @@ fn delete_file(path: &Path) {
 /// OptiFine/Iris 把每个包的选项写在同目录的 `{包条目名}.txt`（包名含扩展名，
 /// 即 `BSL.zip.txt`），只删本体会让同名重装沿用旧配置。
 ///
-/// 只有 pack 本体是普通文件、且已删除成功时才动 sidecar：`name` 可能指向目录，
-/// 包也可能被占用或只读。此时保留 `.txt`，避免包还在而配置先丢。
+/// 用 `metadata` 而不是 `Path::is_file()`：后者把权限/元数据错误也压成 false，
+/// 会让「无法判断」被当成「不是文件」静默返回 204。
+///
+/// pack 已不存在时**仍清理 sidecar**：上次可能删了包却没删掉 `.txt`，重复删除
+/// 正是补齐这个残留的机会。目录等非普通文件保持原语义，不碰 sidecar。
 fn delete_shaderpack_files(dir: &Path, name: &str) -> ApiResult<()> {
     let pack = dir.join(name);
-    if !pack.is_file() {
-        return Ok(());
+    match std::fs::metadata(&pack) {
+        Ok(meta) if meta.is_file() => match std::fs::remove_file(&pack) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(map_delete_shaderpack_error(e)),
+        },
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(map_delete_shaderpack_error(e)),
     }
-    std::fs::remove_file(&pack)
-        .map_err(|e| ApiError::internal(format!("删除光影包 {name} 失败: {e}")))?;
     match std::fs::remove_file(dir.join(format!("{name}.txt"))) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(ApiError::internal(format!(
-            "光影包已删除，但清理选项文件 {name}.txt 失败: {e}"
-        ))),
+        Err(e) => Err(map_delete_shaderpack_error(e)),
     }
+}
+
+/// 把光影包删除的 io 错误转成对外 `ApiError`：占用 → 409，其余沿用通用映射
+/// （PermissionDenied→403 / 其它→500）。不要把占用和权限错误都压成 500，
+/// 前端要能区分「关掉游戏再试」和「没权限」。
+fn map_delete_shaderpack_error(e: std::io::Error) -> ApiError {
+    if is_file_in_use(&e) {
+        let mut err = ApiError::conflict(
+            "SHADERPACK_FILE_IN_USE",
+            "shaderpack file is in use by another process",
+        );
+        err.detail = Some(e.to_string());
+        return err;
+    }
+    ApiError::from(e)
 }
 
 /// Recursive directory copy (C# CopyDirectory).
@@ -3383,35 +3404,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 目录包和不存在的包都不是「普通文件」：保持原语义返回成功，且不碰 `.txt`，
-    /// 否则包还在而配置先丢。
+    /// 目录包不是普通文件：保持原语义返回成功，且不碰 `.txt`。
     #[test]
-    fn delete_shaderpack_keeps_sidecar_when_pack_missing_or_directory() {
-        let dir = temp_dir("shaderpack-noop");
+    fn delete_shaderpack_keeps_sidecar_for_directory_pack() {
+        let dir = temp_dir("shaderpack-dir-pack");
         let dir_pack = dir.join("BSL.zip");
         let dir_options = dir.join("BSL.zip.txt");
-        let missing_options = dir.join("Photon.zip.txt");
         std::fs::create_dir_all(&dir_pack).unwrap();
         std::fs::write(&dir_options, b"sun=true").unwrap();
-        std::fs::write(&missing_options, b"sun=false").unwrap();
 
         delete_shaderpack_files(&dir, "BSL.zip").unwrap();
-        delete_shaderpack_files(&dir, "Photon.zip").unwrap();
 
         assert!(dir_pack.is_dir(), "目录条目不应被删除");
         assert!(dir_options.exists(), "目录包的选项文件不应被误删");
-        assert!(missing_options.exists(), "包不存在时选项文件不应被误删");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// pack 删除失败必须冒泡为错误，且 `.txt` 保留。
+    /// 包已不存在（上次删了包、sidecar 没删掉）：重复删除应补齐 `.txt`。
+    #[test]
+    fn delete_shaderpack_retry_clears_sidecar_when_pack_missing() {
+        let dir = temp_dir("shaderpack-retry");
+        let options = dir.join("BSL.zip.txt");
+        std::fs::write(&options, b"sun=true").unwrap();
+
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+
+        assert!(!options.exists(), "包已不存在时仍应清理残留选项文件");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 连续删除两次：第二次找不到 pack 与 `.txt`，仍应返回成功而不是 404/500。
+    #[test]
+    fn delete_shaderpack_twice_is_ok() {
+        let dir = temp_dir("shaderpack-twice");
+        let pack = dir.join("BSL.zip");
+        let options = dir.join("BSL.zip.txt");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+
+        assert!(!pack.exists());
+        assert!(!options.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pack 被占用时返回 409，且 `.txt` 保留（包还在，配置不能先丢）。
     ///
     /// 只在 Windows 上跑：用 `share_mode(0)` 独占打开 pack，`remove_file` 会拿到
-    /// 共享冲突；Unix 上删的是目录项、不理会打开句柄，构造不出失败。
+    /// `ERROR_SHARING_VIOLATION`；Unix 上删的是目录项、不理会打开句柄。
     #[cfg(windows)]
     #[test]
-    fn delete_shaderpack_keeps_sidecar_when_pack_locked() {
+    fn delete_shaderpack_reports_conflict_when_pack_locked() {
         use std::os::windows::fs::OpenOptionsExt;
 
         let dir = temp_dir("shaderpack-locked");
@@ -3425,10 +3473,9 @@ mod tests {
             .open(&pack)
             .unwrap();
 
-        assert!(
-            delete_shaderpack_files(&dir, "BSL.zip").is_err(),
-            "pack 删除失败应返回错误"
-        );
+        let err = delete_shaderpack_files(&dir, "BSL.zip").unwrap_err();
+        assert_eq!(err.status, StatusCode::CONFLICT, "占用应返回 409");
+        assert_eq!(err.code, "SHADERPACK_FILE_IN_USE");
         assert!(pack.exists(), "pack 删除失败后本体应仍在");
         assert!(options.exists(), "pack 删除失败时选项文件不应被删");
 
