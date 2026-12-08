@@ -145,9 +145,7 @@ const REMOTE_SORT_OPTIONS = [
 
 function cn(...classes: (string | boolean | undefined | null)[]): string { return classes.filter(Boolean).join(' ') }
 
-/** 扫描版本的**实例匹配**键 = 版本目录名（`name` 是版本 JSON 的 id，可与之不同）。
- *  实例记录的 name 恒为目录名，故匹配必须用它；缺失时回退 name（尽力而为，
- *  真实解析由后端按 `dir_name` 缺省路径完成）。 */
+/** 实例匹配与显示键 = 版本目录名（name 是版本 JSON 的 id，可与之不同；缺失时回退 name）。 */
 function matchKeyOf(v: ScannedVersion): string {
   return v.dirName ?? v.name
 }
@@ -915,7 +913,7 @@ export default function Instances() {
       // 按唯一键去重：dirName 缺失时不回退 JSON id，否则两个目录会塌成一张卡片。
       // 用元素自身下标参与比较（缺失 dirName 时键即下标，天然互不相同）。
       .filter((v, i, arr) => arr.findIndex((x, xi) => listKeyOf(x, xi) === listKeyOf(v, i)) === i)
-      .filter((v) => !search || v.name.toLowerCase().includes(search.toLowerCase()))
+      .filter((v) => !search || matchKeyOf(v).toLowerCase().includes(search.toLowerCase()))
       .filter((v) => filterType === 'all' || getVersionType(v) === filterType)
     if (groupFilter) {
       list = list.filter((v) => {
@@ -1292,7 +1290,7 @@ export default function Instances() {
   async function handleDeleteInstance(v: ScannedVersion) {
     const inst = getInstanceForVersion(v)
     if (!inst) return
-    const ok = await msgConfirm(t('instances.deleteInstanceConfirm', { name: v.name }))
+    const ok = await msgConfirm(t('instances.deleteInstanceConfirm', { name: matchKeyOf(v) }))
     if (!ok) return
     try {
       await deleteInstance(inst.id)
@@ -1331,7 +1329,7 @@ export default function Instances() {
 
     const task: DownloadTask = {
       id: `repair-${instance.id}-${Date.now()}`,
-      name: t('instances.repairName', { name: settingsVersion.name }),
+      name: t('instances.repairName', { name: matchKeyOf(settingsVersion) }),
       type: 'repair',
       gameVersion: settingsVersion.gameVersion,
       status: 'queued',
@@ -1551,7 +1549,7 @@ export default function Instances() {
               <div className="space-y-4">
                 <div>
                   <Label className="text-xs text-muted-foreground">{t('instances.versionName')}</Label>
-                  <p className="mt-0.5 text-sm font-medium">{settingsVersion.name}</p>
+                  <p className="mt-0.5 text-sm font-medium">{matchKeyOf(settingsVersion)}</p>
                 </div>
                 <div>
                   <Label className="text-xs text-muted-foreground">{t('instances.gameVersion')}</Label>
@@ -1777,7 +1775,7 @@ export default function Instances() {
               <ContextMenu key={listKeyOf(v, vi)} items={buildInstanceContextItems(v)}>
                 <div data-key={listKeyOf(v, vi)} className="group glass-surface relative flex cursor-pointer flex-col items-center rounded-xl border bg-card p-5 text-center anim-row hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5" onClick={() => openVersionSettings(v)}>
                 <InstanceIcon icon={getInstanceForVersion(v)?.icon ?? null} iconData={getInstanceForVersion(v)?.iconData ?? null} loader={getLoadersForVersion(v)[0]?.type} className="mb-3 h-16 w-16 rounded-2xl" />
-                <h3 className="w-full truncate text-sm font-medium leading-tight">{v.name}</h3>
+                <h3 className="w-full truncate text-sm font-medium leading-tight">{matchKeyOf(v)}</h3>
                 {getInstanceForVersion(v)?.remark && (
                   <p className="mt-0.5 w-full truncate text-xs text-muted-foreground italic">{getInstanceForVersion(v)!.remark}</p>
                 )}
@@ -1833,7 +1831,7 @@ export default function Instances() {
                 <InstanceIcon icon={getInstanceForVersion(v)?.icon ?? null} iconData={getInstanceForVersion(v)?.iconData ?? null} loader={getLoadersForVersion(v)[0]?.type} className="h-12 w-12 shrink-0 rounded-xl" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <h3 className="truncate text-sm font-medium">{v.name}</h3>
+                    <h3 className="truncate text-sm font-medium">{matchKeyOf(v)}</h3>
                     {getLoadersForVersion(v).length > 0 ? (
                       getLoadersForVersion(v).map((l) => (
                         <span key={l.type} className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium shrink-0', LOADER_COLORS[l.type] || 'text-muted-foreground bg-muted border-border')}>{l.type}</span>
@@ -2259,7 +2257,7 @@ function AssignGroupDialog({ version, groups, instance, onClose, onToggle }: {
         </DialogTitle>
       </DialogHeader>
       <DialogBody className="space-y-3">
-        <p className="truncate text-sm font-medium">{version?.name}</p>
+        <p className="truncate text-sm font-medium">{version ? matchKeyOf(version) : ''}</p>
         {groups.length === 0 ? (
           <p className="py-4 text-center text-xs text-muted-foreground">{t('instances.noGroups')}</p>
         ) : (

@@ -687,7 +687,7 @@ Yggdrasil.MinecraftToken.Create Yggdrasil.Server.Join`。
 |------|------|------|
 | GET | `/shaderpacks` | 列出光影包 |
 | GET | `/shaderpacks/metadata` | 光影包元数据 |
-| DELETE | `/shaderpacks?name=...` | 删除光影包 |
+| DELETE | `/shaderpacks?name=...` | 删除光影包；仅在删掉 pack 本体（或删除时已不存在）后清理同目录同名选项文件 `{name}.txt`（如 `BSL.zip.txt`），目录/缺失时不动 `.txt`；占用 409、无权限 403 |
 
 ### DataPacks
 
@@ -3429,3 +3429,9 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 
 - `POST /api/resources/translate-text` 的 provider 由 `settings.translationProvider` 决定，默认 `index`（Index-Translate 公共 API，整段翻译、保留 Markdown）。返回 `{original, translated, translatedAt}`，翻译失败时 `translated` 为 `null`。
 - `GET /api/resources/{id}/translate` 仍读 mcimirror 预翻译缓存；缺译文时由前端回退到 `translate-text`。
+
+### 2026-12-08 更新
+
+#### 光影包删除同步清理选项文件（#456）
+
+`DELETE /api/instance/{id}/files/shaderpacks?name=...` 除删包本体外，还删除同目录的同名选项文件 `{name}.txt`（`name` 含扩展名，即 `BSL.zip` → `BSL.zip.txt`，由 OptiFine/Iris 随加载写入）。`name` 指向目录等非普通条目、或 pack 已不存在时返回 204 且不动 `.txt`（同名的 `.txt` 可能是用户自己创建的文本，不冒误删风险）；连续删除两次均返回 204。pack 删除成功后才清理 sidecar，sidecar 名字因加 `.txt` 超出文件系统上限时视为不存在。pack 或 `.txt` 被占用返回 409 `SHADERPACK_FILE_IN_USE`，无权限返回 403，其它失败返回 500。`config/iris.properties` 等全局配置不随单个包删除；去扩展名的 `BSL.txt` 不删（可能是用户笔记或目录包配置）。
