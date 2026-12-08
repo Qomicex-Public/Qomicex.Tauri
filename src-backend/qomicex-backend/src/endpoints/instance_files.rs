@@ -3012,6 +3012,9 @@ fn delete_file(path: &Path) {
 /// pack 已不存在时**仍清理 sidecar**：上次可能删了包却没删掉 `.txt`，重复删除
 /// 正是补齐这个残留的机会。目录等非普通文件保持原语义，不碰 sidecar。
 fn delete_shaderpack_files(dir: &Path, name: &str) -> ApiResult<()> {
+    // 拒绝 `../config/foo` 这类输入：本函数会删两个路径（pack 与 `{name}.txt`），
+    // 拼接前必须保证 name 是单个普通文件名，否则会删到 shaderpacks 目录外。
+    validate_plain_file_name(name)?;
     let pack = dir.join(name);
     match std::fs::metadata(&pack) {
         Ok(meta) if meta.is_file() => match std::fs::remove_file(&pack) {
@@ -3400,6 +3403,27 @@ mod tests {
         assert!(!pack.exists(), "光影包本体应被删除");
         assert!(!options.exists(), "同名选项配置应被一并删除");
         assert!(other.exists(), "其他光影包不应受影响");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `name` 含路径分隔符或 `..` 时拒绝，避免删到 shaderpacks 目录外（含 `.txt`）。
+    #[test]
+    fn delete_shaderpack_rejects_path_traversal() {
+        let dir = temp_dir("shaderpack-traversal");
+        let shaderpacks = dir.join("shaderpacks");
+        let config = dir.join("config");
+        std::fs::create_dir_all(&shaderpacks).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("iris.properties"), b"shaders=BSL").unwrap();
+
+        let err = delete_shaderpack_files(&shaderpacks, "../config/iris.properties").unwrap_err();
+
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(
+            config.join("iris.properties").exists(),
+            "目录外文件不应被删除"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
