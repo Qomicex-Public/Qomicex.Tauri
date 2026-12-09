@@ -492,7 +492,7 @@ fn cf_file_to_version_dto(f: &serde_json::Value) -> serde_json::Value {
     })
 }
 
-fn extract_cf_loaders(
+pub(crate) fn extract_cf_loaders(
     game_versions: Option<&Vec<serde_json::Value>>,
     mod_loader: Option<i64>,
 ) -> Vec<String> {
@@ -582,6 +582,11 @@ mod tests {
         })
     }
 
+    fn loaders_of(gvs: &[&str], mod_loader: Option<i64>) -> Vec<String> {
+        let v = raw(1, "m", gvs, mod_loader);
+        extract_cf_loaders(v["gameVersions"].as_array(), mod_loader)
+    }
+
     fn svc() -> Arc<CurseForgeVersionFetchService> {
         CurseForgeVersionFetchService::new_with_config(
             reqwest::Client::new(),
@@ -644,6 +649,35 @@ mod tests {
         let twice = map_and_filter(&dto, None, None);
         assert_eq!(twice[0]["id"], "0");
         assert_eq!(twice[0]["downloads"][0]["url"], "");
+    }
+
+    #[test]
+    fn extract_cf_loaders_dedupes_game_version_tags() {
+        let l = loaders_of(&["1.20.1", "Fabric", "Quilt", "NeoForge", "Forge"], None);
+        assert_eq!(l, vec!["fabric", "forge", "neoforge", "quilt"]);
+
+        // 同源重复：gameVersions 与 modLoader 同时给出 fabric 也只保留一份。
+        assert_eq!(loaders_of(&["1.20.1", "Fabric"], Some(4)), vec!["fabric"]);
+    }
+
+    #[test]
+    fn extract_cf_loaders_maps_mod_loader_enum() {
+        // CurseForge modLoader: 1=Forge 2=Cauldron 3=LiteLoader 4=Fabric 5=Quilt 6=NeoForge
+        let cases: [(Option<i64>, Vec<&str>); 6] = [
+            (Some(1), vec!["forge"]),
+            (Some(2), vec![]),
+            (Some(3), vec!["liteloader"]),
+            (Some(4), vec!["fabric"]),
+            (Some(5), vec!["quilt"]),
+            (Some(6), vec!["neoforge"]),
+        ];
+        for (mod_loader, expected) in cases {
+            assert_eq!(
+                loaders_of(&["1.20.1"], mod_loader),
+                expected,
+                "{mod_loader:?}"
+            );
+        }
     }
 
     #[test]
