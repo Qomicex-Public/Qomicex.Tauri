@@ -8,7 +8,8 @@
 //!
 //! 需要启动器自动下载的库要带 `downloads.artifact`（url / sha1 / size）；classpath
 //! 与 natives 解压按 Maven 坐标解析路径，`artifact.path` 须留空或与坐标一致。
-//! 只由安装流程或用户放进 `libraries/` 的库可以只写 `name`。
+//! 只写 `name`（无 `downloads`）的库视为手工放置：不参与缺失检查与自动下载，
+//! 启动时找不到会直接失败。
 
 use qomicex_core::models::version_metadata::Library;
 

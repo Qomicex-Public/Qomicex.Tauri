@@ -1751,7 +1751,7 @@ struct RepairQuery {
 /// 读取实例版本 JSON 并算出缺失文件列表（`verify-resources` / `repair-*` 共用）。
 ///
 /// 复用启动前完整性检查的同一套能力：`build_repair_core`（按实例 game_dir 建 core，
-/// 而非全局 settings 根）+ `locator().get_miss_files_from_json`。
+/// 而非全局 settings 根）+ `locator().get_miss_files_from_json_with_extra`。
 /// 返回 `(game_dir, 已过滤空 path/url 的 miss 列表)`。
 async fn scan_missing_files(
     state: &crate::state::AppState,
