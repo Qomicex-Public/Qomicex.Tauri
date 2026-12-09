@@ -7,8 +7,8 @@
 //! Yggdrasil (external auth) / tongyi login, token validation and
 //! invalidation. Persists accounts through `state.account` and performs
 //! authentication through `state.core.auth()` (qomicex_core AuthProvider),
-//! except the two raw Yggdrasil-proxy routes (yggdrasil / tongyi) which call
-//! the auth server directly like the C# source does.
+//! except the raw Yggdrasil routes (yggdrasil / tongyi / validate / invalidate)
+//! which call the account's own auth server directly like the C# source does.
 //!
 //! NOTE ON PREFIX: routes are declared relative to the "/api" nest and start
 //! with "/auth/...", producing the public paths /api/auth/... (see app.rs).
@@ -17,10 +17,11 @@ use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
 
+use qomicex_core::api::auth::AuthProvider;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult};
-use crate::services::account::StoredAccount;
+use crate::services::account::{AccountService, StoredAccount};
 use crate::state::SharedState;
 
 const YGGDRASIL_DEFAULT: &str = "https://littleskin.cn/api/yggdrasil";
@@ -505,11 +506,20 @@ async fn yggdrasil(
         }));
     }
 
-    let access_token = doc
+    let Some(access_token) = doc
         .get("accessToken")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(Json(YggdrasilProfilesResponse {
+            success: false,
+            access_token: None,
+            client_token: None,
+            profiles: None,
+            error_message: Some("Authentication failed: no access token".to_string()),
+        }));
+    };
+    let access_token = access_token.to_string();
     let client_token = doc
         .get("clientToken")
         .and_then(|v| v.as_str())
@@ -617,11 +627,17 @@ async fn tongyi(
         return Err(ApiError::bad_request("AUTH_FAILED", err_msg));
     }
 
-    let access_token = doc
+    let Some(access_token) = doc
         .get("accessToken")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Err(ApiError::bad_request(
+            "AUTH_FAILED",
+            "Authentication failed: no access token",
+        ));
+    };
+    let access_token = access_token.to_string();
     let client_token = doc
         .get("clientToken")
         .and_then(|v| v.as_str())
@@ -665,23 +681,14 @@ async fn tongyi(
 }
 
 /// POST /api/auth/validate
+///
+/// 令牌不属于 Yggdrasil 系账户时仍交给 core 的 Microsoft 提供方。
 async fn validate(
     State(state): State<SharedState>,
     Json(req): Json<AuthRequest>,
 ) -> ApiResult<Json<ValidateResponse>> {
-    let token = req.access_token.as_deref().unwrap_or("");
-    if token.is_empty() {
-        return Err(ApiError::bad_request(
-            "MISSING_PARAMETER",
-            "accessToken is required",
-        ));
-    }
-    let valid = state
-        .core
-        .auth()
-        .validate(token)
-        .await
-        .map_err(map_core_err)?;
+    let token = require_token(&req)?;
+    let valid = validate_token(&state.account, state.core.auth(), token).await?;
     Ok(Json(ValidateResponse { valid }))
 }
 
@@ -690,19 +697,8 @@ async fn invalidate(
     State(state): State<SharedState>,
     Json(req): Json<AuthRequest>,
 ) -> ApiResult<Json<MessageResponse>> {
-    let token = req.access_token.as_deref().unwrap_or("");
-    if token.is_empty() {
-        return Err(ApiError::bad_request(
-            "MISSING_PARAMETER",
-            "accessToken is required",
-        ));
-    }
-    state
-        .core
-        .auth()
-        .invalidate(token)
-        .await
-        .map_err(map_core_err)?;
+    let token = require_token(&req)?;
+    invalidate_token(&state.account, state.core.auth(), token).await?;
     Ok(Json(MessageResponse {
         message: "Token invalidated".to_string(),
     }))
@@ -711,6 +707,168 @@ async fn invalidate(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// 取访问令牌：纯空白也算缺失——发出去只会换回一个无意义的 4xx。
+/// 令牌本身不 trim，请求里给什么就发什么。
+fn require_token(req: &AuthRequest) -> ApiResult<&str> {
+    let token = req.access_token.as_deref().unwrap_or("");
+    if token.trim().is_empty() {
+        return Err(ApiError::bad_request(
+            "MISSING_PARAMETER",
+            "accessToken is required",
+        ));
+    }
+    Ok(token)
+}
+
+/// 由第三方 Yggdrasil 认证服务器签发的账户（统一通行证同一协议）。
+fn is_yggdrasil_login(login_method: &str) -> bool {
+    login_method.eq_ignore_ascii_case("Yggdrasil") || login_method == "统一通行证"
+}
+
+/// 令牌的归属与去向。
+enum TokenRoute {
+    /// 没有 Yggdrasil 系账户持有该令牌：可能是 Microsoft 令牌，也可能持有的是
+    /// 轮换后的新令牌（库里只有旧值）。后者会落到 Microsoft 校验并判为失效——
+    /// 这是有意的安全取舍：宁可误判，也不用调用方给的 `serverUrl` 发已存令牌。
+    Unknown,
+    /// 账户没记认证服务器地址，无法安全发送。
+    MissingServer,
+    /// 同一令牌挂在多个不同服务器的账户上，归属不明。
+    Conflict,
+    Yggdrasil {
+        base: String,
+        client_token: String,
+    },
+}
+
+/// 解析令牌去向。
+///
+/// 只用账户里登记的 `server_url`：请求体里的 `serverUrl` 由调用方提供，
+/// 拿它发送已存令牌等于把凭据交给调用方指定的主机。
+async fn resolve_token_route(accounts: &AccountService, token: &str) -> ApiResult<TokenRoute> {
+    let ygg: Vec<StoredAccount> = accounts
+        .find_by_access_token(token)
+        .await?
+        .into_iter()
+        .filter(|a| is_yggdrasil_login(&a.login_method))
+        .collect();
+    if ygg.is_empty() {
+        return Ok(TokenRoute::Unknown);
+    }
+
+    let mut bases: Vec<String> = Vec::new();
+    for account in &ygg {
+        let Some(base) = account
+            .server_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(TokenRoute::MissingServer);
+        };
+        let base = base.trim_end_matches('/').to_string();
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    }
+    if bases.len() > 1 {
+        return Ok(TokenRoute::Conflict);
+    }
+
+    // clientToken 由登录响应写进 refresh_token，校验/作废要与签发时一致。
+    let client_token = ygg
+        .iter()
+        .find(|a| !a.refresh_token.is_empty())
+        .map(|a| a.refresh_token.clone())
+        .unwrap_or_default();
+
+    Ok(TokenRoute::Yggdrasil {
+        base: bases.remove(0),
+        client_token,
+    })
+}
+
+/// 认证服务器专用客户端：不跟随重定向，令牌不能被 302 带去别的主机。
+fn auth_server_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .expect("构建认证服务器 HTTP 客户端失败")
+}
+
+/// `POST {base}/authserver/{action}`；Yggdrasil 协议对令牌只有 validate /
+/// invalidate 两个动作，请求体同构。
+async fn post_authserver(
+    base: &str,
+    action: &str,
+    token: &str,
+    client_token: &str,
+) -> ApiResult<reqwest::Response> {
+    auth_server_client()
+        .post(format!("{base}/authserver/{action}"))
+        .json(&serde_json::json!({ "accessToken": token, "clientToken": client_token }))
+        .send()
+        .await
+        .map_err(|e| ApiError::upstream(e.to_string()))
+}
+
+/// 校验令牌；只有未命中任何 Yggdrasil 账户时才交给 core 的 Microsoft 提供方。
+async fn validate_token(
+    accounts: &AccountService,
+    microsoft: &dyn AuthProvider,
+    token: &str,
+) -> ApiResult<bool> {
+    let (base, client_token) = match resolve_token_route(accounts, token).await? {
+        TokenRoute::Unknown => return microsoft.validate(token).await.map_err(map_core_err),
+        TokenRoute::Yggdrasil { base, client_token } => (base, client_token),
+        TokenRoute::MissingServer => {
+            tracing::warn!("Yggdrasil 账户未记录认证服务器地址，拒绝校验其令牌");
+            return Ok(false);
+        }
+        TokenRoute::Conflict => {
+            tracing::warn!("同一令牌属于多个不同认证服务器的账户，拒绝校验");
+            return Ok(false);
+        }
+    };
+    // 规范只认 204：200 也可能是认证服务器的错误页或中间代理的响应。
+    let resp = post_authserver(&base, "validate", token, &client_token).await?;
+    Ok(resp.status() == reqwest::StatusCode::NO_CONTENT)
+}
+
+/// 作废令牌；只有 204 算成功，其余一律报错——静默成功会让调用方以为令牌
+/// 已经作废。
+async fn invalidate_token(
+    accounts: &AccountService,
+    microsoft: &dyn AuthProvider,
+    token: &str,
+) -> ApiResult<()> {
+    let (base, client_token) = match resolve_token_route(accounts, token).await? {
+        TokenRoute::Unknown => return microsoft.invalidate(token).await.map_err(map_core_err),
+        TokenRoute::Yggdrasil { base, client_token } => (base, client_token),
+        TokenRoute::MissingServer => {
+            return Err(ApiError::bad_request(
+                "YGGDRASIL_SERVER_UNKNOWN",
+                "Account has no authentication server address; token was not invalidated",
+            ))
+        }
+        TokenRoute::Conflict => {
+            return Err(ApiError::conflict(
+                "YGGDRASIL_TOKEN_AMBIGUOUS",
+                "Token belongs to accounts on different authentication servers",
+            ))
+        }
+    };
+    let resp = post_authserver(&base, "invalidate", token, &client_token).await?;
+    if resp.status() == reqwest::StatusCode::NO_CONTENT {
+        return Ok(());
+    }
+    Err(ApiError::upstream(format!(
+        "Yggdrasil invalidate returned {}",
+        resp.status().as_u16()
+    )))
+}
 
 /// Map a qomicex_core Error into an ApiError (C#: unhandled -> 500).
 fn map_core_err(e: qomicex_core::error::Error) -> ApiError {
@@ -724,7 +882,17 @@ fn uuid_v4_nodash() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::offline_uuid;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use axum::http::StatusCode;
+    use axum::routing::post as axum_post;
+    use axum::Router;
+    use qomicex_core::error::Error;
+    use qomicex_core::models::auth::{AuthRequest as CoreAuthRequest, AuthResult};
+
+    use super::*;
+    use crate::services::account::AccountService;
 
     #[test]
     fn offline_uuid_matches_known_vectors() {
@@ -738,5 +906,346 @@ mod tests {
         // 历史行为：MD5("OfflinePlayer:") 改写版本/变体位。core 对空名返回空串，
         // 直接透传会改变空名离线账户的 UUID，故保留此值。
         assert_eq!(offline_uuid(""), "fc5bc365aedf30a88b8904e462e29bde");
+    }
+
+    fn account(
+        login_method: &str,
+        server_url: Option<&str>,
+        access_token: &str,
+        client_token: &str,
+    ) -> StoredAccount {
+        StoredAccount {
+            name: "player".to_string(),
+            uuid: format!("uuid-{}-{access_token}", server_url.unwrap_or("none")),
+            token: access_token.to_string(),
+            access_token: access_token.to_string(),
+            refresh_token: client_token.to_string(),
+            login_method: login_method.to_string(),
+            last_used: 0,
+            is_default: false,
+            server_url: server_url.map(str::to_string),
+            oauth_provider: None,
+            oauth_refresh_token: None,
+        }
+    }
+
+    fn temp_store() -> (std::path::PathBuf, AccountService) {
+        let dir = std::env::temp_dir().join(format!("qomicex-ygg-auth-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.dat");
+        (dir, AccountService::for_test(file))
+    }
+
+    async fn save(accounts: &AccountService, mut stored: StoredAccount) {
+        accounts.save_account(&mut stored).await.unwrap();
+    }
+
+    fn yggdrasil_route(route: TokenRoute) -> Option<(String, String)> {
+        match route {
+            TokenRoute::Yggdrasil { base, client_token } => Some((base, client_token)),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn token_route_uses_only_the_stored_server() {
+        let (dir, accounts) = temp_store();
+        save(
+            &accounts,
+            account(
+                "Yggdrasil",
+                Some("https://a.example/api/yggdrasil/"),
+                "t-ygg",
+                "ct-ygg",
+            ),
+        )
+        .await;
+        save(
+            &accounts,
+            account(
+                "统一通行证",
+                Some("https://b.example"),
+                "t-tongyi",
+                "ct-tongyi",
+            ),
+        )
+        .await;
+        save(&accounts, account("Yggdrasil", None, "t-noserver", "")).await;
+        save(&accounts, account("Microsoft", None, "t-ms", "")).await;
+        save(&accounts, account("Offline", None, "t-offline", "")).await;
+        save(
+            &accounts,
+            account("Yggdrasil", Some("https://c.example"), "t-both", ""),
+        )
+        .await;
+        save(
+            &accounts,
+            account("Yggdrasil", Some("https://d.example"), "t-both", ""),
+        )
+        .await;
+
+        assert_eq!(
+            yggdrasil_route(resolve_token_route(&accounts, "t-ygg").await.unwrap()),
+            Some((
+                "https://a.example/api/yggdrasil".to_string(),
+                "ct-ygg".to_string()
+            ))
+        );
+        assert_eq!(
+            yggdrasil_route(resolve_token_route(&accounts, "t-tongyi").await.unwrap()),
+            Some(("https://b.example".to_string(), "ct-tongyi".to_string()))
+        );
+        assert!(matches!(
+            resolve_token_route(&accounts, "t-noserver").await.unwrap(),
+            TokenRoute::MissingServer
+        ));
+        assert!(matches!(
+            resolve_token_route(&accounts, "t-ms").await.unwrap(),
+            TokenRoute::Unknown
+        ));
+        assert!(matches!(
+            resolve_token_route(&accounts, "t-offline").await.unwrap(),
+            TokenRoute::Unknown
+        ));
+        assert!(matches!(
+            resolve_token_route(&accounts, "no-such-token")
+                .await
+                .unwrap(),
+            TokenRoute::Unknown
+        ));
+        assert!(matches!(
+            resolve_token_route(&accounts, "t-both").await.unwrap(),
+            TokenRoute::Conflict
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blank_tokens_are_rejected_without_trimming_real_ones() {
+        let req = |token: Option<&str>| AuthRequest {
+            username: None,
+            password: None,
+            access_token: token.map(str::to_string),
+            server_url: None,
+        };
+
+        let err = require_token(&req(Some("  "))).unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert_eq!(err.code, "MISSING_PARAMETER");
+        assert!(require_token(&req(None)).is_err());
+        assert_eq!(require_token(&req(Some(" tok "))).unwrap(), " tok ");
+    }
+
+    /// core 提供方替身：记录调用次数。Yggdrasil 令牌走到这里就是分流错了。
+    struct RecordingMicrosoft {
+        validate_calls: AtomicUsize,
+        invalidate_calls: AtomicUsize,
+    }
+
+    impl RecordingMicrosoft {
+        fn new() -> Self {
+            Self {
+                validate_calls: AtomicUsize::new(0),
+                invalidate_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AuthProvider for RecordingMicrosoft {
+        async fn authenticate(&self, _request: CoreAuthRequest) -> Result<AuthResult, Error> {
+            panic!("validate/invalidate 不应调用 Microsoft 认证")
+        }
+
+        async fn validate(&self, _access_token: &str) -> Result<bool, Error> {
+            self.validate_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(false)
+        }
+
+        async fn invalidate(&self, _access_token: &str) -> Result<(), Error> {
+            self.invalidate_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[derive(Clone)]
+    struct MockAuthServer {
+        good_token: Arc<str>,
+        invalidate_status: StatusCode,
+        invalidations: Arc<AtomicUsize>,
+        last_invalidated: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+    }
+
+    async fn mock_validate(
+        axum::extract::State(state): axum::extract::State<MockAuthServer>,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> StatusCode {
+        if body.get("accessToken").and_then(|v| v.as_str()) == Some(&*state.good_token) {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::FORBIDDEN
+        }
+    }
+
+    async fn mock_invalidate(
+        axum::extract::State(state): axum::extract::State<MockAuthServer>,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> StatusCode {
+        state.invalidations.fetch_add(1, Ordering::SeqCst);
+        *state.last_invalidated.lock().unwrap() = Some(body);
+        state.invalidate_status
+    }
+
+    type LastBody = Arc<std::sync::Mutex<Option<serde_json::Value>>>;
+
+    async fn spawn_mock_auth_server(
+        good_token: &str,
+        invalidate_status: StatusCode,
+    ) -> (String, Arc<AtomicUsize>, LastBody) {
+        let invalidations = Arc::new(AtomicUsize::new(0));
+        let last_invalidated: LastBody = Arc::new(std::sync::Mutex::new(None));
+        let app = Router::new()
+            .route("/authserver/validate", axum_post(mock_validate))
+            .route("/authserver/invalidate", axum_post(mock_invalidate))
+            .with_state(MockAuthServer {
+                good_token: Arc::from(good_token),
+                invalidate_status,
+                invalidations: invalidations.clone(),
+                last_invalidated: last_invalidated.clone(),
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), invalidations, last_invalidated)
+    }
+
+    #[tokio::test]
+    async fn yggdrasil_tokens_hit_their_own_server() {
+        let (dir, accounts) = temp_store();
+        let (base, invalidations, last_invalidated) =
+            spawn_mock_auth_server("good-token", StatusCode::NO_CONTENT).await;
+        save(
+            &accounts,
+            account("Yggdrasil", Some(&base), "good-token", "client-1"),
+        )
+        .await;
+        save(
+            &accounts,
+            account("统一通行证", Some(&base), "bad-token", "client-2"),
+        )
+        .await;
+
+        let microsoft = RecordingMicrosoft::new();
+
+        assert!(validate_token(&accounts, &microsoft, "good-token")
+            .await
+            .unwrap());
+        assert!(!validate_token(&accounts, &microsoft, "bad-token")
+            .await
+            .unwrap());
+        assert_eq!(microsoft.validate_calls.load(Ordering::SeqCst), 0);
+
+        invalidate_token(&accounts, &microsoft, "good-token")
+            .await
+            .unwrap();
+        assert_eq!(invalidations.load(Ordering::SeqCst), 1);
+        assert_eq!(microsoft.invalidate_calls.load(Ordering::SeqCst), 0);
+        let body = last_invalidated.lock().unwrap().clone().unwrap();
+        assert_eq!(body["accessToken"], "good-token");
+        assert_eq!(body["clientToken"], "client-1");
+
+        assert!(!validate_token(&accounts, &microsoft, "unknown-token")
+            .await
+            .unwrap());
+        assert_eq!(microsoft.validate_calls.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn invalidate_requires_204() {
+        let (dir, accounts) = temp_store();
+        let (base, invalidations, _) = spawn_mock_auth_server("good-token", StatusCode::OK).await;
+        save(
+            &accounts,
+            account("Yggdrasil", Some(&base), "good-token", ""),
+        )
+        .await;
+
+        let microsoft = RecordingMicrosoft::new();
+        let err = invalidate_token(&accounts, &microsoft, "good-token")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(invalidations.load(Ordering::SeqCst), 1);
+        assert_eq!(microsoft.invalidate_calls.load(Ordering::SeqCst), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn yggdrasil_account_without_server_is_not_sent_to_microsoft() {
+        let (dir, accounts) = temp_store();
+        save(&accounts, account("Yggdrasil", None, "no-server", "")).await;
+        save(&accounts, account("Microsoft", None, "ms-token", "")).await;
+
+        let microsoft = RecordingMicrosoft::new();
+        assert!(!validate_token(&accounts, &microsoft, "no-server")
+            .await
+            .unwrap());
+        assert_eq!(
+            invalidate_token(&accounts, &microsoft, "no-server")
+                .await
+                .unwrap_err()
+                .code,
+            "YGGDRASIL_SERVER_UNKNOWN"
+        );
+        assert_eq!(microsoft.validate_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(microsoft.invalidate_calls.load(Ordering::SeqCst), 0);
+
+        assert!(!validate_token(&accounts, &microsoft, "ms-token")
+            .await
+            .unwrap());
+        invalidate_token(&accounts, &microsoft, "ms-token")
+            .await
+            .unwrap();
+        assert_eq!(microsoft.validate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(microsoft.invalidate_calls.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ambiguous_token_is_rejected() {
+        let (dir, accounts) = temp_store();
+        save(
+            &accounts,
+            account("Yggdrasil", Some("https://c.example"), "t-both", ""),
+        )
+        .await;
+        save(
+            &accounts,
+            account("Yggdrasil", Some("https://d.example"), "t-both", ""),
+        )
+        .await;
+
+        let microsoft = RecordingMicrosoft::new();
+        assert!(!validate_token(&accounts, &microsoft, "t-both")
+            .await
+            .unwrap());
+        assert_eq!(
+            invalidate_token(&accounts, &microsoft, "t-both")
+                .await
+                .unwrap_err()
+                .code,
+            "YGGDRASIL_TOKEN_AMBIGUOUS"
+        );
+        assert_eq!(microsoft.validate_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(microsoft.invalidate_calls.load(Ordering::SeqCst), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
