@@ -4688,6 +4688,12 @@ pub(crate) async fn run_modpack_pipeline(
                             .to_string()
                     });
                     let rel = format!("mods/{filename}");
+                    // CF 返回的文件名是外部输入，可含 `..`/分隔符：非法即跳过。
+                    if !crate::services::modpack_manifest::is_safe_rel_path(&rel) {
+                        tracing::warn!(file = %filename, "CurseForge 文件名非法，已跳过");
+                        missing += 1;
+                        continue;
+                    }
                     let dest = modpack_target_path(&gd_g, &vdn_g, version_isolation, &rel);
                     let (download_url, headers) =
                         mirror_mod_url(download_url.to_string(), cf_api_key, &plan);
@@ -4838,6 +4844,12 @@ pub(crate) async fn run_modpack_pipeline(
                                 .to_string()
                         });
                         let rel = format!("mods/{filename}");
+                        // CF 返回的文件名是外部输入，可含 `..`/分隔符：非法即跳过。
+                        if !crate::services::modpack_manifest::is_safe_rel_path(&rel) {
+                            tracing::warn!(file = %filename, "CurseForge 文件名非法，已跳过");
+                            missing += 1;
+                            continue;
+                        }
                         let dest = modpack_target_path(&gd_g, &vdn_g, version_isolation, &rel);
                         let (download_url, headers) =
                             mirror_mod_url(download_url.to_string(), cf_api_key, &plan);
@@ -5040,6 +5052,13 @@ fn release_qml_overrides(
         if rel.is_empty() {
             continue;
         }
+        // 条目名来自包作者，可含 `..`/前导 `/`/盘符：必须在拼目标路径前拦下，
+        // 否则 `overrides/../../x` 会写出实例目录（zip-slip，同 core issue #12）。
+        // 目录条目带尾随分隔符，校验前去掉。
+        let rel = rel.trim_end_matches(['/', '\\']);
+        if !crate::services::modpack_manifest::is_safe_rel_path(rel) {
+            return Err(format!("整合包覆盖文件路径非法: {name}"));
+        }
         // 只允许根级 `overrides/qomicex.json`（且会走下面的白名单过滤）。
         // 包内嵌套的同名文件（如 `overrides/versions/Other/qomicex.json`）不得
         // 借释放流程覆盖其他实例的配置。
@@ -5185,6 +5204,10 @@ pub(crate) fn parse_modrinth_index(
             if path.is_empty() || url.is_empty() {
                 continue;
             }
+            // 清单路径是外部输入，非法条目直接丢弃，不进入下载目标（zip-slip）。
+            if !crate::services::modpack_manifest::is_safe_rel_path(&path) {
+                continue;
+            }
             let sha1 = f
                 .get("hashes")
                 .and_then(|h| h.get("sha1"))
@@ -5246,6 +5269,10 @@ fn parse_qmodpack_index(zip_path: &Path) -> Result<ParsedModpack, String> {
                 .and_then(|p| p.as_str())
                 .unwrap_or_default()
                 .to_string();
+            // 清单路径同属外部输入：非法条目整条丢弃（zip-slip）。
+            if !crate::services::modpack_manifest::is_safe_rel_path(&path) {
+                continue;
+            }
             let size = f.get("size").and_then(|s| s.as_i64());
             let sha1 = f
                 .get("sha1")
@@ -5970,9 +5997,9 @@ mod tests {
 
     use super::{
         apply_optional_selection, cf_placeholder_path, is_multimc_zip, is_updatable_origin,
-        modpack_target_path, parse_curseforge_manifest, parse_local_pack_file, read_qml_isolation,
-        release_qml_overrides, resolve_effective_game_version, ModpackInstallRequest,
-        ModpackOptionalFile, ParsedModpack,
+        modpack_target_path, parse_curseforge_manifest, parse_local_pack_file,
+        parse_qmodpack_index, read_qml_isolation, release_qml_overrides,
+        resolve_effective_game_version, ModpackInstallRequest, ModpackOptionalFile, ParsedModpack,
     };
 
     /// issue #301 复盘回归：失败安装留下的实例记录必须能被同包重装/重试复用，
@@ -6310,6 +6337,87 @@ mod tests {
         );
         // 导入前可先读包内隔离意图，保证「实例记录」与「overrides 解压位置」一致
         assert_eq!(read_qml_isolation(&zip_path), Some(false));
+    }
+
+    /// QML overrides 条目名可含 `..`/盘符/前导分隔符：整包失败，且不得写出实例目录。
+    #[test]
+    fn release_qml_overrides_rejects_path_escape() {
+        for evil in [
+            "overrides/../escape.txt",
+            "overrides/C:/escape.txt",
+            "overrides//escape.txt",
+        ] {
+            let root = temp_dir("escape");
+            let zip_path = root.join("pack.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            zip.start_file(evil, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"pwned").unwrap();
+            zip.finish().unwrap();
+
+            let game_dir = root.join("game");
+            let res = release_qml_overrides(
+                zip_path.to_str().unwrap(),
+                game_dir.to_str().unwrap(),
+                "v",
+                false,
+            );
+            assert!(res.is_err(), "{evil} 应被拒绝");
+            assert!(!root.join("escape.txt").exists(), "{evil} 写出了实例目录");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// zip 里的 symlink 条目按内容落盘为普通文件，不建链接。
+    #[test]
+    fn release_qml_overrides_writes_symlink_entry_as_regular_file() {
+        let root = temp_dir("symlink");
+        let zip_path = root.join("pack.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o120777);
+        zip.start_file("overrides/config/link.txt", opts).unwrap();
+        zip.write_all(b"../etc/passwd").unwrap();
+        zip.finish().unwrap();
+
+        let game_dir = root.join("game");
+        release_qml_overrides(
+            zip_path.to_str().unwrap(),
+            game_dir.to_str().unwrap(),
+            "v",
+            false,
+        )
+        .unwrap();
+        let dest = game_dir.join("config/link.txt");
+        assert!(std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_file());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "../etc/passwd");
+    }
+
+    /// qmodpack.index.json 的 files[].path 是外部输入：非法路径条目丢弃。
+    #[test]
+    fn parse_qmodpack_index_drops_unsafe_paths() {
+        let root = temp_dir("qml-index");
+        let zip_path = root.join("pack.qmodpack");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file(
+            "qmodpack.index.json",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(
+            br#"{"gameVersion":"1.20.1","loader":"fabric","loaderVersion":"0.15.0","files":[
+                {"source":"modrinth","path":"../x.jar","downloads":["https://example.invalid/x.jar"]},
+                {"source":"modrinth","path":"mods/ok.jar","downloads":["https://example.invalid/ok.jar"]}
+            ]}"#,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+
+        let pack = parse_qmodpack_index(&zip_path).unwrap();
+        assert_eq!(pack.files.len(), 1);
+        assert_eq!(pack.files[0].path, "mods/ok.jar");
     }
 
     /// modpack_target_path：隔离/非隔离目标路径。
