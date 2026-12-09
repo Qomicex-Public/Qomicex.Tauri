@@ -16,7 +16,10 @@
 //! - `/versions/{name}` 及子路由通过 axum 静态路由优先匹配，与较长的
 //!   `/latest`/`/installed`/`/remote`/`/scan` 无冲突。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::routing::{get, post};
@@ -29,7 +32,7 @@ use qomicex_core::models::version_manifest::{LatestVersionInfo, ManifestVersionI
 use qomicex_core::models::version_metadata::CompleteVersionMetadata;
 
 use crate::error::{ApiError, ApiResult};
-use crate::services::instance::InstanceService;
+use crate::services::instance::{GameInstance, InstanceService};
 use crate::services::scan_cache::CachedVersion;
 use crate::state::SharedState;
 use crate::util::pcl_icon::resolve_pcl_icon;
@@ -37,6 +40,21 @@ use crate::util::pcl_icon::resolve_pcl_icon;
 /// 版本扫描的并行度（`std::thread::scope` 小线程池）。版本目录互不依赖，纯磁盘 I/O；
 /// 钳位上限是为避免几十个实例时线程风暴（低配机械盘上并发的边际收益会趋零）。
 const MAX_SCAN_WORKERS: usize = 6;
+
+/// 扫描发起序号：越晚发起的扫描序号越大。
+static SCAN_SEQ: AtomicU64 = AtomicU64::new(0);
+/// game_dir → 已应用实例修复的扫描序号。只保护修复应用，不覆盖扫描与探测。
+static SCAN_APPLIED: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 登记并判断本次扫描是否有资格应用实例修复：序号不大于已应用序号即视为旧扫描。
+fn claim_scan_apply(applied: &mut HashMap<String, u64>, game_dir: &str, seq: u64) -> bool {
+    if applied.get(game_dir).is_some_and(|last| seq <= *last) {
+        return false;
+    }
+    applied.insert(game_dir.to_string(), seq);
+    true
+}
 
 // =====================================================================
 // DTO
@@ -212,6 +230,7 @@ fn scan_impl(
     full_mode: bool,
     skip_jar: bool,
 ) -> ApiResult<Json<ScanVersionsResponse>> {
+    let scan_seq = SCAN_SEQ.fetch_add(1, Ordering::SeqCst);
     // 相对路径按主目录展开（不是 cwd —— macOS GUI 启动时 cwd 是 `/`）。
     let (abs_dir, path_source) = crate::settings::resolve_game_dir(game_dir);
     let versions_dir = abs_dir.join("versions");
@@ -331,8 +350,18 @@ fn scan_impl(
         // 用**解析后**的绝对路径比较：调用方可能传相对 gameDir，而实例里存的
         // 是绝对路径，直接拿原串比会一个都匹配不上，修复静默失效。
         let resolved_game_dir = abs_dir.to_string_lossy();
-        fix_instance_game_versions(&state.instance, &result, &resolved_game_dir);
-        fix_instance_loaders(&state.instance, &result, &resolved_game_dir);
+        // 只串行化修复应用：扫描与 jar 探测保持并行，fast 不再等 full 的磁盘 I/O。
+        let mut applied = SCAN_APPLIED.lock().unwrap_or_else(|p| p.into_inner());
+        if claim_scan_apply(&mut applied, &resolved_game_dir, scan_seq) {
+            fix_instance_game_versions(&state.instance, &result, &resolved_game_dir);
+            fix_instance_loaders(&state.instance, &result, &resolved_game_dir);
+        } else {
+            tracing::debug!(
+                game_dir = %resolved_game_dir,
+                seq = scan_seq,
+                "scan: newer scan already applied instance fix, skip"
+            );
+        }
     }
 
     Ok(Json(ScanVersionsResponse {
@@ -811,25 +840,36 @@ fn fix_instance_game_versions(
         let Some(scanned_version) = scanned.iter().find(|s| s.dir_name == inst.name) else {
             continue;
         };
-        // Corrupted 条目的 game_version 是目录名占位（非探测结果），写回会把
-        // 实例 gameVersion 污染成实例名（Issue #85）。
-        if scanned_version.state != "Available" || scanned_version.game_version.is_empty() {
-            continue;
-        }
-        if inst.game_version != scanned_version.game_version {
-            tracing::info!(
-                name = %inst.name,
-                old = %inst.game_version,
-                new = %scanned_version.game_version,
-                "scan: fixing instance gameVersion"
-            );
-            let mut updated = inst.clone();
-            updated.game_version = scanned_version.game_version.clone();
-            let uid = updated.id.clone();
-            if let Err(e) = instances.update(&uid, updated) {
-                tracing::warn!(error = %e, "同步实例 gameVersion 到独立配置失败");
-            }
-        }
+        apply_game_version_fix(instances, &inst, scanned_version);
+    }
+}
+
+/// 把扫描结果写回单条实例，只改 `game_version`。
+fn apply_game_version_fix(
+    instances: &InstanceService,
+    inst: &GameInstance,
+    scanned: &ScannedVersionEntry,
+) {
+    // Corrupted 条目的 game_version 是目录名占位（非探测结果），写回会把
+    // 实例 gameVersion 污染成实例名（Issue #85）。
+    if scanned.state != "Available" || scanned.game_version.is_empty() {
+        return;
+    }
+    if inst.game_version == scanned.game_version {
+        return;
+    }
+    tracing::info!(
+        name = %inst.name,
+        old = %inst.game_version,
+        new = %scanned.game_version,
+        "scan: fixing instance gameVersion"
+    );
+    // 用 update_with 在实例锁内基于最新记录打补丁：克隆旧快照再 update
+    // 会用旧值覆盖扫描与提交之间并发编辑的其它字段。
+    if let Err(e) = instances.update_with(&inst.id, |current| {
+        current.game_version = scanned.game_version.clone();
+    }) {
+        tracing::warn!(error = %e, "同步实例 gameVersion 到独立配置失败");
     }
 }
 
@@ -879,10 +919,12 @@ fn fix_instance_loaders(
 #[cfg(test)]
 mod tests {
     use super::{
-        effective_jar_path, fix_instance_game_versions, resolve_game_version, ScannedVersionEntry,
+        apply_game_version_fix, claim_scan_apply, effective_jar_path, fix_instance_game_versions,
+        resolve_game_version, ScannedVersionEntry,
     };
     use crate::services::instance::GameInstance;
     use crate::services::instance::InstanceService;
+    use std::collections::HashMap;
     use std::io::Write as _;
     use std::path::PathBuf;
 
@@ -917,6 +959,17 @@ mod tests {
         inst
     }
 
+    #[test]
+    fn stale_scan_does_not_apply_instance_fix() {
+        let mut applied = HashMap::new();
+        assert!(claim_scan_apply(&mut applied, "mc", 1));
+        assert!(claim_scan_apply(&mut applied, "mc", 2));
+        assert!(!claim_scan_apply(&mut applied, "mc", 1));
+        assert_eq!(applied.get("mc"), Some(&2));
+        // 不同 game_dir 的序号互不影响。
+        assert!(claim_scan_apply(&mut applied, "other", 1));
+    }
+
     /// Issue #85：Corrupted 条目的 game_version 是目录名占位（= 实例名 = 整合包名），
     /// fix 不得把实例 gameVersion 覆盖成它。
     #[test]
@@ -940,6 +993,38 @@ mod tests {
         let scanned = vec![entry("GTNH 2.8.4", "1.7.10", "Available")];
         fix_instance_game_versions(&svc, &scanned, "C:/mc");
         assert_eq!(svc.get_all()[0].game_version, "1.7.10");
+    }
+
+    #[test]
+    fn fix_instance_game_versions_preserves_concurrent_edits() {
+        let dir = temp_dir("fix-game-version");
+        let svc = InstanceService::new_for_test(&dir);
+        let game_dir = dir.join("game").to_string_lossy().into_owned();
+        let java_path = dir
+            .join("java")
+            .join("bin")
+            .join("java")
+            .to_string_lossy()
+            .into_owned();
+        let mut created = instance("GTNH 2.8.4", &game_dir, "1.7.9");
+        created.max_memory = 2048;
+        svc.create(created).unwrap();
+
+        let snapshot = svc.get_all().into_iter().next().unwrap();
+        svc.update_with(&snapshot.id, |current| {
+            current.java_path = Some(java_path.clone());
+            current.max_memory = 4096;
+            current.jvm_args = Some("-Xmx4G".to_string());
+        })
+        .unwrap();
+
+        apply_game_version_fix(&svc, &snapshot, &entry("GTNH 2.8.4", "1.7.10", "Available"));
+
+        let updated = svc.get_all().into_iter().next().unwrap();
+        assert_eq!(updated.game_version, "1.7.10");
+        assert_eq!(updated.java_path.as_deref(), Some(java_path.as_str()));
+        assert_eq!(updated.max_memory, 4096);
+        assert_eq!(updated.jvm_args.as_deref(), Some("-Xmx4G"));
     }
 
     /// resolve_game_version：id 无版本号前缀且无任何版本字段 → 返回 id（现状兜底）；
