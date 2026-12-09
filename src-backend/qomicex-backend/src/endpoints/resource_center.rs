@@ -28,6 +28,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::error::{ApiError, ApiResult};
+use crate::services::curseforge_fetch::extract_cf_loaders;
 use crate::services::resource_favorite::ResourceFavorite;
 use crate::services::resource_favorite_folder::{FavoriteFolder, FolderError};
 use crate::services::resource_favorite_transfer::{
@@ -3071,39 +3072,6 @@ async fn cf_get_raw(client: &reqwest::Client, url: &str, api_key: &str) -> Optio
     resp.json().await.ok()
 }
 
-fn extract_cf_loaders(game_versions: Option<&Vec<Value>>, mod_loader: Option<i64>) -> Vec<String> {
-    let mut loaders = Vec::new();
-    if let Some(gvs) = game_versions {
-        for gv in gvs {
-            if let Some(s) = gv.as_str() {
-                let lower = s.to_lowercase();
-                if matches!(
-                    lower.as_str(),
-                    "forge" | "fabric" | "quilt" | "neoforge" | "liteloader"
-                ) {
-                    loaders.push(lower.clone());
-                }
-                if matches!(lower.as_str(), "fabric" | "quilt" | "neoforge") {
-                    loaders.push(lower);
-                }
-            }
-        }
-    }
-    if mod_loader == Some(2) {
-        loaders.push("forge".to_string());
-    }
-    if mod_loader == Some(4) {
-        loaders.push("fabric".to_string());
-    }
-    if mod_loader == Some(5) {
-        loaders.push("quilt".to_string());
-    }
-    if mod_loader == Some(6) {
-        loaders.push("neoforge".to_string());
-    }
-    loaders
-}
-
 fn cf_file_to_version_dto(f: &Value) -> ResourceVersionDto {
     let s = |k: &str| f.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let i = |k: &str| f.get(k).and_then(|v| v.as_i64());
@@ -3929,6 +3897,29 @@ mod favorites_tests {
             serde_json::from_str(r#"{"source":"a","id":"b","category":"c","extra":"ignored"}"#)
                 .unwrap();
         assert_eq!(extra.validated().unwrap().0, "a");
+    }
+
+    /// CurseForge 文件 → 版本 DTO 的 loader 列表：沿用 `curseforge_fetch` 的
+    /// 单份映射（枚举 2=Cauldron），modLoader 指定的 loader 排第一，其余按输入顺序去重。
+    #[test]
+    fn cf_file_to_version_dto_dedupes_loaders() {
+        let file = serde_json::json!({
+            "id": 1,
+            "fileName": "m.jar",
+            "gameVersions": ["1.20.1", "Fabric", "Quilt", "NeoForge", "Forge"],
+            "modLoader": 4,
+        });
+        assert_eq!(
+            cf_file_to_version_dto(&file).loaders,
+            vec!["fabric", "quilt", "neoforge", "forge"]
+        );
+        let cauldron = serde_json::json!({
+            "id": 2,
+            "fileName": "c.jar",
+            "gameVersions": ["1.7.10"],
+            "modLoader": 2,
+        });
+        assert_eq!(cf_file_to_version_dto(&cauldron).loaders, vec!["cauldron"]);
     }
 
     /// 收藏夹错误 → HTTP 状态映射：名称非法 / 重名 → 400，不存在 → 404，
