@@ -17,3 +17,9 @@ use qomicex_core::models::version_metadata::Library;
 pub fn extra_libraries() -> Vec<Library> {
     Vec::new()
 }
+
+/// 当前平台需要排除的库坐标（`group:artifact`，见 `LaunchOptions::remove_libraries`）：
+/// 与自定义实现冲突的官方库在此列出（如 lwjglx 与 lwjgl-util）。没有 → 空表。
+pub fn remove_libraries() -> Vec<String> {
+    Vec::new()
+}

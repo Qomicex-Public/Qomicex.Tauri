@@ -2600,6 +2600,7 @@ fn build_launch_options(
         }),
         auth_options,
         extra_libraries: Some(crate::services::compat_libraries::extra_libraries()),
+        remove_libraries: Some(crate::services::compat_libraries::remove_libraries()),
         extra_game_args,
         ..Default::default()
     }
