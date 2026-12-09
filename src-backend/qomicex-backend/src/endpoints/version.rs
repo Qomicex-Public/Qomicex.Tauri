@@ -823,10 +823,11 @@ fn fix_instance_game_versions(
                 new = %scanned_version.game_version,
                 "scan: fixing instance gameVersion"
             );
-            let mut updated = inst.clone();
-            updated.game_version = scanned_version.game_version.clone();
-            let uid = updated.id.clone();
-            if let Err(e) = instances.update(&uid, updated) {
+            // 用 update_with 在实例锁内基于最新记录打补丁：克隆旧快照再 update
+            // 会用旧值覆盖扫描与提交之间并发编辑的其它字段。
+            if let Err(e) = instances.update_with(&inst.id, |current| {
+                current.game_version = scanned_version.game_version.clone();
+            }) {
                 tracing::warn!(error = %e, "同步实例 gameVersion 到独立配置失败");
             }
         }
@@ -940,6 +941,27 @@ mod tests {
         let scanned = vec![entry("GTNH 2.8.4", "1.7.10", "Available")];
         fix_instance_game_versions(&svc, &scanned, "C:/mc");
         assert_eq!(svc.get_all()[0].game_version, "1.7.10");
+    }
+
+    /// 自动修复 gameVersion 时只改 game_version，其它字段（并发编辑/用户设置）保留。
+    #[test]
+    fn fix_instance_game_versions_preserves_other_fields() {
+        let dir = temp_dir("fix-game-version");
+        let svc = InstanceService::new_for_test(&dir);
+        let mut created = instance("GTNH 2.8.4", "C:/mc", "1.7.9");
+        created.java_path = Some("C:/java/bin/java.exe".to_string());
+        created.max_memory = 4096;
+        created.jvm_args = Some("-Xmx4G".to_string());
+        let saved = svc.create(created).unwrap();
+
+        fix_instance_game_versions(&svc, &[entry("GTNH 2.8.4", "1.7.10", "Available")], "C:/mc");
+
+        let updated = svc.get_all().into_iter().next().unwrap();
+        assert_eq!(updated.id, saved.id);
+        assert_eq!(updated.game_version, "1.7.10");
+        assert_eq!(updated.java_path.as_deref(), Some("C:/java/bin/java.exe"));
+        assert_eq!(updated.max_memory, 4096);
+        assert_eq!(updated.jvm_args.as_deref(), Some("-Xmx4G"));
     }
 
     /// resolve_game_version：id 无版本号前缀且无任何版本字段 → 返回 id（现状兜底）；
