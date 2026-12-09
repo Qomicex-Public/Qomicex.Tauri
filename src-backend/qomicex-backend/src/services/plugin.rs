@@ -1084,6 +1084,9 @@ impl PluginGatewayClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 本模块的安装测试落在真实 plugins_dir（不重定向 QOMICEX_HOME），与改写该
+    // 变量的测试并发时会读到中途被删的目录，必须共用同一把锁。
+    use crate::services::error_report::tests::ENV_LOCK;
 
     /// 构造内存中的最小 .qplugin 包（仅根级 manifest.json）。
     fn minimal_package(manifest_json: &str) -> Vec<u8> {
@@ -1224,6 +1227,7 @@ mod tests {
 
     #[test]
     fn install_accepts_safe_id() {
+        let _guard = ENV_LOCK.lock().unwrap();
         // 守卫：若配置目录已存在同名真实插件，跳过以免测试卸载用户数据。
         let store = PluginStore::new();
         if store.get_plugin("com.qomicex.demo").is_some() {
