@@ -4267,14 +4267,51 @@ pub(crate) fn modpack_target_path(
     version_isolation: bool,
     rel: &str,
 ) -> PathBuf {
+    modpack_root(game_dir, version_dir_name, version_isolation).join(rel)
+}
+
+/// 整合包落盘边界：目标路径必须留在这一层之下。
+pub(crate) fn modpack_root(
+    game_dir: &str,
+    version_dir_name: &str,
+    version_isolation: bool,
+) -> PathBuf {
     if version_isolation {
-        Path::new(game_dir)
-            .join("versions")
-            .join(version_dir_name)
-            .join(rel)
+        Path::new(game_dir).join("versions").join(version_dir_name)
     } else {
-        Path::new(game_dir).join(rel)
+        Path::new(game_dir).to_path_buf()
     }
+}
+
+/// 创建目录并校验其**真实**路径仍在 `root` 之内。
+///
+/// `is_safe_rel_path` 只挡住字面上的 `..`/盘符；实例目录里已存在的
+/// symlink/junction（例如 `mods/` 指向外部）仍会把写入重定向出去。
+/// canonicalize 会解析链接，`strip_prefix` 失败即拒绝。
+fn ensure_dir_within_root(root: &Path, dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建目录失败 {}: {e}", dir.display()))?;
+    let root_real = std::fs::canonicalize(root)
+        .map_err(|e| format!("解析实例目录真实路径失败 {}: {e}", root.display()))?;
+    let dir_real = std::fs::canonicalize(dir)
+        .map_err(|e| format!("解析目标目录真实路径失败 {}: {e}", dir.display()))?;
+    if dir_real.strip_prefix(&root_real).is_err() {
+        return Err(format!(
+            "目标目录越出实例目录: {} ({} -> {})",
+            dir.display(),
+            root_real.display(),
+            dir_real.display()
+        ));
+    }
+    Ok(())
+}
+
+/// CF `filename` 是外部输入：先按**独立文件名**校验再拼 `mods/`。
+///
+/// 只校验拼好的 `mods/{filename}` 不够：`C:/escape.jar` 拼出来仍含盘符段，
+/// `Path::join` 会把它当绝对路径而整个替换掉目标根。
+fn cf_mod_rel(filename: &str) -> Option<String> {
+    crate::services::modpack_manifest::is_safe_rel_path(filename)
+        .then(|| format!("mods/{filename}"))
 }
 
 /// zip 条目名的大小写不敏感前缀匹配（打包工具决定目录名大小写）。
@@ -4615,6 +4652,13 @@ pub(crate) async fn run_modpack_pipeline(
                         }
                         let rel = f.path.clone();
                         let dest = modpack_target_path(&gd_g, &vdn_g, version_isolation, &rel);
+                        if let Err(e) = ensure_dir_within_root(
+                            &modpack_root(&gd_g, &vdn_g, version_isolation),
+                            dest.parent().unwrap_or(&dest),
+                        ) {
+                            tracing::warn!(path = %rel, error = %e, "整合包下载目标越出实例目录，已跳过");
+                            return None;
+                        }
                         let (url, headers) = mirror_mod_url(url, cf_api_key, &plan);
                         Some((
                             crate::services::install_service::DownloadTarget::new(url, dest)
@@ -4687,8 +4731,16 @@ pub(crate) async fn run_modpack_pipeline(
                             .unwrap_or("mod.jar")
                             .to_string()
                     });
-                    let rel = format!("mods/{filename}");
+                    let Some(rel) = cf_mod_rel(&filename) else {
+                        tracing::warn!(file = %filename, "CurseForge 文件名非法，已跳过");
+                        missing += 1;
+                        continue;
+                    };
                     let dest = modpack_target_path(&gd_g, &vdn_g, version_isolation, &rel);
+                    ensure_dir_within_root(
+                        &modpack_root(&gd_g, &vdn_g, version_isolation),
+                        dest.parent().unwrap_or(&dest),
+                    )?;
                     let (download_url, headers) =
                         mirror_mod_url(download_url.to_string(), cf_api_key, &plan);
                     files.push(
@@ -4789,6 +4841,13 @@ pub(crate) async fn run_modpack_pipeline(
                         }
                         let rel = f.path.clone();
                         let dest = modpack_target_path(&gd_g, &vdn_g, version_isolation, &rel);
+                        if let Err(e) = ensure_dir_within_root(
+                            &modpack_root(&gd_g, &vdn_g, version_isolation),
+                            dest.parent().unwrap_or(&dest),
+                        ) {
+                            tracing::warn!(path = %rel, error = %e, "整合包下载目标越出实例目录，已跳过");
+                            continue;
+                        }
                         let (u, h) = mirror_mod_url(url.to_string(), cf_api_key, &plan);
                         files.push(
                             crate::services::install_service::DownloadTarget::new(u, dest)
@@ -4837,8 +4896,16 @@ pub(crate) async fn run_modpack_pipeline(
                                 .unwrap_or("mod.jar")
                                 .to_string()
                         });
-                        let rel = format!("mods/{filename}");
+                        let Some(rel) = cf_mod_rel(&filename) else {
+                            tracing::warn!(file = %filename, "CurseForge 文件名非法，已跳过");
+                            missing += 1;
+                            continue;
+                        };
                         let dest = modpack_target_path(&gd_g, &vdn_g, version_isolation, &rel);
+                        ensure_dir_within_root(
+                            &modpack_root(&gd_g, &vdn_g, version_isolation),
+                            dest.parent().unwrap_or(&dest),
+                        )?;
                         let (download_url, headers) =
                             mirror_mod_url(download_url.to_string(), cf_api_key, &plan);
                         files.push(
@@ -5025,12 +5092,14 @@ fn release_qml_overrides(
         .into_owned();
     let file = std::fs::File::open(zip_path).map_err(|e| format!("打开整合包失败: {e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("读取整合包失败: {e}"))?;
+    // 第一遍只校验条目名。任何非法路径都必须在写盘前失败：边校验边写会让
+    // 前面已释放的文件留在共享 overrides 目录里（半套配置，且失败后无人清理）。
+    let mut items: Vec<(usize, String)> = Vec::new();
     for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("读取整合包条目失败: {e}"))?;
         // zip 9：`name()` 返回 `ZipResult<Cow<str>>`（8 之前直接是 &str）
-        let name = entry
+        let name = archive
+            .by_index(i)
+            .map_err(|e| format!("读取整合包条目失败: {e}"))?
             .name()
             .map_err(|e| format!("读取整合包条目名失败: {e}"))?
             .to_string();
@@ -5039,6 +5108,13 @@ fn release_qml_overrides(
         };
         if rel.is_empty() {
             continue;
+        }
+        // 条目名来自包作者，可含 `..`/前导 `/`/盘符：必须在拼目标路径前拦下，
+        // 否则 `overrides/../../x` 会写出实例目录（zip-slip，同 core issue #12）。
+        // 目录条目带尾随分隔符，校验前去掉。
+        let rel = rel.trim_end_matches(['/', '\\']);
+        if !crate::services::modpack_manifest::is_safe_rel_path(rel) {
+            return Err(format!("整合包覆盖文件路径非法: {name}"));
         }
         // 只允许根级 `overrides/qomicex.json`（且会走下面的白名单过滤）。
         // 包内嵌套的同名文件（如 `overrides/versions/Other/qomicex.json`）不得
@@ -5050,6 +5126,14 @@ fn release_qml_overrides(
         {
             continue;
         }
+        items.push((i, rel.to_string()));
+    }
+
+    let root = modpack_root(&game_dir, version_dir_name, version_isolation);
+    for (i, rel) in items {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取整合包条目失败: {e}"))?;
         // 实例独立配置固定落在版本目录（即使实例未开启版本隔离）：读取/写入
         // 都以 `{gameDir}/versions/{name}/qomicex.json` 为准，不能让它散落到
         // 共享的游戏根目录（会被其他实例误认，也偏离约定路径）。
@@ -5072,22 +5156,23 @@ fn release_qml_overrides(
                 .ok_or_else(|| format!("非法实例名: {version_dir_name}"))?
                 .join(instance_config::CONFIG_FILE);
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
+                ensure_dir_within_root(Path::new(&game_dir), parent)?;
             }
             instance_config::merge_imported(&game_dir, version_dir_name, &map)
                 .map_err(|e| format!("写入实例配置失败 {}: {e}", dest.display()))?;
             continue;
         }
-        let dest = modpack_target_path(&game_dir, version_dir_name, version_isolation, rel);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&dest)
-                .map_err(|e| format!("创建目录失败 {}: {e}", dest.display()))?;
+        let dest = modpack_target_path(&game_dir, version_dir_name, version_isolation, &rel);
+        let is_dir = entry.is_dir();
+        // 目录条目校验目标本身（并创建），文件条目校验其父目录。
+        let dir_to_check = if is_dir {
+            &dest
+        } else {
+            dest.parent().unwrap_or(&dest)
+        };
+        ensure_dir_within_root(&root, dir_to_check)?;
+        if is_dir {
             continue;
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
         }
         let mut out = std::fs::File::create(&dest)
             .map_err(|e| format!("创建文件失败 {}: {e}", dest.display()))?;
@@ -5185,6 +5270,10 @@ pub(crate) fn parse_modrinth_index(
             if path.is_empty() || url.is_empty() {
                 continue;
             }
+            // 清单路径是外部输入，非法条目直接丢弃，不进入下载目标（zip-slip）。
+            if !crate::services::modpack_manifest::is_safe_rel_path(&path) {
+                continue;
+            }
             let sha1 = f
                 .get("hashes")
                 .and_then(|h| h.get("sha1"))
@@ -5246,6 +5335,10 @@ fn parse_qmodpack_index(zip_path: &Path) -> Result<ParsedModpack, String> {
                 .and_then(|p| p.as_str())
                 .unwrap_or_default()
                 .to_string();
+            // 清单路径同属外部输入：非法条目整条丢弃（zip-slip）。
+            if !crate::services::modpack_manifest::is_safe_rel_path(&path) {
+                continue;
+            }
             let size = f.get("size").and_then(|s| s.as_i64());
             let sha1 = f
                 .get("sha1")
@@ -5969,10 +6062,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        apply_optional_selection, cf_placeholder_path, is_multimc_zip, is_updatable_origin,
-        modpack_target_path, parse_curseforge_manifest, parse_local_pack_file, read_qml_isolation,
-        release_qml_overrides, resolve_effective_game_version, ModpackInstallRequest,
-        ModpackOptionalFile, ParsedModpack,
+        apply_optional_selection, cf_mod_rel, cf_placeholder_path, is_multimc_zip,
+        is_updatable_origin, modpack_target_path, parse_curseforge_manifest, parse_local_pack_file,
+        parse_qmodpack_index, read_qml_isolation, release_qml_overrides,
+        resolve_effective_game_version, ModpackInstallRequest, ModpackOptionalFile, ParsedModpack,
     };
 
     /// issue #301 复盘回归：失败安装留下的实例记录必须能被同包重装/重试复用，
@@ -6310,6 +6403,192 @@ mod tests {
         );
         // 导入前可先读包内隔离意图，保证「实例记录」与「overrides 解压位置」一致
         assert_eq!(read_qml_isolation(&zip_path), Some(false));
+    }
+
+    /// QML overrides 条目名可含 `..`/盘符/前导分隔符/尾随空格：整包失败，且不得写出实例目录。
+    #[test]
+    fn release_qml_overrides_rejects_path_escape() {
+        for evil in [
+            "overrides/../escape.txt",
+            "overrides/C:/escape.txt",
+            "overrides//escape.txt",
+            "overrides/.. /escape.txt",
+        ] {
+            // 直接在 helper 层断言「被拒绝」：只看 release 的 Err 会把
+            // 写入时的 PermissionDenied 误当成校验生效。
+            let rel = evil.strip_prefix("overrides/").unwrap();
+            assert!(
+                !crate::services::modpack_manifest::is_safe_rel_path(rel),
+                "{evil} 应被 is_safe_rel_path 拒绝"
+            );
+
+            let root = temp_dir("escape");
+            let zip_path = root.join("pack.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            zip.start_file(evil, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"pwned").unwrap();
+            zip.finish().unwrap();
+
+            let game_dir = root.join("game");
+            let res = release_qml_overrides(
+                zip_path.to_str().unwrap(),
+                game_dir.to_str().unwrap(),
+                "v",
+                false,
+            );
+            assert!(res.is_err(), "{evil} 应被拒绝");
+            assert!(!root.join("escape.txt").exists(), "{evil} 写出了实例目录");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// 非法条目出现在合法条目之后：整包失败前不得把前面的合法条目写进共享目录。
+    #[test]
+    fn release_qml_overrides_leaves_no_residue_on_invalid_entry() {
+        let root = temp_dir("residue");
+        let zip_path = root.join("pack.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("overrides/config/ok.toml", opts).unwrap();
+        zip.write_all(b"a=1").unwrap();
+        zip.start_file("overrides/../escape.txt", opts).unwrap();
+        zip.write_all(b"pwned").unwrap();
+        zip.finish().unwrap();
+
+        let game_dir = root.join("game");
+        let res = release_qml_overrides(
+            zip_path.to_str().unwrap(),
+            game_dir.to_str().unwrap(),
+            "v",
+            false,
+        );
+        assert!(res.is_err());
+        assert!(
+            !game_dir.join("config/ok.toml").exists(),
+            "校验必须在写盘前完成，不能留下半套 overrides"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 实例内已存在的 symlink/junction 父目录会把写入重定向到实例外：必须拒绝。
+    #[test]
+    fn release_qml_overrides_rejects_symlinked_parent_dir() {
+        let root = temp_dir("symlink-parent");
+        let game_dir = root.join("game");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        if !link_dir(&outside, &game_dir.join("config")) {
+            eprintln!("跳过：当前环境无法创建目录链接");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+
+        let zip_path = root.join("pack.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file(
+            "overrides/config/steal.txt",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"pwned").unwrap();
+        zip.finish().unwrap();
+
+        let res = release_qml_overrides(
+            zip_path.to_str().unwrap(),
+            game_dir.to_str().unwrap(),
+            "v",
+            false,
+        );
+        assert!(res.is_err(), "符号链接父目录应被拒绝");
+        assert!(!outside.join("steal.txt").exists(), "写入被重定向到实例外");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 建目录链接：Unix 用 symlink，Windows 依次尝试 symlink 与 junction（均需权限）。
+    fn link_dir(target: &std::path::Path, link: &std::path::Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+                return true;
+            }
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }
+    }
+
+    /// CF `filename` 先按独立文件名校验再拼 `mods/`：盘符/上跳一律拒绝。
+    #[test]
+    fn cf_mod_rel_rejects_unsafe_filename() {
+        assert_eq!(
+            cf_mod_rel("sodium.jar"),
+            Some("mods/sodium.jar".to_string())
+        );
+        assert_eq!(cf_mod_rel("C:/escape.jar"), None);
+        assert_eq!(cf_mod_rel("..\\escape.jar"), None);
+        assert_eq!(cf_mod_rel("../escape.jar"), None);
+        assert_eq!(cf_mod_rel("/escape.jar"), None);
+    }
+
+    /// zip 里的 symlink 条目按内容落盘为普通文件，不建链接。
+    #[test]
+    fn release_qml_overrides_writes_symlink_entry_as_regular_file() {
+        let root = temp_dir("symlink");
+        let zip_path = root.join("pack.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o120777);
+        zip.start_file("overrides/config/link.txt", opts).unwrap();
+        zip.write_all(b"../etc/passwd").unwrap();
+        zip.finish().unwrap();
+
+        let game_dir = root.join("game");
+        release_qml_overrides(
+            zip_path.to_str().unwrap(),
+            game_dir.to_str().unwrap(),
+            "v",
+            false,
+        )
+        .unwrap();
+        let dest = game_dir.join("config/link.txt");
+        assert!(std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_file());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "../etc/passwd");
+    }
+
+    /// qmodpack.index.json 的 files[].path 是外部输入：非法路径条目丢弃。
+    #[test]
+    fn parse_qmodpack_index_drops_unsafe_paths() {
+        let root = temp_dir("qml-index");
+        let zip_path = root.join("pack.qmodpack");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file(
+            "qmodpack.index.json",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(
+            br#"{"gameVersion":"1.20.1","loader":"fabric","loaderVersion":"0.15.0","files":[
+                {"source":"modrinth","path":"../x.jar","downloads":["https://example.invalid/x.jar"]},
+                {"source":"modrinth","path":"mods/ok.jar","downloads":["https://example.invalid/ok.jar"]}
+            ]}"#,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+
+        let pack = parse_qmodpack_index(&zip_path).unwrap();
+        assert_eq!(pack.files.len(), 1);
+        assert_eq!(pack.files[0].path, "mods/ok.jar");
     }
 
     /// modpack_target_path：隔离/非隔离目标路径。
