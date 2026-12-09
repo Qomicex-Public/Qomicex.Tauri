@@ -256,20 +256,21 @@ impl AccountService {
         Ok(self.load().await?.into_iter().find(|a| a.is_default))
     }
 
-    /// 按访问令牌反查账号：validate / invalidate 只拿到令牌，得靠它找到令牌
-    /// 所属的认证服务器。
+    /// 按访问令牌反查账号。可能命中多个：同一令牌被不同服务器的账户共用时，
+    /// 调用方需自行判断归属是否明确。
     ///
-    /// 精确匹配、不做 trim：实际发送的令牌必须原样比较。空令牌返回 `None`，
+    /// 精确匹配、不做 trim：实际发送的令牌必须原样比较。空令牌返回空表，
     /// 免得上游没给令牌时命中同样空令牌的残留账号。
-    pub async fn find_by_access_token(&self, token: &str) -> ApiResult<Option<StoredAccount>> {
+    pub async fn find_by_access_token(&self, token: &str) -> ApiResult<Vec<StoredAccount>> {
         if token.is_empty() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         Ok(self
             .load()
             .await?
             .into_iter()
-            .find(|a| a.access_token == token))
+            .filter(|a| a.access_token == token)
+            .collect())
     }
 
     /// 设为默认：清掉其他账号的 IsDefault（源 `SetDefaultAsync`；uuid 不存在则空操作）。
@@ -622,13 +623,7 @@ mod tests {
     async fn find_by_access_token_matches_exactly() {
         let dir = std::env::temp_dir().join(format!("qenc-accounts-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let service = AccountService {
-            file_path: dir.join("accounts.dat"),
-            lock: Mutex::new(Inner {
-                cache: None,
-                accounts_were_lost: false,
-            }),
-        };
+        let service = AccountService::for_test(dir.join("accounts.dat"));
 
         let mut stored = account("Yggdrasil");
         stored.access_token = "token-a".to_string();
@@ -638,13 +633,14 @@ mod tests {
             .unwrap();
 
         let hit = service.find_by_access_token("token-a").await.unwrap();
-        assert_eq!(hit.map(|a| a.access_token), Some("token-a".to_string()));
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].access_token, "token-a");
         assert!(service
             .find_by_access_token("token")
             .await
             .unwrap()
-            .is_none());
-        assert!(service.find_by_access_token("").await.unwrap().is_none());
+            .is_empty());
+        assert!(service.find_by_access_token("").await.unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
