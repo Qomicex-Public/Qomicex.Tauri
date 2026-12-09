@@ -1838,44 +1838,25 @@ const COLD_START_TIMEOUT: Duration = Duration::from_secs(180);
 /// `resume_existing` 只比「记录的大小 == 磁盘大小」时，同尺寸坏字节会被当成完成；
 /// 有 SHA-1 时必须重新算一遍，否则安装会带着损坏的库继续。
 fn staged_file_matches_target(path: &std::path::Path, target: &DownloadTarget) -> bool {
-    use sha1::Digest;
-    use std::io::Read;
-
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
     if !meta.is_file() {
         return false;
     }
-    if let Some(expected) = target.expected_size {
-        if meta.len() != expected {
-            return false;
-        }
-    }
-    let Some(expected_sha1) = target.sha1.as_deref() else {
-        return true;
+
+    // 清单里确实有没带 SHA-1 的条目，空哈希只能退回比大小，不能当校验失败。
+    let Some(expected_sha1) = target.sha1.as_deref().filter(|s| !s.is_empty()) else {
+        return target
+            .expected_size
+            .is_none_or(|expected| meta.len() == expected);
     };
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut reader = std::io::BufReader::new(file);
-    let mut hasher = sha1::Sha1::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let Ok(n) = reader.read(&mut buf) else {
-            return false;
-        };
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let actual: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    actual.eq_ignore_ascii_case(expected_sha1)
+
+    qomicex_core::util::file_helper::validate_file_hash_with_size(
+        &path.to_string_lossy(),
+        expected_sha1,
+        target.expected_size,
+    )
 }
 
 /// 目标文件已落盘且与清单的 size/sha1 一致，可跳过重复下载。

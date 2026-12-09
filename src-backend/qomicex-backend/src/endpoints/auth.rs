@@ -356,39 +356,22 @@ async fn microsoft_info(
     State(state): State<SharedState>,
     Json(req): Json<MicrosoftInfoRequest>,
 ) -> ApiResult<Json<StoredAccount>> {
-    let resp = state
-        .http_client
-        .get("https://api.minecraftservices.com/minecraft/profile")
-        .bearer_auth(&req.access_token)
-        .send()
-        .await
-        .map_err(|e| ApiError::upstream(e.to_string()))?;
-    if !resp.status().is_success() {
-        return Err(ApiError::bad_request(
+    // 复用 core 的 profile 请求与解析：非 2xx / 无 id/name → Ok(None) → 该账户无 MC。
+    let (uuid, name) = qomicex_core::services::auth::microsoft::fetch_minecraft_profile(
+        &state.http_client,
+        &req.access_token,
+    )
+    .await
+    .map_err(ApiError::upstream)?
+    .ok_or_else(|| {
+        ApiError::bad_request(
             "NO_MINECRAFT_PROFILE",
             "This Microsoft account has no linked Minecraft profile",
-        ));
-    }
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| ApiError::upstream(e.to_string()))?;
-    let doc: serde_json::Value =
-        serde_json::from_str(&body).map_err(|e| ApiError::internal(e.to_string()))?;
-    let uuid = doc.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    if uuid.is_empty() {
-        return Err(ApiError::bad_request(
-            "NO_MINECRAFT_PROFILE",
-            "This Microsoft account has no linked Minecraft profile",
-        ));
-    }
+        )
+    })?;
     let mut stored = StoredAccount {
-        name: doc
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        uuid: uuid.to_string(),
+        name,
+        uuid,
         token: req.access_token.clone(),
         access_token: req.access_token,
         refresh_token: req.refresh_token.clone().unwrap_or_default(),
