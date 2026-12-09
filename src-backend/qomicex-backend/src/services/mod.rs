@@ -4,6 +4,7 @@
 pub mod account;
 pub mod archive;
 pub mod auto_memory;
+pub mod compat_libraries;
 pub mod crash_watcher;
 pub mod crypt;
 pub mod curseforge_fetch;
