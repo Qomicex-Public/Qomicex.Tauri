@@ -497,6 +497,19 @@ pub(crate) fn extract_cf_loaders(
     mod_loader: Option<i64>,
 ) -> Vec<String> {
     let mut loaders = Vec::new();
+    // modLoader 指定的 loader 排第一：前端按 loaders[0] 决定显示与安装，
+    // 不能被 gameVersions 里的其它标签挤掉。
+    if let Some(s) = match mod_loader {
+        Some(1) => Some("forge"),
+        Some(2) => Some("cauldron"),
+        Some(3) => Some("liteloader"),
+        Some(4) => Some("fabric"),
+        Some(5) => Some("quilt"),
+        Some(6) => Some("neoforge"),
+        _ => None,
+    } {
+        loaders.push(s.to_string());
+    }
     if let Some(gvs) = game_versions {
         for gv in gvs {
             if let Some(s) = gv.as_str() {
@@ -504,25 +517,13 @@ pub(crate) fn extract_cf_loaders(
                 if matches!(
                     lower.as_str(),
                     "forge" | "fabric" | "quilt" | "neoforge" | "liteloader"
-                ) {
+                ) && !loaders.contains(&lower)
+                {
                     loaders.push(lower);
                 }
             }
         }
     }
-    let ml = match mod_loader {
-        Some(1) => Some("forge"),
-        Some(3) => Some("liteloader"),
-        Some(4) => Some("fabric"),
-        Some(5) => Some("quilt"),
-        Some(6) => Some("neoforge"),
-        _ => None,
-    };
-    if let Some(s) = ml {
-        loaders.push(s.to_string());
-    }
-    loaders.sort();
-    loaders.dedup();
     loaders
 }
 
@@ -653,11 +654,25 @@ mod tests {
 
     #[test]
     fn extract_cf_loaders_dedupes_game_version_tags() {
+        // 无 modLoader 时按 gameVersions 输入顺序，不排序。
         let l = loaders_of(&["1.20.1", "Fabric", "Quilt", "NeoForge", "Forge"], None);
-        assert_eq!(l, vec!["fabric", "forge", "neoforge", "quilt"]);
+        assert_eq!(l, vec!["fabric", "quilt", "neoforge", "forge"]);
 
         // 同源重复：gameVersions 与 modLoader 同时给出 fabric 也只保留一份。
         assert_eq!(loaders_of(&["1.20.1", "Fabric"], Some(4)), vec!["fabric"]);
+    }
+
+    #[test]
+    fn extract_cf_loaders_puts_mod_loader_first() {
+        // modLoader 指定的 loader 必须排第一，否则前端 loaders[0] 会显示/安装错 loader。
+        assert_eq!(
+            loaders_of(&["1.20.1", "Fabric"], Some(1)),
+            vec!["forge", "fabric"]
+        );
+        assert_eq!(
+            loaders_of(&["1.20.1", "NeoForge", "Fabric"], Some(4)),
+            vec!["fabric", "neoforge"]
+        );
     }
 
     #[test]
@@ -665,7 +680,7 @@ mod tests {
         // CurseForge modLoader: 1=Forge 2=Cauldron 3=LiteLoader 4=Fabric 5=Quilt 6=NeoForge
         let cases: [(Option<i64>, Vec<&str>); 6] = [
             (Some(1), vec!["forge"]),
-            (Some(2), vec![]),
+            (Some(2), vec!["cauldron"]),
             (Some(3), vec!["liteloader"]),
             (Some(4), vec!["fabric"]),
             (Some(5), vec!["quilt"]),

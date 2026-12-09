@@ -3900,7 +3900,7 @@ mod favorites_tests {
     }
 
     /// CurseForge 文件 → 版本 DTO 的 loader 列表：沿用 `curseforge_fetch` 的
-    /// 单份映射（枚举 2=Cauldron 不映射），且同源重复只保留一份。
+    /// 单份映射（枚举 2=Cauldron），modLoader 指定的 loader 排第一，其余按输入顺序去重。
     #[test]
     fn cf_file_to_version_dto_dedupes_loaders() {
         let file = serde_json::json!({
@@ -3911,7 +3911,7 @@ mod favorites_tests {
         });
         assert_eq!(
             cf_file_to_version_dto(&file).loaders,
-            vec!["fabric", "forge", "neoforge", "quilt"]
+            vec!["fabric", "quilt", "neoforge", "forge"]
         );
         let cauldron = serde_json::json!({
             "id": 2,
@@ -3919,7 +3919,7 @@ mod favorites_tests {
             "gameVersions": ["1.7.10"],
             "modLoader": 2,
         });
-        assert!(cf_file_to_version_dto(&cauldron).loaders.is_empty());
+        assert_eq!(cf_file_to_version_dto(&cauldron).loaders, vec!["cauldron"]);
     }
 
     /// 收藏夹错误 → HTTP 状态映射：名称非法 / 重名 → 400，不存在 → 404，
