@@ -215,6 +215,19 @@ impl AccountService {
         })
     }
 
+    /// 测试用：直接指定账号文件，避免为隔离存储改进程级 `QOMICEX_HOME`
+    /// （plugin / instance 等不持 `ENV_LOCK` 的测试会并发读它，改了会互相串扰）。
+    #[cfg(test)]
+    pub(crate) fn for_test(file_path: PathBuf) -> Self {
+        Self {
+            file_path,
+            lock: Mutex::new(Inner {
+                cache: None,
+                accounts_were_lost: false,
+            }),
+        }
+    }
+
     /// 列出全部账号（源 `GetAccountsAsync`）。返回 AccountInfo 列表。
     pub async fn get_accounts(&self) -> ApiResult<Vec<AccountInfo>> {
         Ok(self
@@ -241,6 +254,23 @@ impl AccountService {
     /// 取默认账号（源 `GetDefaultAsync`）。
     pub async fn get_default(&self) -> ApiResult<Option<StoredAccount>> {
         Ok(self.load().await?.into_iter().find(|a| a.is_default))
+    }
+
+    /// 按访问令牌反查账号。可能命中多个：同一令牌被不同服务器的账户共用时，
+    /// 调用方需自行判断归属是否明确。
+    ///
+    /// 精确匹配、不做 trim：实际发送的令牌必须原样比较。空令牌返回空表，
+    /// 免得上游没给令牌时命中同样空令牌的残留账号。
+    pub async fn find_by_access_token(&self, token: &str) -> ApiResult<Vec<StoredAccount>> {
+        if token.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .load()
+            .await?
+            .into_iter()
+            .filter(|a| a.access_token == token)
+            .collect())
     }
 
     /// 设为默认：清掉其他账号的 IsDefault（源 `SetDefaultAsync`；uuid 不存在则空操作）。
@@ -585,6 +615,32 @@ mod tests {
         assert!(!lost);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].access_token, "access-token-should-not-leak");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn find_by_access_token_matches_exactly() {
+        let dir = std::env::temp_dir().join(format!("qenc-accounts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = AccountService::for_test(dir.join("accounts.dat"));
+
+        let mut stored = account("Yggdrasil");
+        stored.access_token = "token-a".to_string();
+        service
+            .write_file(std::slice::from_ref(&stored))
+            .await
+            .unwrap();
+
+        let hit = service.find_by_access_token("token-a").await.unwrap();
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].access_token, "token-a");
+        assert!(service
+            .find_by_access_token("token")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(service.find_by_access_token("").await.unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
