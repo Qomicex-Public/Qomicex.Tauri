@@ -22,6 +22,7 @@ use qomicex_core::models::installer::ModLoaderType;
 use qomicex_core::models::java::JavaSearchMode;
 use qomicex_core::models::launch::{JavaOptions, LaunchOptions};
 use qomicex_core::models::version_metadata::{CompleteVersionMetadata, JavaVersion};
+use qomicex_core::services::launch::process::split_command_line;
 use qomicex_downloader::{DownloadEvent, DownloadTask, TaskId, TaskState};
 
 use crate::endpoints::java;
@@ -1348,16 +1349,8 @@ async fn launch_instance(
                     java_path: selected_java_path,
                     max_memory_mb: max_memory,
                     extra_jvm_args: {
-                        let mut args: Vec<String> = jvm_args
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .map(|s| {
-                                s.split(' ')
-                                    .filter(|t| !t.is_empty())
-                                    .map(String::from)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                        let mut args: Vec<String> =
+                            jvm_args.as_deref().map(split_command_line).unwrap_or_default();
                         crate::endpoints::local_yggdrasil::merge_launch_args(
                             &mut args,
                             &authlib_jvm_args,

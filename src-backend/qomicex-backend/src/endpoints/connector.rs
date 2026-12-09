@@ -30,6 +30,7 @@ use qomicex_connector::guest::scaffolding_guest::ScaffoldingGuest;
 use qomicex_connector::models::player::PlayerKind;
 use qomicex_connector::protocols::DelegateProtocol;
 use qomicex_connector::util::CancellationToken;
+use qomicex_core::services::launch::process::split_command_line;
 
 use crate::endpoints::skin::SkinService;
 use crate::error::{ApiError, ApiResult};
@@ -2579,13 +2580,8 @@ fn build_launch_options(
             extra_jvm_args: {
                 let mut args: Vec<String> = instance
                     .jvm_args
-                    .clone()
-                    .map(|s| {
-                        s.split(' ')
-                            .filter(|t| !t.is_empty())
-                            .map(String::from)
-                            .collect()
-                    })
+                    .as_deref()
+                    .map(split_command_line)
                     .unwrap_or_default();
                 crate::endpoints::local_yggdrasil::merge_launch_args(&mut args, agent_jvm_args);
                 // 与普通启动一致：实例设置里的 GC 同样作用于联机建房。

@@ -32,6 +32,7 @@ use qomicex_core::core::GameCore;
 use qomicex_core::models::installer::ModLoaderType;
 use qomicex_core::util::murmurhash2::curse_forge_fingerprint;
 use serde::Serialize;
+#[cfg(test)]
 use sha1::{Digest, Sha1};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -672,36 +673,9 @@ fn sha1_hex(data: &[u8]) -> String {
 
 /// 流式计算文件 SHA-1 的小写十六进制串。
 ///
-/// 与 `Sha1::digest(fs::read(path))` 等价，但不把整个 jar 读进堆：
-/// 整合包导出的反查阶段要哈希几百个 mod，单个动辄几 MB，整包读会让峰值内存
-/// 跟着最大的 mod 线性涨。`sha1` 0.10 在 x86/x86_64 上默认走 SHA-NI
-/// （`compress/x86.rs` + cpufeatures 运行时分发，实测 ~2.2 GB/s，
-/// 软件实现 ~724 MB/s），哈希本身几乎免费，所以瓶颈是读盘与分配 ——
-/// 用固定缓冲喂 `update` 才能让硬件路径真正吃到带宽。
-///
-/// `pub(crate)`：整合包更新清单（`services/modpack_manifest.rs`，issue #118）
-/// 复用同一实现，避免第二份哈希代码漂移。
-pub(crate) fn sha1_file_hex(path: &std::path::Path) -> std::io::Result<String> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha1::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
-            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(40);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
-    }
-    Ok(out)
-}
+/// 实现已收敛到 `qomicex_core::util::file_helper::sha1_file_hex`（64KiB 流式）；
+/// 这里保留同名导出，整合包导出/更新清单的调用点不变。
+pub(crate) use qomicex_core::util::file_helper::sha1_file_hex;
 
 async fn mr_reverse_lookup<P: FnMut(ExportProgress)>(
     core: &Arc<GameCore>,
