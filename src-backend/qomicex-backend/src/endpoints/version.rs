@@ -16,8 +16,10 @@
 //! - `/versions/{name}` 及子路由通过 axum 静态路由优先匹配，与较长的
 //!   `/latest`/`/installed`/`/remote`/`/scan` 无冲突。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::routing::{get, post};
@@ -39,9 +41,20 @@ use crate::util::pcl_icon::resolve_pcl_icon;
 /// 钳位上限是为避免几十个实例时线程风暴（低配机械盘上并发的边际收益会趋零）。
 const MAX_SCAN_WORKERS: usize = 6;
 
-/// 扫描串行化。两次扫描重叠时，先启动的扫描可能后完成并把旧 `game_version`
-/// 写回实例；持锁到 `scan_impl` 结束可保证先到先应用、后到后应用。
-static SCAN_LOCK: Mutex<()> = Mutex::new(());
+/// 扫描发起序号：越晚发起的扫描序号越大。
+static SCAN_SEQ: AtomicU64 = AtomicU64::new(0);
+/// game_dir → 已应用实例修复的扫描序号。只保护修复应用，不覆盖扫描与探测。
+static SCAN_APPLIED: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 登记并判断本次扫描是否有资格应用实例修复：序号不大于已应用序号即视为旧扫描。
+fn claim_scan_apply(applied: &mut HashMap<String, u64>, game_dir: &str, seq: u64) -> bool {
+    if applied.get(game_dir).is_some_and(|last| seq <= *last) {
+        return false;
+    }
+    applied.insert(game_dir.to_string(), seq);
+    true
+}
 
 // =====================================================================
 // DTO
@@ -217,7 +230,7 @@ fn scan_impl(
     full_mode: bool,
     skip_jar: bool,
 ) -> ApiResult<Json<ScanVersionsResponse>> {
-    let _scan_guard = SCAN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let scan_seq = SCAN_SEQ.fetch_add(1, Ordering::SeqCst);
     // 相对路径按主目录展开（不是 cwd —— macOS GUI 启动时 cwd 是 `/`）。
     let (abs_dir, path_source) = crate::settings::resolve_game_dir(game_dir);
     let versions_dir = abs_dir.join("versions");
@@ -337,8 +350,18 @@ fn scan_impl(
         // 用**解析后**的绝对路径比较：调用方可能传相对 gameDir，而实例里存的
         // 是绝对路径，直接拿原串比会一个都匹配不上，修复静默失效。
         let resolved_game_dir = abs_dir.to_string_lossy();
-        fix_instance_game_versions(&state.instance, &result, &resolved_game_dir);
-        fix_instance_loaders(&state.instance, &result, &resolved_game_dir);
+        // 只串行化修复应用：扫描与 jar 探测保持并行，fast 不再等 full 的磁盘 I/O。
+        let mut applied = SCAN_APPLIED.lock().unwrap_or_else(|p| p.into_inner());
+        if claim_scan_apply(&mut applied, &resolved_game_dir, scan_seq) {
+            fix_instance_game_versions(&state.instance, &result, &resolved_game_dir);
+            fix_instance_loaders(&state.instance, &result, &resolved_game_dir);
+        } else {
+            tracing::debug!(
+                game_dir = %resolved_game_dir,
+                seq = scan_seq,
+                "scan: newer scan already applied instance fix, skip"
+            );
+        }
     }
 
     Ok(Json(ScanVersionsResponse {
@@ -896,11 +919,12 @@ fn fix_instance_loaders(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_game_version_fix, effective_jar_path, fix_instance_game_versions,
+        apply_game_version_fix, claim_scan_apply, effective_jar_path, fix_instance_game_versions,
         resolve_game_version, ScannedVersionEntry,
     };
     use crate::services::instance::GameInstance;
     use crate::services::instance::InstanceService;
+    use std::collections::HashMap;
     use std::io::Write as _;
     use std::path::PathBuf;
 
@@ -933,6 +957,17 @@ mod tests {
         inst.game_version = game_version.to_string();
         inst.game_dir = game_dir.to_string();
         inst
+    }
+
+    #[test]
+    fn stale_scan_does_not_apply_instance_fix() {
+        let mut applied = HashMap::new();
+        assert!(claim_scan_apply(&mut applied, "mc", 1));
+        assert!(claim_scan_apply(&mut applied, "mc", 2));
+        assert!(!claim_scan_apply(&mut applied, "mc", 1));
+        assert_eq!(applied.get("mc"), Some(&2));
+        // 不同 game_dir 的序号互不影响。
+        assert!(claim_scan_apply(&mut applied, "other", 1));
     }
 
     /// Issue #85：Corrupted 条目的 game_version 是目录名占位（= 实例名 = 整合包名），
