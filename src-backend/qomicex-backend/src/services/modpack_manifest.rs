@@ -201,9 +201,17 @@ pub fn is_safe_rel_path(rel: &str) -> bool {
         return false;
     }
     // 逐段检查：任何 `..` 段即拒绝（`a/../b` 也不放行，宁可保守）。
-    normalized
-        .split('/')
-        .all(|seg| !seg.is_empty() && seg != ".." && seg != ".")
+    normalized.split('/').all(is_safe_segment)
+}
+
+/// 单个路径段是否安全。
+///
+/// Windows 打开文件时会静默截掉段尾的空格与点（`.. ` → `..`、`foo.` → `foo`），
+/// 只比对字面 `..`/`.` 会漏掉 `.. `、`. ` 这类越界写法。因此段尾带空格或点、
+/// 或截断后为空、或整段就是 `.`/`..`（截断后为空已覆盖）一律拒绝。
+fn is_safe_segment(seg: &str) -> bool {
+    let stem = seg.trim_end_matches([' ', '.']);
+    !stem.is_empty() && stem == seg
 }
 
 /// 该相对路径是否属于「永不触碰」的范围（存档）。
@@ -416,6 +424,14 @@ mod tests {
         assert!(!is_safe_rel_path("mods/../../etc/passwd"));
         assert!(!is_safe_rel_path("mods/./x.jar"));
         assert!(!is_safe_rel_path(""));
+
+        // Windows 去尾空格/点后逃逸：`.. ` 等价 `..`、`foo.` 等价 `foo`
+        assert!(!is_safe_rel_path(".. "));
+        assert!(!is_safe_rel_path(". "));
+        assert!(!is_safe_rel_path("foo."));
+        assert!(!is_safe_rel_path("foo "));
+        assert!(!is_safe_rel_path("mods/.. /x.jar"));
+        assert!(is_safe_rel_path("foo/bar.jar"));
     }
 
     /// 回归：绝对路径判定必须在归一化之前。
