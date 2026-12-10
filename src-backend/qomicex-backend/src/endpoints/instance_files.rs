@@ -2948,13 +2948,15 @@ async fn options_list(
         .get_by_id(&id)
         .ok_or_else(|| instance_not_found(&id))?;
     let language = settings::load_settings().language;
-    let items = crate::services::options::list_options(
+    let items = crate::services::options::create_options(
+        &state.core,
         r.game_dir.to_str().unwrap_or_default(),
         &r.version,
-        r.isolated,
         &inst.game_version,
-        &language,
-    );
+        r.isolated,
+    )
+    .get_option_view_items(&language)
+    .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?;
     Ok(Json(items))
 }
 
@@ -2969,14 +2971,17 @@ async fn options_get(
         .get_by_id(&id)
         .ok_or_else(|| instance_not_found(&id))?;
     let language = settings::load_settings().language;
-    let item = crate::services::options::get_option(
+    let item = crate::services::options::create_options(
+        &state.core,
         r.game_dir.to_str().unwrap_or_default(),
         &r.version,
-        r.isolated,
         &inst.game_version,
-        &language,
-        &name,
+        r.isolated,
     )
+    .get_option_view_items(&language)
+    .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?
+    .into_iter()
+    .find(|item| item.name == name)
     .ok_or_else(|| ApiError::not_found("OPTION_NOT_FOUND", format!("Option '{name}' not found")))?;
     Ok(Json(item))
 }
@@ -2988,14 +2993,38 @@ async fn options_put(
     Json(body): Json<OptionsPutBody>,
 ) -> ApiResult<StatusCode> {
     let r = resolve(&id, &state)?;
-    crate::services::options::set_option(
+    let inst = state
+        .instance
+        .get_by_id(&id)
+        .ok_or_else(|| instance_not_found(&id))?;
+    let options = crate::services::options::create_options(
+        &state.core,
         r.game_dir.to_str().unwrap_or_default(),
         &r.version,
+        &inst.game_version,
         r.isolated,
-        &name,
-        &body.value,
-    )
-    .map_err(|e| ApiError::internal(format!("写入 options.txt 失败: {e}")))?;
+    );
+    let Some(definition) = options
+        .get_definition(&name)
+        .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?
+    else {
+        return Err(ApiError::bad_request(
+            "OPTION_NOT_FOUND",
+            format!("Option '{name}' not found"),
+        ));
+    };
+    if !definition.is_available_in_current_version {
+        return Err(ApiError::bad_request(
+            "OPTION_NOT_AVAILABLE",
+            format!(
+                "Option '{name}' is not available in version '{}'",
+                inst.game_version
+            ),
+        ));
+    }
+    options
+        .set_option(&name, &body.value)
+        .map_err(|e| ApiError::internal(format!("写入 options.txt 失败: {e}")))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
