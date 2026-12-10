@@ -1003,8 +1003,10 @@ async fn host_instance(
                         .version_isolation
                         .unwrap_or_else(crate::settings::get_global_version_isolation);
                     crate::services::options::ensure_lang(
+                        &core,
                         &instance_clone.game_dir,
                         &instance_clone.name,
+                        &instance_clone.game_version,
                         isolation,
                         &game_language,
                     );

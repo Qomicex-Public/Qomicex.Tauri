@@ -1088,6 +1088,7 @@ async fn launch_instance(
     let download_manager = state.download_manager.load_full();
     let game_dir = instance.game_dir.clone();
     let name = instance.name.clone();
+    let game_version = instance.game_version.clone();
     let skip_integrity_check = instance.skip_integrity_check;
     let user_java_path = instance.java_path.clone();
     let jvm_args = instance.jvm_args.clone();
@@ -1290,8 +1291,10 @@ async fn launch_instance(
             // Auto-set the game language on first launch (only when options.txt
             // has no `lang` yet, so in-game language choices are respected).
             crate::services::options::ensure_lang(
+                &core,
                 &game_dir,
                 &name,
+                &game_version,
                 version_isolation,
                 &game_language,
             );
