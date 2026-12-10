@@ -12,6 +12,7 @@ import { getProcessResourceUsage } from '../api/system.ts'
 import { ApiError } from '../api/client.ts'
 import { analyzeCrash } from '../api/crashDiagnostics.ts'
 import { getRuntimes } from '../stores/javaStore.ts'
+import { logWarn } from '../lib/frontendLog.ts'
 import { useMessageBox } from '../components/ui'
 import { useI18n } from '../i18n/index.tsx'
 import { hookable } from '../plugins/hookable.ts'
@@ -20,6 +21,8 @@ import type { LaunchResult, LaunchProgress, CrashDialogState } from '../types/in
 
 export interface JavaCheckInfo {
   path?: string | null
+  /** 纯游戏版本（如 `1.21.11`），只用于界面文案。Java 预检查询要的是
+   * 实例版本目录名，由 `launchInstance` 的 `name` 参数传入。 */
   gameVersion?: string
   gameDir?: string
 }
@@ -225,17 +228,30 @@ export function RunningProvider({ children }: { children: ReactNode }) {
   }
 
   /** 启动前 Java 预检：本地无所需版本时自动下载（进度映射到总进度前 10%）。
-   * 失败不中止启动——交给后端启动链路最终裁决。返回 false 表示启动被取消。 */
-  const ensureJavaForLaunch = useCallback(async (id: string, javaInfo: JavaCheckInfo, seq: number): Promise<boolean> => {
-    if (!javaInfo.gameVersion || !javaInfo.gameDir) return true
+   * 失败不中止启动——交给后端启动链路最终裁决。返回 false 表示启动被取消。
+   * `version` 是实例的版本目录名（如 `1.21.11-Fabric-0.20.1`）：后端按
+   * `versions/<version>/<version>.json` 读要求，传纯游戏版本会查不到文件。 */
+  const ensureJavaForLaunch = useCallback(async (id: string, version: string, javaInfo: JavaCheckInfo, seq: number): Promise<boolean> => {
+    if (!version || !javaInfo.gameDir) return true
     // 用户明确指定了 Java：尊重其选择，只走既有的版本不匹配确认弹窗，不自动下载
     if (javaInfo.path) return true
 
     let required = 0
     try {
-      const req = await getJavaRequirement(javaInfo.gameDir, javaInfo.gameVersion)
+      const req = await getJavaRequirement(javaInfo.gameDir, version)
       required = req.requiredMajorVersion
-    } catch { return true }
+    } catch (e) {
+      // 404 = 版本元数据缺失，无法判定要求：按「无要求」降级放行。后端启动用同一
+      // 份 version JSON，随后会以「版本 JSON 不存在」明确失败，这里重复拦截没有
+      // 信息量；其它错误（网络/后端未就绪）同样交给后端裁决。两种情况都留日志。
+      const missingMetadata = e instanceof ApiError && e.status === 404
+      logWarn(
+        missingMetadata ? 'java.requirement.missing-version-json' : 'java.requirement.lookup-failed',
+        e,
+        { instance: id, version }
+      )
+      return true
+    }
     if (!required) return true
 
     // 与后端 `satisfies` 一致：Java 8 必须恰好 8，更高版本跑不了 1.8 的实例
@@ -312,7 +328,7 @@ export function RunningProvider({ children }: { children: ReactNode }) {
         .then(inst => ({ path: inst.javaPath, gameVersion: inst.gameVersion, gameDir: inst.gameDir }))
         .catch(() => info)
     }
-    if (info && !(await ensureJavaForLaunch(id, info, seq))) {
+    if (info && !(await ensureJavaForLaunch(id, name, info, seq))) {
       setLaunchProgress(null)
       setLaunchingInstanceId(null)
       launchingIdRef.current = null
@@ -323,7 +339,7 @@ export function RunningProvider({ children }: { children: ReactNode }) {
 
     if (info?.path && info.gameVersion && info.gameDir) {
       try {
-        const req = await getJavaRequirement(info.gameDir, info.gameVersion)
+        const req = await getJavaRequirement(info.gameDir, name)
         const rt = getRuntimes().find(r => r.path === info?.path)
         if (rt && rt.versionID < req.requiredMajorVersion) {
           const ok = await confirm(
@@ -341,7 +357,10 @@ export function RunningProvider({ children }: { children: ReactNode }) {
             return { success: false, processId: 0 } as LaunchResult
           }
         }
-      } catch { /* 检查失败不影响启动 */ }
+      } catch (e) {
+        // 版本 JSON 缺失时不阻断启动；后端会以同一路径判定并给出明确失败。
+        logWarn('java.requirement.incompatible-check', e, { instance: id, version: name })
+      }
     }
 
     let result: LaunchResult
