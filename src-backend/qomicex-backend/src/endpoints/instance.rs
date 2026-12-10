@@ -21,7 +21,6 @@ use qomicex_core::models::auth::{AuthMode, AuthOptions};
 use qomicex_core::models::installer::ModLoaderType;
 use qomicex_core::models::java::JavaSearchMode;
 use qomicex_core::models::launch::{JavaOptions, LaunchOptions};
-use qomicex_core::models::version_metadata::{CompleteVersionMetadata, JavaVersion};
 use qomicex_core::util::command_line::split_command_line;
 use qomicex_downloader::{DownloadEvent, DownloadTask, TaskId, TaskState};
 
@@ -2414,8 +2413,9 @@ pub(crate) fn required_java_version(game_dir: &str, version: &str) -> i32 {
     required_java_from_path(&path, game_dir)
 }
 
-/// 选择启动用 Java 路径：用户指定优先，否则按版本 JSON 的 Java 要求自动推荐
-/// （merged_java_runtimes + recommand，与 Java 管理页同一合并列表）。供普通启动与联机建房复用。
+/// 选择启动用 Java 路径：用户指定优先，否则从与手动选择器同源的候选集
+/// （`merged_java_runtimes`：quick 扫描 + 扫描缓存 + 自定义注册 + 下载目录）里，
+/// 按版本 JSON 要求的大版本选"刚好够用"的那个。供普通启动与联机建房复用。
 pub(crate) async fn resolve_java_path(
     core: &Arc<GameCore>,
     game_dir: &str,
@@ -2428,38 +2428,13 @@ pub(crate) async fn resolve_java_path(
     let required_java = required_java_version(game_dir, name);
     let loader_lower = instance_loader(game_dir, name).unwrap_or_default();
     let effective_required = apply_loader_java_requirement(&loader_lower, name, required_java);
-    let metadata = CompleteVersionMetadata {
-        id: name.to_string(),
-        r#type: "release".to_string(),
-        main_class: String::new(),
-        inherits_from: None,
-        jar: None,
-        arguments: None,
-        libraries: Vec::new(),
-        asset_index: None,
-        downloads: None,
-        java_version: Some(JavaVersion {
-            component: "jre-legacy".to_string(),
-            major_version: effective_required,
-        }),
-        minimum_launcher_version: None,
-        release_time: String::new(),
-        time: String::new(),
-    };
-    // merged（Quick 扫描 + 下载目录 + 自定义注册）而非 scan_quick：
-    // 向导/启动前自动下载的 Java 经 add_custom 注册，只在 merged 列表中可见。
-    // 传入 game_dir 才能覆盖 `{gameDir}/runtime` 里的运行时。
-    let java_results =
-        java::merged_java_runtimes(core, JavaSearchMode::Quick, Some(game_dir)).await;
-    if java_results.is_empty() {
-        return Err("未找到可用的 Java 运行时，请在实例设置中指定 Java 路径".to_string());
-    }
-    let recommended = core
-        .java_provider()
-        .recommand(&java_results, &metadata)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(recommended.path)
+    // 候选集必须和 `/java/list`（手动选择器）一致：启动前自动下载的 Java 经
+    // add_custom 注册、用户扫描过的运行时在扫描缓存里，只看 quick 扫描会漏掉它们。
+    // 传 game_dir 才能覆盖 `{gameDir}/runtime` 里的运行时。这里不做全盘扫描。
+    let candidates = java::merged_java_runtimes(core, JavaSearchMode::Quick, Some(game_dir)).await;
+    java::select_java_runtime(candidates, effective_required)
+        .map(|java| java.path)
+        .ok_or_else(|| java::java_runtime_missing_message(effective_required))
 }
 
 fn required_java_from_path(path: &std::path::Path, game_dir: &str) -> i32 {
@@ -3285,5 +3260,71 @@ mod update_request_tests {
         assert!(normalize_icon_data(&truncated_png(128, 128)).is_err());
         // 解码尺寸过大会让 webview 分配几十 MB：即使编码后很小也必须拒绝。
         assert!(normalize_icon_data(&truncated_png(4096, 4096)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod java_resolution_tests {
+    use super::*;
+    use crate::services::error_report::tests::ENV_LOCK;
+
+    /// 伪造一个只有 `release` + 空可执行文件的运行时（探测只读 release，不执行进程）。
+    fn write_fake_java(home: &std::path::Path, major: i32) -> String {
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join(if cfg!(windows) { "java.exe" } else { "java" });
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(
+            home.join("release"),
+            format!("JAVA_VERSION=\"{major}.0.1\"\nOS_ARCH=\"x86_64\"\n"),
+        )
+        .unwrap();
+        exe.to_string_lossy().into_owned()
+    }
+
+    /// 自动选择必须和手动选择器同源：只注册在自定义列表（`java-runtimes.json`）里的
+    /// Java 21 也要被选中，而不是因为 quick 扫描为空就报"未找到"（issue #498）。
+    #[tokio::test]
+    async fn resolve_java_path_uses_registered_custom_runtimes() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let root = std::env::temp_dir().join(format!("qomicex-java-auto-{}", uuid::Uuid::new_v4()));
+        let mut entries = Vec::new();
+        for major in [8, 17, 21] {
+            let exe = write_fake_java(&root.join(format!("jdk{major}")), major);
+            entries.push(serde_json::json!({ "path": exe }));
+        }
+        std::fs::create_dir_all(root.join("QML")).unwrap();
+        std::fs::write(
+            root.join("QML").join("java-runtimes.json"),
+            serde_json::to_string(&entries).unwrap(),
+        )
+        .unwrap();
+
+        let game_dir = root.join("game");
+        let name = "1.21.1-Forge-47.4.20";
+        let version_dir = game_dir.join("versions").join(name);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join(format!("{name}.json")),
+            r#"{"javaVersion":{"majorVersion":21}}"#,
+        )
+        .unwrap();
+
+        let old_home = std::env::var_os("QOMICEX_HOME");
+        std::env::set_var("QOMICEX_HOME", &root);
+        let core = crate::test_support::core();
+        let picked = resolve_java_path(&core, &game_dir.to_string_lossy(), name, &None).await;
+        let picked_major = picked.as_ref().ok().and_then(|p| {
+            core.java_provider()
+                .java_major_from_path(std::path::Path::new(p))
+        });
+        match old_home {
+            Some(v) => std::env::set_var("QOMICEX_HOME", v),
+            None => std::env::remove_var("QOMICEX_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+
+        let picked = picked.expect("应选中自定义列表里的 Java 21");
+        assert_eq!(picked_major, Some(21), "选中的不是 Java 21: {picked}");
     }
 }

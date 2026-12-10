@@ -42,9 +42,43 @@ struct JavaStateData {
     download: Arc<JavaDownloadService>,
 }
 
-/// 与 Java 管理页一致的合并运行时列表（扫描 + 下载目录 + 自定义注册），
-/// 供安装/启动等需要按版本选 Java 的场景复用，避免各自再全盘扫描。返回 `JavaResult`
-/// 供 `recommand` 使用。
+/// 从候选运行时里挑实例所需的大版本：剔除无效项后，Java 8 必须精确 8，其余取
+/// `>= 要求` 中最小的版本（与 core `JavaRecommender` 同规则，即"刚好够用"）。
+///
+/// 候选集由调用方给（启动链路用 `merged_java_runtimes`，与手动选择器同源），
+/// 本函数只负责按 required 选，不做扫描。
+pub(crate) fn select_java_runtime(
+    runtimes: impl IntoIterator<Item = JavaResult>,
+    required: i32,
+) -> Option<JavaResult> {
+    runtimes
+        .into_iter()
+        .filter(|java| java.state == JavaState::Valid)
+        .filter(|java| {
+            if required == 8 {
+                java.major_version == 8
+            } else {
+                java.major_version >= required
+            }
+        })
+        .min_by_key(|java| java.major_version)
+}
+
+/// 自动选择失败时的提示：带上所需版本与可操作入口，避免只回一句"未找到"。
+pub(crate) fn java_runtime_missing_message(required: i32) -> String {
+    let requirement = if required == 8 {
+        "Java 8".to_string()
+    } else {
+        format!("Java {required} 或更高版本")
+    };
+    format!(
+        "未找到可用的 Java 运行时（需要 {requirement}）。请在实例设置中指定 Java 路径，或在 Java 管理页扫描后重试"
+    )
+}
+
+/// 与 Java 管理页 / 手动选择器一致的合并运行时列表（quick 扫描 + 下载目录 +
+/// 扫描缓存 + 自定义注册），启动/安装按版本选 Java 与 `/java/list` 共用这一份候选集，
+/// 不再各自全盘扫描。返回 `JavaResult` 供选择逻辑使用。
 ///
 /// `game_dir` 用于覆盖 `{gameDir}/runtime`（官方启动器/整合包自带的运行时）；
 /// 传 `None` 时该来源不参与扫描。
@@ -1881,5 +1915,60 @@ mod tests {
             "版本已变的缓存条目仍在推荐: {entries:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn runtime_with(major: i32, state: JavaState) -> JavaResult {
+        JavaResult {
+            path: format!("/opt/jdk{major}/bin/java"),
+            major_version: major,
+            version: format!("{major}.0.1"),
+            state,
+            arch: "x64".to_string(),
+            r#type: JavaType::JDK,
+            discovered_by: "test".to_string(),
+            name: format!("Java {major}"),
+        }
+    }
+
+    #[test]
+    fn select_java_picks_required_major_over_older_runtimes() {
+        let runtimes = vec![
+            runtime_with(8, JavaState::Valid),
+            runtime_with(17, JavaState::Valid),
+            runtime_with(21, JavaState::Valid),
+            runtime_with(25, JavaState::Valid),
+        ];
+        let picked = select_java_runtime(runtimes, 21).unwrap();
+        assert_eq!(picked.major_version, 21);
+    }
+
+    #[test]
+    fn select_java_reports_requirement_when_none_matches() {
+        let runtimes = vec![
+            runtime_with(8, JavaState::Valid),
+            runtime_with(17, JavaState::Valid),
+        ];
+        assert!(select_java_runtime(runtimes, 21).is_none());
+        let message = java_runtime_missing_message(21);
+        assert!(message.contains("Java 21"), "{message}");
+        assert!(message.contains("实例设置"), "{message}");
+    }
+
+    #[test]
+    fn select_java_java8_requires_exact_match() {
+        // required=8 时 Java 21 不能顶替，必须精确 8
+        assert!(select_java_runtime(vec![runtime_with(21, JavaState::Valid)], 8).is_none());
+        let picked = select_java_runtime(vec![runtime_with(8, JavaState::Valid)], 8).unwrap();
+        assert_eq!(picked.major_version, 8);
+    }
+
+    #[test]
+    fn select_java_never_uses_invalid_runtime() {
+        // 路径损坏/探测失败的条目不能因为大版本刚好匹配就被选中。
+        let runtimes = vec![
+            runtime_with(17, JavaState::Valid),
+            runtime_with(21, JavaState::InvalidPath),
+        ];
+        assert!(select_java_runtime(runtimes, 21).is_none());
     }
 }
