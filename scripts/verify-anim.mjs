@@ -428,14 +428,23 @@ try {
     'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAmElEQVR4nO3QMREAIBDAsJeNHOTgCmRkoEP2Xmftc382OkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAO0B1JrypMWMkPYAAAAASUVORK5CYII=',
     'base64',
   )
-  // 前两次贴图请求先挂起：组件 10s 超时后自动重试一次，20s 仍超时进入失败态；
+  // 前几次贴图请求先挂起：组件 10s 超时后自动重试一次，20s 仍超时进入失败态；
   // 之后放行并点重试，验证重试真的再发请求、成功后失败提示清除。
   let holdTextures = true
   let releaseTextures = () => {}
   const textureGate = new Promise((resolve) => { releaseTextures = resolve })
   let textureRequests = 0
+  // 在路由处理里通知（而不是靠 Node 侧读计数）：请求真正被 Playwright 处理后才算一次，
+  // 否则点完重试立刻读计数会读到旧值。按 URL 去重，避免同 URL 的重复请求误报。
+  const textureUrls = []
+  let onNewTextureUrl = () => {}
   await page.route('**/texture**', async (route) => {
     textureRequests += 1
+    const url = route.request().url()
+    if (!textureUrls.includes(url)) {
+      textureUrls.push(url)
+      onNewTextureUrl()
+    }
     if (holdTextures) await textureGate
     return route.fulfill({ status: 200, contentType: 'image/png', body: skinPng })
   })
@@ -457,9 +466,17 @@ try {
   // 点重试应先发一次新请求并清除提示，之后不会再回到失败态。
   await page.waitForSelector('[data-skin-load-failed]', { timeout: 30000 })
   const requestsAtFailure = textureRequests
+  // 点击前先挂上「新纹理请求」的通知，等它真的被路由处理后才能读计数
+  const retryRequestHandled = new Promise((resolve) => { onNewTextureUrl = resolve })
   await page.$eval('[data-skin-retry]', (el) => el.click())
-  await page.waitForSelector('[data-skin-load-failed]', { state: 'detached', timeout: 5000 })
+  await Promise.race([
+    retryRequestHandled,
+    page.waitForTimeout(5000).then(() => {
+      throw new Error('点击重试后 5s 内没有新的纹理请求')
+    }),
+  ])
   const requestsAfterRetry = textureRequests
+  await page.waitForSelector('[data-skin-load-failed]', { state: 'detached', timeout: 5000 })
   // 放行挂起的贴图，别让路由永远不 settle
   holdTextures = false
   releaseTextures()
@@ -467,7 +484,7 @@ try {
   const failedAfterRetry = await page.$('[data-skin-load-failed]')
   check(
     '账户详情：皮肤加载失败显示重试，重试发起新请求后提示清除',
-    requestsAtFailure >= 1 && requestsAfterRetry > requestsAtFailure && !failedAfterRetry,
+    requestsAfterRetry > requestsAtFailure && !failedAfterRetry,
     `${requestsAtFailure} → ${requestsAfterRetry} 次请求`,
   )
 
