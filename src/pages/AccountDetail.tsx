@@ -250,9 +250,9 @@ export default function AccountDetail() {
             <div className="glass-surface flex flex-col items-center gap-3 rounded-xl border bg-card p-6">
               <SkinViewer3D textureUrl={textureUrl} model={previewModel} onModelDetected={(model, url) => { if (url === textureUrl) { setDetectedModel({ textureUrl: url, model }); setFailedTextureUrl(null) } }} onLoadFailed={(url) => { if (url === textureUrl) setFailedTextureUrl(url) }} width={280} height={380} className="rounded-lg" name={account.name} showNameTag={showNameTag} panoramaUrl="/panorama.png" capeUrl={capeUrl} showCape={showCape} />
               {skinLoadFailed && (
-                <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-destructive">
+                <div data-skin-load-failed className="flex flex-wrap items-center justify-center gap-2 text-xs text-destructive">
                   <span>{t('accountDetail.skinLoadFailed')}</span>
-                  <Button variant="outline" size="sm" onClick={handleSkinRefresh} disabled={skinRefreshing}>
+                  <Button data-skin-retry variant="outline" size="sm" onClick={handleSkinRefresh} disabled={skinRefreshing}>
                     <MorphActionIcon active={skinRefreshing} busy={RotateCwData} rest={RotateCwData} className="mr-1 h-3 w-3" /> {t('common.retry')}
                   </Button>
                 </div>

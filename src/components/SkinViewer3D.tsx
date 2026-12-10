@@ -138,16 +138,14 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
           if (finished) return
           finish()
           if (viewerRef.current !== viewer) return
-          // 超时后迟到或已被新请求取代：不报告模型；只剩过期纹理覆盖时才需要重载最新
-          if (timedOut) {
-            if (superseded()) rearmLatest()
-            return
-          }
           if (superseded()) {
+            // 已被新请求取代：不报告旧纹理，只把最新请求重新排上
             rearmLatest()
             return
           }
-          onModelDetectedRef.current?.(viewer.playerObject.skin.modelType === 'slim' ? 'slim' : 'classic', next.textureUrl)
+          // 正常成功，或超时后迟到但仍是当前请求：都回报模型（调用方据此清除失败态）
+          const detected = viewer.playerObject.skin.modelType === 'slim' ? 'slim' : 'classic'
+          onModelDetectedRef.current?.(detected, next.textureUrl)
           kick()
         })
         .catch((error: unknown) => {
