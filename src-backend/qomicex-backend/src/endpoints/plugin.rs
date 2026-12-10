@@ -1952,30 +1952,13 @@ async fn process_kill(
             message: format!("进程 {pid} 已退出"),
         }));
     }
-    let killed = state
+    // core 已统一进程树终止：false 仅表示进程已不在或终止失败，重试同样无效。
+    let _ = state
         .core
         .launch()
         .kill(pid as i32)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    if !killed {
-        // 兜底：core kill 可能因平台细节返回 false（进程已在退出中等），
-        // 直接再来一次进程树终止，而不是把「停止失败」抛回给用户。
-        #[cfg(windows)]
-        {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &pid.to_string()])
-                .status();
-        }
-    }
     Ok(Json(PluginProcessKillResponse {
         message: format!("进程 {pid} 已终止"),
     }))
@@ -2992,6 +2975,7 @@ fn find_pwsh_exe_on_path() -> Option<String> {
 }
 
 async fn shell(
+    State(state): State<SharedState>,
     AxumPath(_id): AxumPath<String>,
     Json(req): Json<PluginShellRequest>,
 ) -> ApiResult<Json<PluginShellResponse>> {
@@ -3060,30 +3044,13 @@ async fn shell(
         Ok(Err(e)) => Err(ApiError::internal(e.to_string())),
         Err(_elapsed) => {
             if let Some(pid) = pid {
-                kill_pid_tree(pid);
+                state.core.launch().kill_blocking(pid as i32);
             }
             Err(ApiError::bad_request(
                 "SHELL_TIMEOUT",
                 format!("命令执行超时（>{timeout_ms}ms）"),
             ))
         }
-    }
-}
-
-fn kill_pid_tree(pid: u32) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    }
-    #[cfg(unix)]
-    {
-        let _ = std::process::Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .spawn();
     }
 }
 

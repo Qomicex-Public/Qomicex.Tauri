@@ -1075,7 +1075,7 @@ async fn host_instance(
             Ok(pid) => {
                 // 取消竞态：launch 期间用户点了取消（进程可能刚启动），补杀一次防残留
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    crate::services::launch_tracker::kill_process(pid);
+                    core.launch().kill_blocking(pid);
                     return;
                 }
                 tracker.track(&starting_id, pid);
