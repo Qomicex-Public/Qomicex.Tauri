@@ -1833,12 +1833,12 @@ const DOWNLOAD_BATCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// 覆盖 semaphore 等待（全局并发上限）+ probe 重试 + 首文件 TCP 建连。
 const COLD_START_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// 批次看门狗的初始「上次事件」时间：期望值等价于「超时前一刻」。
+/// 批次是否已停滞：只做 duration 比较，不构造「过去的 Instant」。
 ///
-/// 不能用 `now - timeout`：`Instant` 在 Windows 上是开机以来的 QPC 计数，
-/// 开机不足 120s 时相减会下溢 panic，整个安装任务随之消失（#497）。
-fn stall_clock_start(now: Instant, timeout: Duration) -> Instant {
-    now.checked_sub(timeout).unwrap_or(now)
+/// `Instant` 的平台语义不同：Linux 上 `now - Duration` 会得到负 Instant（合法但
+/// 无意义），Windows 上直接 panic。判停只应看「距上次活动过了多久」。
+fn batch_stalled(now: Instant, last_activity: Instant, limit: Duration) -> bool {
+    now.saturating_duration_since(last_activity) > limit
 }
 
 /// 暂存区文件是否仍满足当前目标的完整性元数据。
@@ -2121,7 +2121,10 @@ pub(crate) async fn download_batch_with_mirrors(
     // Once any event arrives we flip `started` to true and switch to the
     // shorter stall timeout, catching genuinely stuck downloads without
     // penalizing cold start.
-    let mut last_event = stall_clock_start(Instant::now(), DOWNLOAD_BATCH_TIMEOUT);
+    // 最近一次活动时刻。停顿判定只做 duration 比较（`now - last_activity`）：
+    // `Instant` 在 Linux 上允许负值、在 Windows 上相减会 panic，用「超时前一刻」
+    // 的 Instant 表示起点不可移植（#497）。
+    let mut last_activity = Instant::now();
     let mut started = false;
     // 上一次对账时间：主循环里按 1s 节流，与事件到达与否无关。
     let mut last_poll = Instant::now();
@@ -2149,7 +2152,7 @@ pub(crate) async fn download_batch_with_mirrors(
         }
         // 暂停期间挂起 stall 看门狗：暂停的任务不发事件，继续按“卡死”计时会误杀
         if paused_now {
-            last_event = Instant::now();
+            last_activity = Instant::now();
         }
 
         let stall_limit = if started {
@@ -2157,7 +2160,7 @@ pub(crate) async fn download_batch_with_mirrors(
         } else {
             COLD_START_TIMEOUT
         };
-        if last_event.elapsed() > stall_limit {
+        if batch_stalled(Instant::now(), last_activity, stall_limit) {
             // 超时前一并记录各任务状态分布与最近失败原因：只报"超时"没法区分
             // 「全在排队」「全部卡在探测」「段重试耗尽」，线上只能靠它定位。
             let mut counts: std::collections::BTreeMap<String, usize> =
@@ -2219,12 +2222,12 @@ pub(crate) async fn download_batch_with_mirrors(
                         // 下载器流式路径重试时会把 downloaded 打回 0 再涨回来
                         // （engine.rs::run_streamed 重试前 stats.downloaded.store(0)）。
                         // 若拿「只增不减的展示值」判活，重下期间 downloaded 一直不超过
-                        // 旧高水位 → last_event 长时间不刷新 → 重下超过 120s 时
+                        // 旧高水位 → last_activity 长时间不刷新 → 重下超过 120s 时
                         // stall 看门狗会误杀仍在正常传输的任务。故此处比较原始值：
                         // 只要字节数发生变化就说明在传数据，必须续命。
                         let prev_raw = prog_raw.entry(id).or_insert(downloaded);
                         if *prev_raw != downloaded {
-                            last_event = Instant::now();
+                            last_activity = Instant::now();
                             *prev_raw = downloaded;
                         }
                         // 展示用高水位：只增不减，吸收重试清零（「200/300 跳回 100/300」）。
@@ -2242,7 +2245,7 @@ pub(crate) async fn download_batch_with_mirrors(
                     }
                 Ok(DownloadEvent::StateChanged { id, state, detail, .. })
                     if id_set.contains(&id) => {
-                        last_event = Instant::now();
+                        last_activity = Instant::now();
                         started = true;
                         let mut retried = false;
                         if state == TaskState::Failed {
@@ -2262,7 +2265,7 @@ pub(crate) async fn download_batch_with_mirrors(
                                     .await;
                                 }
                                 Ok(_) => {
-                                    last_event = Instant::now();
+                                    last_activity = Instant::now();
                                     continue;
                                 }
                                 // 任务已被移除：没有可对账的对象，按事件记录。
@@ -2322,7 +2325,7 @@ pub(crate) async fn download_batch_with_mirrors(
             .await
             {
                 started = true;
-                last_event = Instant::now();
+                last_activity = Instant::now();
             }
         }
 
@@ -2698,17 +2701,25 @@ mod tests {
         assert_eq!(official_installer_url("Cleanroom", "1.12.2", "0.2.5"), None);
     }
 
-    /// #497 回归：看门狗初始时间不得下溢。旧写法 `now - timeout` 在 `Instant` 基准
-    /// 短于 timeout（Windows 上即开机不足 120s）时 panic。
+    /// #497 回归：停滞判定只看「距上次活动多久」，不构造过去的 Instant。
+    /// 旧实现把看门狗起点写成 `Instant::now() - 超时`：Windows 上开机不足 120s 直接
+    /// panic（任务消失、卡片复活）；Linux 上则得到负 Instant。测试据此断言「刚有活动
+    /// 不判停滞」，可在任意平台成立。
     #[test]
-    fn stall_clock_start_does_not_underflow() {
+    fn batch_stall_compares_durations_only() {
         let now = Instant::now();
-        // 任何机器的 Instant 基准都远小于 136 年：旧写法在这里必然 panic。
-        let centuries = Duration::from_secs(136 * 365 * 24 * 60 * 60);
-        assert_eq!(stall_clock_start(now, centuries), now, "下溢时必须退回 now");
-        // 正常情况语义不变：仍是「超时前一刻」。
-        let timeout = Duration::from_millis(1);
-        assert_eq!(stall_clock_start(now, timeout), now - timeout);
+        let limit = DOWNLOAD_BATCH_TIMEOUT;
+
+        // 刚更新过活动时刻：不判停滞（新批次初始化即此状态，不能一进来就超时）。
+        assert!(!batch_stalled(now, now, limit));
+        // 边界：恰好等于 limit 不算停滞（判据是严格大于）。
+        assert!(!batch_stalled(now + limit, now, limit));
+        // 距离超过 limit：判停滞。用「把当前时刻往后推」构造，避免构造更早的 Instant
+        // ——那在不同平台上分别是负值或 panic。
+        let later = now + limit + Duration::from_secs(1);
+        assert!(batch_stalled(later, now, limit));
+        // 活跃时刻比 now 还新（事件与主循环的竞态）：按 0 处理，不判停滞。
+        assert!(!batch_stalled(now, later, limit));
     }
 
     #[cfg(windows)]
