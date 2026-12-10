@@ -1423,7 +1423,11 @@ fn normalize_skin_model(model: &str) -> String {
 
 /// 哈希命中时按请求的模型覆盖条目：同一纹理可以按经典/纤细两种手臂几何保存，
 /// 保留旧标记会让预览与应用按错误的手臂宽度渲染。返回是否需要落盘。
-fn apply_library_model(existing: &mut LibrarySkin, requested: &str) -> bool {
+/// `None` 表示请求没有指定模型（导入接口省略了 `model`），此时保留既有标记。
+fn apply_library_model(existing: &mut LibrarySkin, requested: Option<&str>) -> bool {
+    let Some(requested) = requested else {
+        return false;
+    };
     let model = normalize_skin_model(requested);
     if existing.model == model {
         return false;
@@ -1521,10 +1525,11 @@ fn write_library_meta(item: &LibrarySkin) -> ApiResult<()> {
 
 /// Persist a validated PNG as a new library item. Items are stored as
 /// `{id}.png` + `{id}.json`, so listing never needs a shared index file.
+/// `model == None` 只影响去重命中的更新；新条目仍按 `classic` 缺省。
 fn write_library_item(
     bytes: &[u8],
     name: &str,
-    model: &str,
+    model: Option<&str>,
     source: &str,
 ) -> ApiResult<LibrarySkin> {
     validate_skin_png(bytes)?;
@@ -1557,7 +1562,7 @@ fn write_library_item(
         let item = LibrarySkin {
             id,
             name: normalize_skin_name(name),
-            model: normalize_skin_model(model),
+            model: normalize_skin_model(model.unwrap_or("classic")),
             source: source.to_string(),
             created_at,
             hash: Some(hash),
@@ -1709,7 +1714,7 @@ async fn library_create(
     let item = write_library_item(
         &data,
         query.name.as_deref().unwrap_or("Skin"),
-        query.model.as_deref().unwrap_or("classic"),
+        query.model.as_deref(),
         "local",
     )?;
     Ok(Json(item))
@@ -1723,7 +1728,7 @@ async fn library_import(
     let item = write_library_item(
         &bytes,
         req.name.as_deref().unwrap_or("Skin"),
-        req.model.as_deref().unwrap_or("classic"),
+        req.model.as_deref(),
         "url",
     )?;
     Ok(Json(item))
@@ -1853,7 +1858,7 @@ async fn library_from_player(
     Ok(Json(write_library_item(
         &bytes,
         &display,
-        &profile.model,
+        Some(&profile.model),
         &source,
     )?))
 }
@@ -2456,12 +2461,7 @@ async fn library_from_catalog(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(default_name.as_str());
-    let item = write_library_item(
-        &bytes,
-        name,
-        req.model.as_deref().unwrap_or("classic"),
-        &req.source,
-    )?;
+    let item = write_library_item(&bytes, name, req.model.as_deref(), &req.source)?;
     Ok(Json(item))
 }
 
@@ -2525,14 +2525,14 @@ async fn library_sync_accounts(
             continue;
         }
         let model = if model.is_empty() {
-            "classic".to_string()
+            None
         } else {
-            model
+            Some(model.as_str())
         };
         let Ok(item) = write_library_item(
             &bytes,
             &account.name,
-            &model,
+            model,
             &format!("account:{}", account.name),
         ) else {
             continue;
@@ -2759,23 +2759,35 @@ mod skin_library_tests {
     #[test]
     fn hash_hit_updates_model_in_both_directions() {
         let mut classic = library_item("classic");
-        assert!(apply_library_model(&mut classic, "slim"));
+        assert!(apply_library_model(&mut classic, Some("slim")));
         assert_eq!(classic.model, "slim");
 
         let mut slim = library_item("slim");
-        assert!(apply_library_model(&mut slim, "classic"));
+        assert!(apply_library_model(&mut slim, Some("classic")));
         assert_eq!(slim.model, "classic");
+    }
+
+    #[test]
+    fn hash_hit_without_explicit_model_keeps_existing() {
+        // 导入接口省略 model 时不传模型：命中已有 slim 条目不能被缺省 classic 覆盖
+        let mut slim = library_item("slim");
+        assert!(!apply_library_model(&mut slim, None));
+        assert_eq!(slim.model, "slim");
+
+        let mut classic = library_item("classic");
+        assert!(!apply_library_model(&mut classic, None));
+        assert_eq!(classic.model, "classic");
     }
 
     #[test]
     fn hash_hit_with_same_model_skips_rewrite() {
         // 返回值即「是否需要 write_library_meta」：false 表示同模型重复保存不产生写入
         let mut classic = library_item("classic");
-        assert!(!apply_library_model(&mut classic, "classic"));
-        assert!(!apply_library_model(&mut classic, " Classic "));
+        assert!(!apply_library_model(&mut classic, Some("classic")));
+        assert!(!apply_library_model(&mut classic, Some(" Classic ")));
         assert_eq!(classic.model, "classic");
 
         let mut slim = library_item("slim");
-        assert!(!apply_library_model(&mut slim, "SLIM"));
+        assert!(!apply_library_model(&mut slim, Some("SLIM")));
     }
 }
