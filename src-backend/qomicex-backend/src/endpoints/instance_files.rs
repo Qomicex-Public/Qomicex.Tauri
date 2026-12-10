@@ -2639,18 +2639,7 @@ async fn copy_save(
     Json(req): Json<SaveCopyRequest>,
 ) -> ApiResult<StatusCode> {
     let r = resolve(&id, &state)?;
-    let saves_dir = category_dir(&r, "saves");
-    let src = saves_dir.join(&req.name);
-    if !src.is_dir() {
-        return Err(ApiError::not_found(
-            "SAVE_NOT_FOUND",
-            "Save directory not found",
-        ));
-    }
-    copy_dir(&src, &saves_dir.join(&req.new_name)).map_err(|e| {
-        tracing::warn!("copy save {} -> {} failed: {e}", req.name, req.new_name);
-        ApiError::internal(format!("copy save failed: {e}"))
-    })?;
+    copy_save_dir(&category_dir(&r, "saves"), &req.name, &req.new_name)?;
     Ok(StatusCode::OK)
 }
 
@@ -3086,21 +3075,35 @@ fn map_delete_shaderpack_error(e: std::io::Error) -> ApiError {
     ApiError::from(e)
 }
 
-/// Recursive directory copy (C# CopyDirectory).
-/// Errors propagate: callers must not report success on partial copies.
-fn copy_dir(source: &Path, dest: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dest)?;
-    for e in std::fs::read_dir(source)? {
-        let e = e?;
-        let from = e.path();
-        let to = dest.join(e.file_name());
-        if e.file_type()?.is_dir() {
-            copy_dir(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to)?;
-        }
+/// 复制存档目录（`saves/{name}` → `saves/{new_name}`）。
+///
+/// 新名字先按纯文件名校验（拒绝分隔符、`..`、空串）；目标已存在 → 409，
+/// 不覆盖、不合并——复制到已有存档上会静默改掉玩家数据。目录复制走 core 的
+/// `copy_save`（失败会回滚本次新建的目录）。
+fn copy_save_dir(saves_dir: &Path, name: &str, new_name: &str) -> ApiResult<()> {
+    validate_plain_file_name(new_name)?;
+    let src = saves_dir.join(name);
+    if !src.is_dir() {
+        return Err(ApiError::not_found(
+            "SAVE_NOT_FOUND",
+            "Save directory not found",
+        ));
     }
-    Ok(())
+    let dest = saves_dir.join(new_name);
+    if dest.exists() {
+        return Err(ApiError::conflict(
+            "SAVE_ALREADY_EXISTS",
+            "Save already exists",
+        ));
+    }
+    qomicex_core::services::local::saves::copy_save(&src, &dest).map_err(|e| {
+        tracing::warn!("copy save {name} -> {new_name} failed: {e}");
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            ApiError::conflict("SAVE_ALREADY_EXISTS", "Save already exists")
+        } else {
+            ApiError::internal(format!("copy save failed: {e}"))
+        }
+    })
 }
 
 fn instance_not_found(id: &str) -> ApiError {
@@ -3784,5 +3787,66 @@ mod tests {
         assert_eq!(list[0].source, "modrinth");
         assert_eq!(list[1].file_name, "jei.jar");
         assert_eq!(list[1].source, "curseforge");
+    }
+
+    /// 新名字必须落在 saves 目录下：分隔符 / `..` / 空串 → 400。
+    #[test]
+    fn copy_save_rejects_non_plain_new_name() {
+        let dir = temp_dir("save-copy-bad-name");
+        std::fs::create_dir_all(dir.join("World")).unwrap();
+
+        for new_name in ["../evil", "a/b", "a\\b", "..", "", "C:evil"] {
+            let err = copy_save_dir(&dir, "World", new_name).unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST, "name={new_name}");
+            assert_eq!(err.code, "INVALID_FILE_NAME", "name={new_name}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 目标存档已存在时必须 409 且原存档内容不被改写/合并。
+    #[test]
+    fn copy_save_reports_conflict_and_keeps_existing_save() {
+        let dir = temp_dir("save-copy-exists");
+        std::fs::create_dir_all(dir.join("World")).unwrap();
+        std::fs::write(dir.join("World").join("level.dat"), b"src").unwrap();
+        std::fs::create_dir_all(dir.join("World Copy")).unwrap();
+        std::fs::write(dir.join("World Copy").join("level.dat"), b"keep").unwrap();
+
+        let err = copy_save_dir(&dir, "World", "World Copy").unwrap_err();
+
+        assert_eq!(err.status, StatusCode::CONFLICT);
+        assert_eq!(err.code, "SAVE_ALREADY_EXISTS");
+        assert_eq!(
+            std::fs::read(dir.join("World Copy").join("level.dat")).unwrap(),
+            b"keep"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_save_copies_save_to_new_name() {
+        let dir = temp_dir("save-copy-ok");
+        std::fs::create_dir_all(dir.join("World").join("region")).unwrap();
+        std::fs::write(dir.join("World").join("level.dat"), b"level").unwrap();
+        std::fs::write(dir.join("World").join("region").join("r.0.0.mca"), b"chunk").unwrap();
+
+        copy_save_dir(&dir, "World", "World Copy").unwrap();
+
+        assert_eq!(
+            std::fs::read(dir.join("World Copy").join("level.dat")).unwrap(),
+            b"level"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("World Copy").join("region").join("r.0.0.mca")).unwrap(),
+            b"chunk"
+        );
+        assert!(
+            std::fs::read(dir.join("World").join("level.dat")).is_ok(),
+            "源存档应保留"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
