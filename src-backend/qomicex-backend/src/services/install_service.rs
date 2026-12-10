@@ -1833,6 +1833,14 @@ const DOWNLOAD_BATCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// 覆盖 semaphore 等待（全局并发上限）+ probe 重试 + 首文件 TCP 建连。
 const COLD_START_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// 批次看门狗的初始「上次事件」时间：期望值等价于「超时前一刻」。
+///
+/// 不能用 `now - timeout`：`Instant` 在 Windows 上是开机以来的 QPC 计数，
+/// 开机不足 120s 时相减会下溢 panic，整个安装任务随之消失（#497）。
+fn stall_clock_start(now: Instant, timeout: Duration) -> Instant {
+    now.checked_sub(timeout).unwrap_or(now)
+}
+
 /// 暂存区文件是否仍满足当前目标的完整性元数据。
 ///
 /// `resume_existing` 只比「记录的大小 == 磁盘大小」时，同尺寸坏字节会被当成完成；
@@ -2113,7 +2121,7 @@ pub(crate) async fn download_batch_with_mirrors(
     // Once any event arrives we flip `started` to true and switch to the
     // shorter stall timeout, catching genuinely stuck downloads without
     // penalizing cold start.
-    let mut last_event = Instant::now() - DOWNLOAD_BATCH_TIMEOUT;
+    let mut last_event = stall_clock_start(Instant::now(), DOWNLOAD_BATCH_TIMEOUT);
     let mut started = false;
     // 上一次对账时间：主循环里按 1s 节流，与事件到达与否无关。
     let mut last_poll = Instant::now();
@@ -2688,6 +2696,19 @@ mod tests {
     fn official_installer_url_is_none_for_other_loaders() {
         assert_eq!(official_installer_url("Fabric", "1.20.1", "0.15.0"), None);
         assert_eq!(official_installer_url("Cleanroom", "1.12.2", "0.2.5"), None);
+    }
+
+    /// #497 回归：看门狗初始时间不得下溢。旧写法 `now - timeout` 在 `Instant` 基准
+    /// 短于 timeout（Windows 上即开机不足 120s）时 panic。
+    #[test]
+    fn stall_clock_start_does_not_underflow() {
+        let now = Instant::now();
+        // 任何机器的 Instant 基准都远小于 136 年：旧写法在这里必然 panic。
+        let centuries = Duration::from_secs(136 * 365 * 24 * 60 * 60);
+        assert_eq!(stall_clock_start(now, centuries), now, "下溢时必须退回 now");
+        // 正常情况语义不变：仍是「超时前一刻」。
+        let timeout = Duration::from_millis(1);
+        assert_eq!(stall_clock_start(now, timeout), now - timeout);
     }
 
     #[cfg(windows)]
