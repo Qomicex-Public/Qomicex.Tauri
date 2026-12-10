@@ -30,7 +30,7 @@ use qomicex_connector::guest::scaffolding_guest::ScaffoldingGuest;
 use qomicex_connector::models::player::PlayerKind;
 use qomicex_connector::protocols::DelegateProtocol;
 use qomicex_connector::util::CancellationToken;
-use qomicex_core::services::launch::process::split_command_line;
+use qomicex_core::util::command_line::split_command_line;
 
 use crate::endpoints::skin::SkinService;
 use crate::error::{ApiError, ApiResult};
@@ -591,7 +591,11 @@ async fn scan_mods_to_entries(
 /// host_port 建房：读 `{root}/versions/{version}/{version}.json` 解析房主版本信息
 /// （game_version 6 级回退 + loader 探测，复用 version.rs 的解析逻辑）。
 /// 读不到/解析失败返回 None（调用方回退 --version 原值）。
-fn read_host_game_info(root: &str, version: &str) -> Option<ConnectorGameInfo> {
+fn read_host_game_info(
+    root: &str,
+    version: &str,
+    locator: &dyn qomicex_core::api::version::VersionLocator,
+) -> Option<ConnectorGameInfo> {
     use crate::endpoints::version::{detect_loaders, resolve_game_version};
 
     let json_path = std::path::Path::new(root)
@@ -635,7 +639,13 @@ fn read_host_game_info(root: &str, version: &str) -> Option<ConnectorGameInfo> {
         mc_version.as_deref(),
         &version_dir,
     );
-    let loaders = detect_loaders(&root_val, &main_class, &id, inherits_from.as_deref());
+    let loaders = detect_loaders(
+        locator,
+        &root_val,
+        &main_class,
+        &id,
+        inherits_from.as_deref(),
+    );
     // 首个非 Vanilla/Unknown 的 loader 作为 loader/loader_version（对齐实例语义：
     // 原版/未知版本 loader 留空）
     let (loader, loader_version) = loaders
@@ -780,7 +790,7 @@ async fn host_port(
         proc_info.as_ref().and_then(|p| p.game_root.as_deref()),
         proc_info.as_ref().and_then(|p| p.game_version.as_deref()),
     ) {
-        if let Some(info) = read_host_game_info(root, version) {
+        if let Some(info) = read_host_game_info(root, version, state.core.locator()) {
             tracing::info!(
                 "联机: host_port 版本 JSON → game_version={} loader={:?} loader_version={:?}",
                 info.game_version,
@@ -1028,6 +1038,7 @@ async fn host_instance(
                             crate::services::auto_memory::effective_heap_mb(&instance_clone);
                         let mut opts = build_launch_options(
                             &instance_clone,
+                            core.java_provider(),
                             &java_path,
                             heap_mb,
                             Some(auth_options),
@@ -2556,6 +2567,7 @@ fn parse_stun_response(
 
 fn build_launch_options(
     instance: &crate::services::instance::GameInstance,
+    java: &dyn qomicex_core::api::java::JavaProvider,
     java_path: &str,
     heap_mb: i32,
     auth_options: Option<qomicex_core::models::auth::AuthOptions>,
@@ -2586,6 +2598,7 @@ fn build_launch_options(
                 crate::endpoints::local_yggdrasil::merge_launch_args(&mut args, agent_jvm_args);
                 // 与普通启动一致：实例设置里的 GC 同样作用于联机建房。
                 args.extend(crate::endpoints::instance::gc_jvm_args(
+                    java,
                     instance.jvm_args.as_deref(),
                     instance.gc.as_deref(),
                     java_path,

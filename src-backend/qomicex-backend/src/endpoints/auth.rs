@@ -357,18 +357,18 @@ async fn microsoft_info(
     Json(req): Json<MicrosoftInfoRequest>,
 ) -> ApiResult<Json<StoredAccount>> {
     // 复用 core 的 profile 请求与解析：非 2xx / 无 id/name → Ok(None) → 该账户无 MC。
-    let (uuid, name) = qomicex_core::services::auth::microsoft::fetch_minecraft_profile(
-        &state.http_client,
-        &req.access_token,
-    )
-    .await
-    .map_err(ApiError::upstream)?
-    .ok_or_else(|| {
-        ApiError::bad_request(
-            "NO_MINECRAFT_PROFILE",
-            "This Microsoft account has no linked Minecraft profile",
-        )
-    })?;
+    let (uuid, name) = state
+        .core
+        .auth()
+        .fetch_minecraft_profile(&req.access_token)
+        .await
+        .map_err(|e| ApiError::upstream(e.to_string()))?
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "NO_MINECRAFT_PROFILE",
+                "This Microsoft account has no linked Minecraft profile",
+            )
+        })?;
     let mut stored = StoredAccount {
         name,
         uuid,

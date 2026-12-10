@@ -15,6 +15,8 @@ mod models;
 mod services;
 mod settings;
 mod state;
+#[cfg(test)]
+mod test_support;
 mod util;
 
 use std::net::SocketAddr;

@@ -446,7 +446,13 @@ fn scan_one_version(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let loaders = detect_loaders(&root, &main_class, &id, inherits_from.as_deref());
+    let loaders = detect_loaders(
+        state.core.locator(),
+        &root,
+        &main_class,
+        &id,
+        inherits_from.as_deref(),
+    );
     let loaders_opt = (!loaders.is_empty()).then_some(loaders);
 
     // ── 指纹命中：直接复用 jar 级探测结果，完全不打开 jar ──
@@ -779,11 +785,12 @@ fn extract_version_prefix(s: &str) -> Option<String> {
     Some(s[..i].to_string())
 }
 
-/// 加载器探测：委托 core 的统一实现（`services::version::loader_detect`）。
+/// 加载器探测：委托 core `VersionLocator` trait。
 /// 只从 JSON 取 libraries / arguments.game；`id`/`inheritsFrom`/`mainClass`
 /// 由调用方传入（扫描侧可能用目录名兜底 JSON 缺失的 id）。
 /// pub(crate)：connector.rs host_port 复用。
 pub(crate) fn detect_loaders(
+    locator: &dyn qomicex_core::api::version::VersionLocator,
     root: &serde_json::Value,
     main_class: &str,
     id: &str,
@@ -810,19 +817,20 @@ pub(crate) fn detect_loaders(
                 .collect()
         })
         .unwrap_or_default();
-    qomicex_core::services::version::loader_detect::detect_loaders(
-        &library_names,
-        main_class,
-        id,
-        inherits_from,
-        &game_arguments,
-    )
-    .into_iter()
-    .map(|m| ScannedLoaderEntry {
-        r#type: m.r#type.as_str().to_string(),
-        version: m.version,
-    })
-    .collect()
+    locator
+        .detect_loaders(
+            &library_names,
+            main_class,
+            id,
+            inherits_from,
+            &game_arguments,
+        )
+        .into_iter()
+        .map(|m| ScannedLoaderEntry {
+            r#type: m.r#type.as_str().to_string(),
+            version: m.version,
+        })
+        .collect()
 }
 
 /// 自动修复 gameVersion 不匹配的既有实例（对应源 FixInstanceGameVersions）。
@@ -1150,7 +1158,9 @@ mod tests {
             }"#,
         )
         .unwrap();
+        let core = crate::test_support::core();
         let loaders = super::detect_loaders(
+            core.locator(),
             &root,
             "cpw.mods.bootstraplauncher.BootstrapLauncher",
             "1.20.1-neoforge-47.1.106",
@@ -1166,7 +1176,14 @@ mod tests {
     #[test]
     fn detect_loaders_uses_endpoint_id_and_inherits_context() {
         let root = serde_json::json!({});
-        let loaders = super::detect_loaders(&root, "", "1.20.1-NeoForge-47.1.106", Some("1.20.1"));
+        let core = crate::test_support::core();
+        let loaders = super::detect_loaders(
+            core.locator(),
+            &root,
+            "",
+            "1.20.1-NeoForge-47.1.106",
+            Some("1.20.1"),
+        );
         assert_eq!(loaders.len(), 1);
         assert_eq!(loaders[0].r#type, "NeoForge");
     }
