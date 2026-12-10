@@ -25,7 +25,7 @@ pub fn resolve_color(c: [u8; 3], name: &str, biome: BiomeDef) -> [u8; 3] {
 }
 
 pub fn open_world(save_dir: &Path) -> Result<World, String> {
-    super::world::open_world(save_dir, None)
+    super::world::open_world(save_dir, None, crate::test_support::saves())
 }
 
 pub fn load_chunk(region_dir: &Path, cx: i32, cz: i32) -> Result<Option<ChunkData>, String> {

@@ -32,6 +32,8 @@ mod testing;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use qomicex_core::api::local::SavesManager;
+
 use render::{RenderOpts, TileCache};
 use world::{World, WorldInfo};
 
@@ -126,8 +128,13 @@ impl WorldViewService {
     /// 打开存档并在 `key` 槽位建立会话（同 key 覆盖）。
     ///
     /// `key` 由调用方生成（前端哈希存档路径）。
-    pub fn open(&self, key: String, save_dir: &Path) -> Result<WorldInfo, String> {
-        let w = world::open_world(save_dir, None)?;
+    pub fn open(
+        &self,
+        key: String,
+        save_dir: &Path,
+        saves: Arc<dyn SavesManager + Send + Sync>,
+    ) -> Result<WorldInfo, String> {
+        let w = world::open_world(save_dir, None, saves)?;
         let info = w.info();
         let pal = palette::Palette::load(&w.instance_root, &w.level_dat)
             .unwrap_or_else(|_| palette::Palette::empty());
@@ -279,6 +286,7 @@ mod tests {
             palette: palette::Palette::empty(),
             waypoints: Vec::new(),
             player: None,
+            saves: crate::test_support::saves(),
         }
     }
 
@@ -306,7 +314,9 @@ mod tests {
         let svc = WorldViewService::new();
         // 用一个必然不存在的存档路径，确认 open 失败时不会留下半初始化会话。
         let bad = dir.join("__no_such_save__");
-        assert!(svc.open("k1".into(), &bad).is_err());
+        assert!(svc
+            .open("k1".into(), &bad, crate::test_support::saves())
+            .is_err());
         assert!(svc
             .tile("k1", 0, 0, 0, 0, None, render::RenderOpts::default())
             .is_err());
