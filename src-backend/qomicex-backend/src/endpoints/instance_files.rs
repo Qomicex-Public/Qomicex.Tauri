@@ -814,16 +814,16 @@ pub fn router() -> Router<SharedState> {
 // Path resolution
 // =====================================================================
 
-struct Resolved {
-    game_dir: PathBuf,
-    version: String,
-    isolated: bool,
+pub(crate) struct Resolved {
+    pub(crate) game_dir: PathBuf,
+    pub(crate) version: String,
+    pub(crate) isolated: bool,
     /// 实例加载器（issue #255）：core 解析 jar 元数据时按它选侧——多端模组单 jar 内含
     /// fabric 与 forge 两套元数据，取错一侧会报出另一端的依赖（如 Forge 实例报缺 `fabric`）。
     loader: Option<String>,
 }
 
-fn resolve(id: &str, state: &crate::state::AppState) -> ApiResult<Resolved> {
+pub(crate) fn resolve(id: &str, state: &crate::state::AppState) -> ApiResult<Resolved> {
     let inst = state
         .instance
         .get_by_id(id)
@@ -2648,7 +2648,18 @@ async fn copy_save(
     Json(req): Json<SaveCopyRequest>,
 ) -> ApiResult<StatusCode> {
     let r = resolve(&id, &state)?;
-    copy_save_dir(&category_dir(&r, "saves"), &req.name, &req.new_name)?;
+    let saves = state.core.local_resource_provider().create_saves(
+        r.game_dir.to_str().unwrap_or_default(),
+        &r.version,
+        r.isolated,
+        &state.curse_forge_api_key,
+    );
+    copy_save_dir(
+        saves.as_ref(),
+        &category_dir(&r, "saves"),
+        &req.name,
+        &req.new_name,
+    )?;
     Ok(StatusCode::OK)
 }
 
@@ -3089,7 +3100,12 @@ fn map_delete_shaderpack_error(e: std::io::Error) -> ApiError {
 /// 新名字先按纯文件名校验（拒绝分隔符、`..`、空串）；目标已存在 → 409，
 /// 不覆盖、不合并——复制到已有存档上会静默改掉玩家数据。目录复制走 core 的
 /// `copy_save`（失败会回滚本次新建的目录）。
-fn copy_save_dir(saves_dir: &Path, name: &str, new_name: &str) -> ApiResult<()> {
+fn copy_save_dir(
+    saves: &dyn qomicex_core::api::local::SavesManager,
+    saves_dir: &Path,
+    name: &str,
+    new_name: &str,
+) -> ApiResult<()> {
     validate_plain_file_name(new_name)?;
     let src = saves_dir.join(name);
     if !src.is_dir() {
@@ -3105,9 +3121,19 @@ fn copy_save_dir(saves_dir: &Path, name: &str, new_name: &str) -> ApiResult<()> 
             "Save already exists",
         ));
     }
-    qomicex_core::services::local::saves::copy_save(&src, &dest).map_err(|e| {
+    let (Some(src), Some(dest)) = (src.to_str(), dest.to_str()) else {
+        return Err(ApiError::internal("save path is not valid UTF-8"));
+    };
+    saves.copy_save(src, dest).map_err(|e| {
         tracing::warn!("copy save {name} -> {new_name} failed: {e}");
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
+        let already_exists = matches!(
+            &e,
+            qomicex_core::error::Error::Params { source: Some(source), .. }
+                if source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        if already_exists {
             ApiError::conflict("SAVE_ALREADY_EXISTS", "Save already exists")
         } else {
             ApiError::internal(format!("copy save failed: {e}"))
@@ -3809,7 +3835,13 @@ mod tests {
         std::fs::create_dir_all(dir.join("World")).unwrap();
 
         for new_name in ["../evil", "a/b", "a\\b", "..", "", "C:evil", "a\0b"] {
-            let err = copy_save_dir(&dir, "World", new_name).unwrap_err();
+            let err = copy_save_dir(
+                crate::test_support::saves().as_ref(),
+                &dir,
+                "World",
+                new_name,
+            )
+            .unwrap_err();
             assert_eq!(err.status, StatusCode::BAD_REQUEST, "name={new_name}");
             assert_eq!(err.code, "INVALID_FILE_NAME", "name={new_name}");
         }
@@ -3826,7 +3858,13 @@ mod tests {
         std::fs::create_dir_all(dir.join("World Copy")).unwrap();
         std::fs::write(dir.join("World Copy").join("level.dat"), b"keep").unwrap();
 
-        let err = copy_save_dir(&dir, "World", "World Copy").unwrap_err();
+        let err = copy_save_dir(
+            crate::test_support::saves().as_ref(),
+            &dir,
+            "World",
+            "World Copy",
+        )
+        .unwrap_err();
 
         assert_eq!(err.status, StatusCode::CONFLICT);
         assert_eq!(err.code, "SAVE_ALREADY_EXISTS");
@@ -3845,7 +3883,13 @@ mod tests {
         std::fs::write(dir.join("World").join("level.dat"), b"level").unwrap();
         std::fs::write(dir.join("World").join("region").join("r.0.0.mca"), b"chunk").unwrap();
 
-        copy_save_dir(&dir, "World", "World Copy").unwrap();
+        copy_save_dir(
+            crate::test_support::saves().as_ref(),
+            &dir,
+            "World",
+            "World Copy",
+        )
+        .unwrap();
 
         assert_eq!(
             std::fs::read(dir.join("World Copy").join("level.dat")).unwrap(),
