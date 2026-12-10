@@ -1832,7 +1832,8 @@ async fn batch_disable_mods(
 
 /// 校验「纯文件名」：必须是单个普通路径分量，且是相对路径。
 ///
-/// 拒绝 `/`、`\`、`..`、绝对路径、盘符前缀与冒号（Windows ADS）。
+/// 拒绝 `/`、`\`、`..`、绝对路径、盘符前缀、冒号（Windows ADS）与控制字符
+/// （NUL 会被各层 C 接口截断，`a\0b` 与 `a` 指向同一文件）。
 /// **所有会与 mods 目录拼路径的用户输入都必须先过这里**——包括下载目标名，也包括被
 /// 删除的旧文件名：早期版本只校验了前者，导致 `change-version` 的 `fileName` 可传
 /// `../../x` 删除 mods 目录外的文件。
@@ -1850,6 +1851,8 @@ fn validate_plain_file_name(file_name: &str) -> ApiResult<()> {
     let has_colon = file_name.contains(':');
     // 单点/双点：components() 会把 `.` 规范化掉，必须单独判。
     let is_dot = trimmed == "." || trimmed == "..";
+    // 控制字符（含 NUL）：NUL 会让下层 C 接口截断文件名，换行等也会污染日志/UI。
+    let has_control = file_name.chars().any(char::is_control);
     // 兜一层平台原生判定（Windows 前缀等）。
     let single_normal_component = matches!(
         (
@@ -1858,7 +1861,13 @@ fn validate_plain_file_name(file_name: &str) -> ApiResult<()> {
         ),
         (1, Some(std::path::Component::Normal(_)))
     );
-    if trimmed.is_empty() || has_separator || has_colon || is_dot || !single_normal_component {
+    if trimmed.is_empty()
+        || has_separator
+        || has_colon
+        || is_dot
+        || has_control
+        || !single_normal_component
+    {
         return Err(ApiError::bad_request(
             "INVALID_FILE_NAME",
             "fileName must be a plain file name",
@@ -3291,6 +3300,10 @@ mod mod_download_tests {
             "   ",
             ".",
             "..",
+            // 控制字符：NUL 会被下层 C 接口截断，`a\0b` 与 `a` 指向同一文件
+            "a\0b",
+            "\0",
+            "evil\n.jar",
         ];
         for name in evil {
             assert!(
@@ -3795,7 +3808,7 @@ mod tests {
         let dir = temp_dir("save-copy-bad-name");
         std::fs::create_dir_all(dir.join("World")).unwrap();
 
-        for new_name in ["../evil", "a/b", "a\\b", "..", "", "C:evil"] {
+        for new_name in ["../evil", "a/b", "a\\b", "..", "", "C:evil", "a\0b"] {
             let err = copy_save_dir(&dir, "World", new_name).unwrap_err();
             assert_eq!(err.status, StatusCode::BAD_REQUEST, "name={new_name}");
             assert_eq!(err.code, "INVALID_FILE_NAME", "name={new_name}");
