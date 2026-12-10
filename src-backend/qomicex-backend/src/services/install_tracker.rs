@@ -740,8 +740,25 @@ impl InstallTracker {
         let kind_owned = kind;
         let id_owned = instance_id;
 
+        // runner 放进独立任务：runner 内部任何 panic（计时下溢、下载器断言……）只会
+        // 终结那个任务，本任务经 JoinHandle 的 `Err` 照常收尾成 failed 终态。#497：
+        // 直接 `runner(..).await` 时 panic 让任务静默消失、tracker 记录停在非终态，
+        // SSE 永远推这张卡，cancel 只置标志已无人读取——前端删一次复活一次。
+        let runner_handle = handle.clone();
+        let inner = tokio::spawn(async move { runner(runner_handle).await });
         tokio::spawn(async move {
-            let outcome = runner(handle.clone()).await;
+            let outcome = match inner.await {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    tracing::error!(
+                        instance = %id_owned,
+                        kind = %kind_owned,
+                        error = %e,
+                        "install: runner 异常终止"
+                    );
+                    Err(format!("安装任务异常终止：{e}"))
+                }
+            };
             // 区分「用户主动取消」与「真实失败」：并行分支快速失败时会 request_cancel
             // 置位让其余分支退出，此时 outcome 携带真实错误——不能因 is_cancelled 被置位
             // 就吞掉真实原因误报为 cancelled。仅当 outcome 为取消哨兵（"安装已取消"）
@@ -1337,5 +1354,36 @@ mod tests {
         ] {
             assert!(should_keep_in_active(s, None), "{s} 应在 SSE 中保留");
         }
+    }
+
+    /// #497 回归：runner panic 后任务必须落终态。旧实现直接 `runner(..).await`，
+    /// panic 让任务消失而记录停在 queued/downloading：SSE 永远推这张卡，
+    /// cancel 只置标志再没人读，前端删一次复活一次。
+    #[tokio::test]
+    async fn runner_panic_leaves_terminal_state() {
+        let tracker = InstallTracker::new(crate::test_support::core());
+        let id = "panic-zombie".to_string();
+        tracker.start_modpack_install(id.clone(), |_handle| async {
+            panic!("batch watchdog exploded");
+        });
+
+        let mut last = String::from("<no state>");
+        for _ in 0..500 {
+            let Some(p) = tracker.get_state(&id) else {
+                panic!("runner panic 后任务记录不应消失");
+            };
+            if matches!(p.status.as_str(), "failed" | "cancelled" | "completed") {
+                assert_eq!(p.status, "failed", "runner panic 应落 failed 而非取消/完成");
+                assert!(
+                    p.error.unwrap_or_default().contains("异常终止"),
+                    "failed 终态必须带上异常原因，供下载中心展示"
+                );
+                assert_eq!(tracker.active_kind(&id), None, "终态任务不得再占用实例");
+                return;
+            }
+            last = p.status;
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("runner panic 后任务仍是非终态（{last}）：该僵尸卡片无法取消、无法删除");
     }
 }
