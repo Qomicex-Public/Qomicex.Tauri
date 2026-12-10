@@ -326,4 +326,4 @@ cp target/wasm32-unknown-unknown/release/dev_test_wasm.wasm ../dev.test.wasm/plu
 - 在 `src/i18n/` 下建 zh-CN/en 目录（翻译改 submodule）
 - 用原生 `<a>` 做内部导航、用原生 `<select>`、手写 icon ternary
 - 用 `qomicex_core::services::*` 直连 core 实现，绕过 `api/` trait 与 `GameCore` Facade；或为下游方便放宽 core 的 `pub(crate)`
-- `git push --force` / `--force-with-lease`（含改写合并提交）
+- 用 `git push --force` / `--force-with-lease` 更新 `main`，或靠 force push 绕过 PR 评审（功能分支修正历史可用 `--force-with-lease`）
