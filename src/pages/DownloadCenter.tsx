@@ -271,6 +271,9 @@ function TaskCard({ task, t, onFix }: { task: DownloadTask; t: TFunc; onFix?: (t
                   } else if (task.type === 'file' && task.taskId) {
                     cancelResourceDownload(task.taskId).then(() => removeTask(task.id))
                   } else if (task.instanceId) {
+                    // 后端取消是协作式的（runner 下一轮循环才看到标志），期间 SSE 仍在
+                    // 推这条任务；不登记清除就会被自动补卡，表现为「删了又回来」（#497）。
+                    dismissBackendTask(task.instanceId)
                     cancelInstall(task.instanceId).then(() => removeTask(task.id)).catch(() => removeTask(task.id))
                   }
                 }}>
@@ -317,6 +320,8 @@ function TaskCard({ task, t, onFix }: { task: DownloadTask; t: TFunc; onFix?: (t
                     cancelResourceDownload(task.taskId).then(() => removeTask(task.id))
                   } else if (task.instanceId) {
                     // 更新与安装共用同一 tracker 与取消端点（按 instanceId 键）。
+                    // 取消期间后端仍会推这条任务，先登记清除避免「删了又回来」（#497）。
+                    dismissBackendTask(task.instanceId)
                     cancelInstall(task.instanceId).then(() => removeTask(task.id)).catch(() => removeTask(task.id))
                   }
                 }}>
