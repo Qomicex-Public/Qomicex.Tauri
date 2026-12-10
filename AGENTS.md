@@ -208,6 +208,8 @@ import { x } from './baz'        // 错误 — Vite 会报错
 - 跨仓顺序：core PR 先合，主仓随后 bump pin；禁止把未合并分支的提交当 pin
 - 下沉方向：启动器私有（UI、i18n、实例数据、多源聚合策略）留主仓；通用判定（版本比较、文件格式、进程控制、缓存策略）下沉 core，并带回归用例
 
+> 现状例外（存量，非目标边界）：`endpoints/modpack.rs`、`services/install_service.rs` 仍直接使用 `services::installers::{factory::DefaultInstallerFactory, installer::{Installer, MissFileData}}`；`services/game_log.rs`、`services/crash_watcher.rs` 使用 `services::launch::process` 的日志与退出订阅。这些是旧安装器与日志桥的待迁移路径：新增代码不要新增 `services::*` 直连，core 也不要在迁移完成前收紧它们的可见性。
+
 ### 跨平台
 
 Windows / Linux / macOS 都要支持。
