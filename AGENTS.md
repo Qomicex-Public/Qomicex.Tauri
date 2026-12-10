@@ -196,6 +196,20 @@ import { x } from './baz'        // 错误 — Vite 会报错
 - dev 凭据用 `.env.local`（debug-only，`src/dev_env.rs` 加载，不触发 `build.rs` 重编）
 - 无 OpenAPI 端点（C# 的 `/openapi/v1.json` 已移除）
 
+### core API 边界（关键）
+
+`qomicex-core-rust` 的公开面只有三层：`api/`（`pub trait`）→ `GameCore` Facade（`Arc<dyn Trait>` 注入）→ `services/`（全部 `pub(crate)`）；`GameCoreBuilder` 是唯一构造入口。
+
+- 主仓只用 `GameCore` 访问器（`core.auth()` / `locator()` / `java_provider()` / `launch()` / `version()` / `local_resource_provider()` / `create_modrinth_source()` / `create_curseforge_source()` / `create_options()`）或 `api/` 的 trait 对象，禁止 `use qomicex_core::services::*` 直连实现
+- 缺能力时先在 core 加 trait 方法或 Facade 工厂，再把实现收进 `services/`；不为下游调用方便放宽 core 可见性
+- `util/` 只放无领域语义的纯工具（命令行分词、哈希、路径归一）；版本检测、存档、Java、options、进程控制属领域服务，进对应 trait
+- 测试需要真实实现时用真实 `GameCore`（`crate::test_support`），不写实现替身、不为测试绕过 Facade
+- 下游适配上游：core API 变更先改主仓调用点；只有 core 本身设计缺陷才改 core，并按 ADR-144 说明依据
+- 跨仓顺序：core PR 先合，主仓随后 bump pin；禁止把未合并分支的提交当 pin
+- 下沉方向：启动器私有（UI、i18n、实例数据、多源聚合策略）留主仓；通用判定（版本比较、文件格式、进程控制、缓存策略）下沉 core，并带回归用例
+
+> 现状例外（存量，非目标边界）：`endpoints/modpack.rs`、`services/install_service.rs` 仍直接使用 `services::installers::{factory::DefaultInstallerFactory, installer::{Installer, MissFileData}}`；`services/game_log.rs`、`services/crash_watcher.rs` 使用 `services::launch::process` 的日志与退出订阅。这些是旧安装器与日志桥的待迁移路径：新增代码不要新增 `services::*` 直连，core 也不要在迁移完成前收紧它们的可见性。
+
 ### 跨平台
 
 Windows / Linux / macOS 都要支持。
@@ -313,3 +327,5 @@ cp target/wasm32-unknown-unknown/release/dev_test_wasm.wasm ../dev.test.wasm/plu
 - 假设 Windows-only（三平台都要支持）
 - 在 `src/i18n/` 下建 zh-CN/en 目录（翻译改 submodule）
 - 用原生 `<a>` 做内部导航、用原生 `<select>`、手写 icon ternary
+- 用 `qomicex_core::services::*` 直连 core 实现，绕过 `api/` trait 与 `GameCore` Facade；或为下游方便放宽 core 的 `pub(crate)`
+- 用 `git push --force` / `--force-with-lease` 更新 `main`，或靠 force push 绕过 PR 评审（功能分支修正历史可用 `--force-with-lease`）
