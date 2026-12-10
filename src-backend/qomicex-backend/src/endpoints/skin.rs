@@ -1421,6 +1421,17 @@ fn normalize_skin_model(model: &str) -> String {
     }
 }
 
+/// 哈希命中时按请求的模型覆盖条目：同一纹理可以按经典/纤细两种手臂几何保存，
+/// 保留旧标记会让预览与应用按错误的手臂宽度渲染。返回是否需要落盘。
+fn apply_library_model(existing: &mut LibrarySkin, requested: &str) -> bool {
+    let model = normalize_skin_model(requested);
+    if existing.model == model {
+        return false;
+    }
+    existing.model = model;
+    true
+}
+
 /// Accept standard skin textures only; also blocks HTML error pages that were
 /// saved under a `.png` name by a broken upstream.
 fn validate_skin_png(data: &[u8]) -> ApiResult<()> {
@@ -1521,10 +1532,13 @@ fn write_library_item(
     let _guard = library_write_lock()
         .lock()
         .map_err(|_| ApiError::internal("skin library lock poisoned"))?;
-    if let Some(existing) = read_library_items()?
+    if let Some(mut existing) = read_library_items()?
         .into_iter()
         .find(|item| item.hash.as_deref() == Some(hash.as_str()))
     {
+        if apply_library_model(&mut existing, model) {
+            write_library_meta(&existing)?;
+        }
         return Ok(existing);
     }
     let dir = library_dir();
@@ -2729,5 +2743,39 @@ mod skin_library_tests {
         )
         .unwrap();
         assert!(item.hash.is_none());
+    }
+
+    fn library_item(model: &str) -> LibrarySkin {
+        LibrarySkin {
+            id: "abc".to_string(),
+            name: "x".to_string(),
+            model: model.to_string(),
+            source: "local".to_string(),
+            created_at: 1,
+            hash: Some("h".to_string()),
+        }
+    }
+
+    #[test]
+    fn hash_hit_updates_model_in_both_directions() {
+        let mut classic = library_item("classic");
+        assert!(apply_library_model(&mut classic, "slim"));
+        assert_eq!(classic.model, "slim");
+
+        let mut slim = library_item("slim");
+        assert!(apply_library_model(&mut slim, "classic"));
+        assert_eq!(slim.model, "classic");
+    }
+
+    #[test]
+    fn hash_hit_with_same_model_skips_rewrite() {
+        // 返回值即「是否需要 write_library_meta」：false 表示同模型重复保存不产生写入
+        let mut classic = library_item("classic");
+        assert!(!apply_library_model(&mut classic, "classic"));
+        assert!(!apply_library_model(&mut classic, " Classic "));
+        assert_eq!(classic.model, "classic");
+
+        let mut slim = library_item("slim");
+        assert!(!apply_library_model(&mut slim, "SLIM"));
     }
 }
