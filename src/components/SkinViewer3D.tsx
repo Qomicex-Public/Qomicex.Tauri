@@ -21,6 +21,8 @@ interface Props {
   capeUrl?: string | null
   showCape?: boolean
   onModelDetected?: (model: 'classic' | 'slim', textureUrl: string) => void
+  /** 该纹理最终加载失败（请求错误或超时重试用尽）；调用方据此显示失败态与重试入口 */
+  onLoadFailed?: (textureUrl: string) => void
 }
 
 interface SkinRequest {
@@ -36,7 +38,7 @@ function toSkinModel(model: SkinModel): 'default' | 'slim' | 'auto-detect' {
   return model === 'classic' ? 'default' : model === 'slim' ? 'slim' : 'auto-detect'
 }
 
-export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, width = 300, height = 400, name, showNameTag = true, background = 'rgb(30,30,37)', panoramaUrl, zoom = 0.7, capeUrl = null, showCape = true, onModelDetected }: Props) {
+export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, width = 300, height = 400, name, showNameTag = true, background = 'rgb(30,30,37)', panoramaUrl, zoom = 0.7, capeUrl = null, showCape = true, onModelDetected, onLoadFailed }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const viewerRef = useRef<SkinViewer | null>(null)
   const latestRequest = useRef<SkinRequest | null>(null)
@@ -45,10 +47,15 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
   const attemptRef = useRef(0)
   const generationRef = useRef(0)
   const onModelDetectedRef = useRef(onModelDetected)
+  const onLoadFailedRef = useRef(onLoadFailed)
 
   useEffect(() => {
     onModelDetectedRef.current = onModelDetected
   }, [onModelDetected])
+
+  useEffect(() => {
+    onLoadFailedRef.current = onLoadFailed
+  }, [onLoadFailed])
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -95,7 +102,8 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
         clearTimeout(timer)
         if (inFlightRef.current?.attemptId === attemptId) inFlightRef.current = null
       }
-      // 迟到完成可能用旧纹理覆盖当前画面；没有在途请求时按最新请求重载
+      // 迟到完成可能用旧纹理覆盖当前画面；没有在途请求时按最新请求重载。
+      // 保持现状：该路径无需调用方介入，重载完成后最终状态正确。
       const rearmLatest = () => {
         if (inFlightRef.current) return
         pendingRef.current = latestRequest.current
@@ -112,13 +120,15 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
           kick()
           return
         }
-        // 没有更新请求：当前请求重试一次，避免永久丢失；重试后仍超时则不再排队
+        // 没有更新请求：当前请求重试一次，避免永久丢失；重试后仍超时则交给调用方显示失败态
         if (!next.retried && requestGeneration === generationRef.current) {
           const retry: SkinRequest = { ...next, retried: true }
           latestRequest.current = retry
           pendingRef.current = retry
           kick()
+          return
         }
+        if (requestGeneration === generationRef.current) onLoadFailedRef.current?.(next.textureUrl)
       }, SKIN_LOAD_TIMEOUT_MS)
 
       const superseded = () => requestGeneration !== generationRef.current
@@ -153,6 +163,8 @@ export function SkinViewer3D({ textureUrl, model = 'auto-detect', className, wid
             rearmLatest()
             return
           }
+          // 最新请求自身失败：交给调用方显示失败态并提供重试
+          onLoadFailedRef.current?.(next.textureUrl)
           kick()
         })
     }

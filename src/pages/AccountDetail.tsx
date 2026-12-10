@@ -49,6 +49,7 @@ export default function AccountDetail() {
   const [showMicrosoftReauth, setShowMicrosoftReauth] = useState(false)
   const [skinRefreshing, setSkinRefreshing] = useState(false)
   const [detectedModel, setDetectedModel] = useState<{ textureUrl: string; model: 'classic' | 'slim' } | null>(null)
+  const [failedTextureUrl, setFailedTextureUrl] = useState<string | null>(null)
   const capeImagesRef = useRef<Map<string, string>>(new Map())
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -67,6 +68,7 @@ export default function AccountDetail() {
   // 账号或纹理变化后，旧检测结果不再对应当前预览
   useEffect(() => {
     setDetectedModel(null)
+    setFailedTextureUrl(null)
   }, [uuid, textureUrl])
 
   // 披风图源：非微软 → /skin/cape（profile capeUrl）；微软 → mcCapes 的 ACTIVE 披风裁剪图（见下方）。
@@ -232,6 +234,7 @@ export default function AccountDetail() {
   const currentModel = previewModel === 'auto-detect'
     ? (detectedModel?.textureUrl === textureUrl ? detectedModel.model : null)
     : previewModel
+  const skinLoadFailed = failedTextureUrl === textureUrl
 
   return (
     <PageShell className="space-y-6 p-8 overflow-y-auto scroll-fade-mask">
@@ -245,7 +248,15 @@ export default function AccountDetail() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="lg:col-span-1">
             <div className="glass-surface flex flex-col items-center gap-3 rounded-xl border bg-card p-6">
-              <SkinViewer3D textureUrl={textureUrl} model={previewModel} onModelDetected={(model, url) => { if (url === textureUrl) setDetectedModel({ textureUrl: url, model }) }} width={280} height={380} className="rounded-lg" name={account.name} showNameTag={showNameTag} panoramaUrl="/panorama.png" capeUrl={capeUrl} showCape={showCape} />
+              <SkinViewer3D textureUrl={textureUrl} model={previewModel} onModelDetected={(model, url) => { if (url === textureUrl) { setDetectedModel({ textureUrl: url, model }); setFailedTextureUrl(null) } }} onLoadFailed={(url) => { if (url === textureUrl) setFailedTextureUrl(url) }} width={280} height={380} className="rounded-lg" name={account.name} showNameTag={showNameTag} panoramaUrl="/panorama.png" capeUrl={capeUrl} showCape={showCape} />
+              {skinLoadFailed && (
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-destructive">
+                  <span>{t('accountDetail.skinLoadFailed')}</span>
+                  <Button variant="outline" size="sm" onClick={handleSkinRefresh} disabled={skinRefreshing}>
+                    <MorphActionIcon active={skinRefreshing} busy={RotateCwData} rest={RotateCwData} className="mr-1 h-3 w-3" /> {t('common.retry')}
+                  </Button>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-center gap-4">
                 <button onClick={() => setShowNameTag(v => !v)} className={`flex items-center gap-2 text-xs ${showNameTag ? 'text-primary' : 'text-muted-foreground'}`}>
                   <div className={`h-3.5 w-7 rounded-full p-0.5 transition-colors ${showNameTag ? 'bg-primary' : 'bg-input'}`}>
