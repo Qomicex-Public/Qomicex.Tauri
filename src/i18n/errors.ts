@@ -11,6 +11,7 @@ const CODE_TO_KEY: Record<string, string> = {
   FORBIDDEN: 'errors.forbidden',
   // 文件被其它进程占用（Windows 共享冲突）：给出可操作提示，而非「服务器内部错误」
   MOD_FILE_IN_USE: 'errors.modFileInUse',
+  SHADERPACK_FILE_IN_USE: 'errors.shaderpackFileInUse',
   BAD_REQUEST: 'errors.badRequest',
   INTERNAL_ERROR: 'errors.internalError',
   UPSTREAM_ERROR: 'errors.upstreamError',
