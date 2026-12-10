@@ -1291,11 +1291,10 @@ fn get_required_java_version(json_path: &Path) -> ApiResult<i32> {
         return Ok(maj as i32);
     }
     if let Some(inherits) = node.get("inheritsFrom").and_then(Value::as_str) {
-        if let Some(parent_dir) = json_path.parent().and_then(Path::parent) {
-            let parent_version_path = parent_dir
-                .join("versions")
-                .join(inherits)
-                .join(format!("{inherits}.json"));
+        // json_path 是 `{gameDir}/versions/{ver}/{ver}.json`，parent().parent()
+        // 已经是 `{gameDir}/versions`，直接拼父版本目录，不能再加一层 "versions"。
+        if let Some(versions_dir) = json_path.parent().and_then(Path::parent) {
+            let parent_version_path = versions_dir.join(inherits).join(format!("{inherits}.json"));
             return get_required_java_version(&parent_version_path);
         }
     }
@@ -1970,5 +1969,61 @@ mod tests {
             runtime_with(21, JavaState::InvalidPath),
         ];
         assert!(select_java_runtime(runtimes, 21).is_none());
+    }
+
+    fn write_version_json(root: &Path, version: &str, content: &str) -> PathBuf {
+        let dir = root.join("versions").join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{version}.json"));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    async fn requirement_for(root: &Path, version: &str) -> ApiResult<JavaRequirementResponse> {
+        requirement(Query(RequirementQuery {
+            game_dir: root.to_string_lossy().into_owned(),
+            version: version.to_string(),
+        }))
+        .await
+        .map(|Json(response)| response)
+    }
+
+    /// `inheritsFrom` 的父版本目录在 `{gameDir}/versions` 下，不能再多拼一层
+    /// "versions"（否则恒 404）。用实例版本目录名（modded 实例）走通接口。
+    #[tokio::test]
+    async fn requirement_resolves_java_version_through_inherits_from() {
+        let root = std::env::temp_dir().join(format!("qomicex-java-req-{}", uuid::Uuid::new_v4()));
+        write_version_json(&root, "1.20.1", r#"{"javaVersion":{"majorVersion":17}}"#);
+        write_version_json(&root, "1.20.1-Forge-47.1.0", r#"{"inheritsFrom":"1.20.1"}"#);
+
+        let got = requirement_for(&root, "1.20.1-Forge-47.1.0").await.unwrap();
+        assert_eq!(got.required_major_version, 17);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn requirement_keeps_direct_java_version() {
+        let root = std::env::temp_dir().join(format!("qomicex-java-req-{}", uuid::Uuid::new_v4()));
+        write_version_json(&root, "1.21.1", r#"{"javaVersion":{"majorVersion":21}}"#);
+
+        let got = requirement_for(&root, "1.21.1").await.unwrap();
+        assert_eq!(got.required_major_version, 21);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn requirement_follows_deep_inherits_chain() {
+        let root = std::env::temp_dir().join(format!("qomicex-java-req-{}", uuid::Uuid::new_v4()));
+        write_version_json(&root, "1.20.1", r#"{"javaVersion":{"majorVersion":17}}"#);
+        write_version_json(&root, "1.20.1-Forge", r#"{"inheritsFrom":"1.20.1"}"#);
+        write_version_json(
+            &root,
+            "1.20.1-Forge-47.1.0",
+            r#"{"inheritsFrom":"1.20.1-Forge"}"#,
+        );
+
+        let got = requirement_for(&root, "1.20.1-Forge-47.1.0").await.unwrap();
+        assert_eq!(got.required_major_version, 17);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
