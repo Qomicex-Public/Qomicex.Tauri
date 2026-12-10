@@ -1383,7 +1383,7 @@ async fn launch_instance(
                 // 取消可能落在 core.launch() 无检查点窗口内：若已置取消位，杀掉刚
                 // 拉起的进程并按取消结算，不进运行列表（否则取消后游戏仍被启动）。
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    crate::services::launch_tracker::kill_process(pid);
+                    core.launch().kill_blocking(pid);
                     tracing::info!(instance = %instance_id, pid, "launch: cancelled after process start");
                     tracker.cancel_and_remove(&instance_id);
                     return;

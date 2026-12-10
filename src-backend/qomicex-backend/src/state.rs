@@ -268,7 +268,7 @@ impl AppState {
         log_level.set_level(saved_log);
 
         let install_tracker = Arc::new(InstallTracker::new(core.clone()));
-        let launch_tracker = Arc::new(LaunchTracker::new());
+        let launch_tracker = Arc::new(LaunchTracker::new(core.clone()));
         let game_log = Arc::new(GameLogService::new());
         GameLogService::spawn(&game_log);
         // 崩溃监控：订阅游戏进程退出事件，收集诊断并写 LaunchTracker 终态
