@@ -1106,6 +1106,7 @@ async fn launch_instance(
         req.window_fullscreen,
     );
     let extra_libraries = crate::services::compat_libraries::extra_libraries();
+    let remove_libraries = crate::services::compat_libraries::remove_libraries();
     let game_language = req
         .language
         .unwrap_or_else(|| crate::settings::load_settings().language);
@@ -1154,7 +1155,11 @@ async fn launch_instance(
 
                 let miss_files = repair_core
                     .locator()
-                    .get_miss_files_from_json_with_extra(&json_content, &extra_libraries)
+                    .get_miss_files_from_json_with_extra(
+                        &json_content,
+                        &extra_libraries,
+                        &remove_libraries,
+                    )
                     .await
                     .map_err(|e| e.to_string())?;
                 let miss_files: Vec<_> = miss_files
@@ -1366,6 +1371,7 @@ async fn launch_instance(
                 auth_options: Some(auth_options),
                 game_root: Some(game_dir.clone()),
                 extra_libraries: Some(extra_libraries.clone()),
+                remove_libraries: Some(remove_libraries.clone()),
                 extra_game_args,
                 on_stage: Some(stage_callback),
             };
@@ -1787,6 +1793,7 @@ async fn scan_missing_files(
         .get_miss_files_from_json_with_extra(
             &json_content,
             &crate::services::compat_libraries::extra_libraries(),
+            &crate::services::compat_libraries::remove_libraries(),
         )
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
