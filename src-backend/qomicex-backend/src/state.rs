@@ -168,8 +168,11 @@ impl AppState {
         let http_client =
             build_http_client(&user_agent, proxy_url.as_deref(), no_proxy, ignore_ssl);
 
-        let mods_icon_dir = settings::resolve_base_dir().join("QML").join("mod-icons");
+        let base_dir = settings::resolve_base_dir();
+        let mods_icon_dir = base_dir.join("QML").join("mod-icons");
         let _ = std::fs::create_dir_all(&mods_icon_dir);
+        // 标签等 core 侧缓存与 ftb / mods-cache 同根，便于 /settings/cache-stats 统一管理。
+        let core_cache_dir = base_dir.join("QML").join("cache");
 
         let mut builder = GameCoreBuilder::new();
         builder
@@ -189,7 +192,8 @@ impl AppState {
             .use_microsoft_auth(microsoft_client_id)
             .use_download_mirror(global_mirror)
             .with_http_client(http_client.clone())
-            .with_icon_cache_dir(mods_icon_dir);
+            .with_icon_cache_dir(mods_icon_dir)
+            .with_cache_dir(core_cache_dir);
         let core = builder.build();
 
         // 下载管理器（对应 DownloadSessionManagerBuilder 的核心参数）。

@@ -121,7 +121,7 @@ function ApiDemo() {
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => void run('showToast', () => api.call('showToast', '这是一条 Toast', 'success'))}>showToast</Button>
-          <Button size="sm" variant="outline" onClick={() => void run('proxyFetch', () => api.call('proxyFetch', { url: 'https://api.modrinth.com/v2/tag/game_version', method: 'GET', timeoutMs: 8000 }))}>proxyFetch Modrinth</Button>
+          <Button size="sm" variant="outline" onClick={() => void run('proxyFetch', () => api.call('proxyFetch', { url: 'https://api.modrinth.com/v2/search?limit=1', method: 'GET', timeoutMs: 8000 }))}>proxyFetch Modrinth</Button>
           <Button size="sm" variant="secondary" onClick={() => void run('execCommand', () => api.call('execCommand', 'echo hello from plugin'))}>execCommand echo</Button>
           <Button size="sm" variant="outline" onClick={() => void run('download.list', () => api.call('download.list'))}>download.list</Button>
           <Button size="sm" variant="secondary" onClick={() => void run('readText', () => api.call('readText', 'plugin.txt'))}>readText</Button>
