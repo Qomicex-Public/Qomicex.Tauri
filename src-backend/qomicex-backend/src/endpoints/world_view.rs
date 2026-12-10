@@ -120,9 +120,17 @@ async fn open(
     }
     // 打开存档要解析 level.dat、扫描维度并统计区块，是同步 CPU/IO 任务，
     // 放到阻塞线程池，避免占用 tokio worker 拖慢同进程的其它接口。
+    let r = crate::endpoints::instance_files::resolve(&id, &state)?;
+    let saves: std::sync::Arc<dyn qomicex_core::api::local::SavesManager + Send + Sync> =
+        std::sync::Arc::from(state.core.local_resource_provider().create_saves(
+            r.game_dir.to_str().unwrap_or_default(),
+            &r.version,
+            r.isolated,
+            &state.curse_forge_api_key,
+        ));
     let svc = state.world_view.clone();
     let key = req.key.clone();
-    let info = tokio::task::spawn_blocking(move || svc.open(key, &dir))
+    let info = tokio::task::spawn_blocking(move || svc.open(key, &dir, saves))
         .await
         .map_err(|e| ApiError::internal(format!("任务失败: {e}")))?
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "WORLD_OPEN_FAILED", e))?;

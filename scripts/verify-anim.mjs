@@ -12,7 +12,8 @@
  *   4. 实例扫描失败：显示错误行、点重试恢复；列表不等远程版本清单
  *   5. 资源详情：长不可断内容不撑破页面（单列 grid 轨道不被 min-content 撑开）
  *   6. 皮肤库抽屉：骨架与真实卡片同高、缩略图有占位、滚动到底自动续接第二页
- *   7. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
+ *   7. 账户详情：皮肤加载失败显示重试，重试再发请求且成功后清除提示
+ *   8. 全局门控：data-anim-enabled=false 时入场块 t=0 即 opacity=1
  *
  * 运行：node scripts/verify-anim.mjs [--headed]
  */
@@ -421,14 +422,32 @@ try {
     await new Promise((resolve) => setTimeout(resolve, pageNum === 1 ? 900 : 300))
     return route.fulfill({ json: pageNum === 1 ? catalogPage(1, 2) : catalogPage(2, null) })
   })
-  // 贴图一律给一张合法 PNG：abort 会让 three/skinview3d 以 Event 拒绝，
-  // 变成 unhandledrejection（会被最后的「无页面级 JS 异常」判失败）。
-  const tinyPng = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
+  // 贴图一律给一张合法的 64x64 PNG：abort 或 1x1 贴图会让 three/skinview3d 以
+  // Event 拒绝 / 探测不到模型，变成 unhandledrejection 或立即失败态。
+  const skinPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAmElEQVR4nO3QMREAIBDAsJeNHOTgCmRkoEP2Xmftc382OkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAO0B1JrypMWMkPYAAAAASUVORK5CYII=',
     'base64',
   )
-  await page.route('**/texture**', (route) =>
-    route.fulfill({ status: 200, contentType: 'image/png', body: tinyPng }))
+  // 前几次贴图请求先挂起：组件 10s 超时后自动重试一次，20s 仍超时进入失败态；
+  // 之后放行并点重试，验证重试真的再发请求、成功后失败提示清除。
+  let holdTextures = true
+  let releaseTextures = () => {}
+  const textureGate = new Promise((resolve) => { releaseTextures = resolve })
+  let textureRequests = 0
+  // 在路由处理里通知（而不是靠 Node 侧读计数）：请求真正被 Playwright 处理后才算一次，
+  // 否则点完重试立刻读计数会读到旧值。按 URL 去重，避免同 URL 的重复请求误报。
+  const textureUrls = []
+  let onNewTextureUrl = () => {}
+  await page.route('**/texture**', async (route) => {
+    textureRequests += 1
+    const url = route.request().url()
+    if (!textureUrls.includes(url)) {
+      textureUrls.push(url)
+      onNewTextureUrl()
+    }
+    if (holdTextures) await textureGate
+    return route.fulfill({ status: 200, contentType: 'image/png', body: skinPng })
+  })
 
   await page.goto(`${VITE_URL}/accounts/${accountId}`, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('[data-skin-library-open]', { timeout: 15000 })
@@ -442,6 +461,33 @@ try {
     await page.keyboard.press('Escape')
     await page.waitForTimeout(250)
   }
+
+  // 皮肤加载失败态：挂起的贴图超时（含自动重试一次）后出现提示；
+  // 点重试应先发一次新请求并清除提示，之后不会再回到失败态。
+  await page.waitForSelector('[data-skin-load-failed]', { timeout: 30000 })
+  const requestsAtFailure = textureRequests
+  // 点击前先挂上「新纹理请求」的通知，等它真的被路由处理后才能读计数
+  const retryRequestHandled = new Promise((resolve) => { onNewTextureUrl = resolve })
+  await page.$eval('[data-skin-retry]', (el) => el.click())
+  await Promise.race([
+    retryRequestHandled,
+    page.waitForTimeout(5000).then(() => {
+      throw new Error('点击重试后 5s 内没有新的纹理请求')
+    }),
+  ])
+  const requestsAfterRetry = textureRequests
+  await page.waitForSelector('[data-skin-load-failed]', { state: 'detached', timeout: 5000 })
+  // 放行挂起的贴图，别让路由永远不 settle
+  holdTextures = false
+  releaseTextures()
+  await page.waitForTimeout(1500)
+  const failedAfterRetry = await page.$('[data-skin-load-failed]')
+  check(
+    '账户详情：皮肤加载失败显示重试，重试发起新请求后提示清除',
+    requestsAfterRetry > requestsAtFailure && !failedAfterRetry,
+    `${requestsAtFailure} → ${requestsAfterRetry} 次请求`,
+  )
+
   await page.$eval('[data-skin-library-open]', (el) => el.click())
   await page.waitForSelector('[data-skin-tabs]', { timeout: 5000 })
   await page.click('[data-skin-tabs] button:nth-of-type(2)')

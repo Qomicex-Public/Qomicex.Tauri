@@ -3,8 +3,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::nbt;
+use qomicex_core::api::local::SavesManager;
+
 use super::palette::{self, Palette, PlayerInfo, Waypoint};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -44,6 +46,7 @@ pub struct World {
     pub palette: Palette,
     pub waypoints: Vec<Waypoint>,
     pub player: Option<PlayerInfo>,
+    pub saves: Arc<dyn SavesManager + Send + Sync>,
 }
 
 /// Anvil region 文件的位置表（location table）长度：1024 项 × 4 字节 = 4 KiB。
@@ -115,6 +118,7 @@ fn detect_instance_root(save_dir: &Path) -> PathBuf {
 pub fn open_world(
     save_dir: &Path,
     instance_root_override: Option<PathBuf>,
+    saves: Arc<dyn SavesManager + Send + Sync>,
 ) -> Result<World, String> {
     if !save_dir.is_dir() {
         return Err(format!("存档目录不存在: {}", save_dir.display()));
@@ -126,7 +130,7 @@ pub fn open_world(
     let instance_root = instance_root_override.unwrap_or_else(|| detect_instance_root(save_dir));
 
     let palette = Palette::load(&instance_root, &level_dat)?;
-    let save_name = read_level_name(&level_dat).unwrap_or_else(|| {
+    let save_name = read_level_name(&level_dat, saves.as_ref()).unwrap_or_else(|| {
         save_dir
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -203,6 +207,7 @@ pub fn open_world(
         palette,
         waypoints,
         player,
+        saves,
     })
 }
 
@@ -391,45 +396,24 @@ pub fn resolve_ymax(ymax: i64, dim: &DimensionInfo) -> i32 {
     }
 }
 
-pub fn read_level_name(level_dat: &Path) -> Option<String> {
-    let bytes = std::fs::read(level_dat).ok()?;
-    let mut out = Vec::new();
-    {
-        use flate2::read::GzDecoder;
-        use std::io::Read;
-        GzDecoder::new(&bytes[..]).read_to_end(&mut out).ok()?;
-    }
-    let (_, root) = nbt::parse(&out).ok()?;
-    root.get("Data")?
-        .get("LevelName")?
-        .as_str()
-        .map(|s| s.to_string())
+pub fn read_level_name(level_dat: &Path, saves: &dyn SavesManager) -> Option<String> {
+    let save_dir = level_dat.parent()?.to_str()?;
+    saves.read_level_info(save_dir)?.name
 }
 
-pub fn read_world_seed(level_dat: &Path) -> Option<String> {
-    let bytes = std::fs::read(level_dat).ok()?;
-    let mut out = Vec::new();
-    {
-        use flate2::read::GzDecoder;
-        use std::io::Read;
-        GzDecoder::new(&bytes[..]).read_to_end(&mut out).ok()?;
-    }
-    let (_, root) = nbt::parse(&out).ok()?;
-    let data = root.get("Data")?;
-    data.get("WorldGenSettings")
-        .and_then(|w| w.get("seed"))
-        .and_then(|s| s.as_i64())
-        .or_else(|| data.get("RandomSeed").and_then(|s| s.as_i64()))
-        .map(|v| v.to_string())
+pub fn read_world_seed(level_dat: &Path, saves: &dyn SavesManager) -> Option<String> {
+    let save_dir = level_dat.parent()?.to_str()?;
+    saves.read_level_info(save_dir)?.seed.map(|v| v.to_string())
 }
 
 impl World {
     pub fn info(&self) -> WorldInfo {
+        let name = read_level_name(&self.level_dat, self.saves.as_ref()).unwrap_or_default();
         WorldInfo {
             save_dir: self.save_dir.to_string_lossy().into_owned(),
-            save_name: read_level_name(&self.level_dat).unwrap_or_default(),
-            level_name: read_level_name(&self.level_dat).unwrap_or_default(),
-            world_seed: read_world_seed(&self.level_dat).unwrap_or_default(),
+            save_name: name.clone(),
+            level_name: name,
+            world_seed: read_world_seed(&self.level_dat, self.saves.as_ref()).unwrap_or_default(),
             instance_root: self.instance_root.to_string_lossy().into_owned(),
             dimensions: self.dimensions.clone(),
             player: self.player.clone(),
@@ -451,4 +435,85 @@ pub fn dims_by_id(world: &World) -> HashMap<i32, String> {
         .iter()
         .map(|d| (d.id, d.name.clone()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qomicex_core::util::nbt_full::{self, NbtCompound, NbtValue};
+
+    fn write_save(name: &str, data: NbtCompound) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("qomicex_world_view_test_{}", std::process::id()))
+            .join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut root = NbtCompound::new();
+        root.insert("Data".to_string(), NbtValue::Compound(data));
+        std::fs::write(dir.join("level.dat"), nbt_full::write_gzip(&root).unwrap()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn level_name_and_seed_follow_level_dat() {
+        let mut data = NbtCompound::new();
+        data.insert(
+            "LevelName".to_string(),
+            NbtValue::String("Seed World".to_string()),
+        );
+        data.insert("RandomSeed".to_string(), NbtValue::Long(111));
+        let mut wgs = NbtCompound::new();
+        wgs.insert("seed".to_string(), NbtValue::Long(-9000));
+        data.insert("WorldGenSettings".to_string(), NbtValue::Compound(wgs));
+        let dir = write_save("wgs", data);
+        let level_dat = dir.join("level.dat");
+        let saves = crate::test_support::saves();
+
+        assert_eq!(
+            read_level_name(&level_dat, saves.as_ref()).as_deref(),
+            Some("Seed World")
+        );
+        // WorldGenSettings.seed 优先于 RandomSeed
+        assert_eq!(
+            read_world_seed(&level_dat, saves.as_ref()).as_deref(),
+            Some("-9000")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 旧格式：只有 RandomSeed
+        let mut data = NbtCompound::new();
+        data.insert(
+            "LevelName".to_string(),
+            NbtValue::String("Old World".to_string()),
+        );
+        data.insert("RandomSeed".to_string(), NbtValue::Long(987_654_321));
+        let dir = write_save("legacy", data);
+        let level_dat = dir.join("level.dat");
+
+        assert_eq!(
+            read_world_seed(&level_dat, saves.as_ref()).as_deref(),
+            Some("987654321")
+        );
+        let world = World {
+            save_dir: dir.clone(),
+            instance_root: dir.clone(),
+            level_dat: level_dat.clone(),
+            dimensions: Vec::new(),
+            palette: palette::Palette::empty(),
+            waypoints: Vec::new(),
+            player: None,
+            saves: saves.clone(),
+        };
+        let info = world.info();
+        assert_eq!(info.save_name, "Old World");
+        assert_eq!(info.level_name, "Old World");
+        assert_eq!(info.world_seed, "987654321");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 文件缺失 → None / 空串
+        let missing = std::env::temp_dir()
+            .join(format!("qomicex_world_view_missing_{}", std::process::id()))
+            .join("level.dat");
+        assert_eq!(read_level_name(&missing, saves.as_ref()), None);
+        assert_eq!(read_world_seed(&missing, saves.as_ref()), None);
+    }
 }

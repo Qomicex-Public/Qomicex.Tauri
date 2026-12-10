@@ -568,7 +568,7 @@ mod tests {
         use crate::services::instance::InstanceService;
         use crate::services::launch_tracker::LaunchTracker;
 
-        let tracker = LaunchTracker::new();
+        let tracker = LaunchTracker::new(crate::test_support::core());
         let instances = InstanceService::new();
         let game_log = GameLogService::new();
 
@@ -614,7 +614,7 @@ mod tests {
         use crate::services::instance::InstanceService;
         use crate::services::launch_tracker::LaunchTracker;
 
-        let tracker = LaunchTracker::new();
+        let tracker = LaunchTracker::new(crate::test_support::core());
         let instances = InstanceService::new();
         let game_log = GameLogService::new();
 
@@ -656,7 +656,7 @@ mod tests {
     fn set_progress_if_running_rejects_non_running() {
         use crate::services::launch_tracker::LaunchTracker;
 
-        let tracker = LaunchTracker::new();
+        let tracker = LaunchTracker::new(crate::test_support::core());
         tracker.set_progress(
             "inst",
             LaunchProgress {

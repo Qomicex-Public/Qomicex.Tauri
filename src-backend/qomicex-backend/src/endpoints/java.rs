@@ -362,7 +362,9 @@ impl JavaRuntimeStore {
     /// 文件在但 JRE 损坏只有探测才能发现——否则启动会选中一个跑不起来的 Java。
     async fn load_scan_cache(&self) -> Vec<JavaRuntimeDto> {
         let mut out = Vec::new();
-        for entry in usable_scan_cache_entries(self.read_scan_cache_raw()) {
+        for entry in
+            usable_scan_cache_entries(self.core.java_provider(), self.read_scan_cache_raw())
+        {
             if let Some(rt) = self.validate_path(&entry.path).await {
                 if rt.state == "Valid" {
                     out.push(with_discovered_by(rt, "ScanCache"));
@@ -1390,11 +1392,14 @@ fn path_eq(a: &str, b: &str) -> bool {
 /// 缓存条目只有路径仍存在、且实际大版本仍与记录一致才算可用：
 /// Java 被卸载后继续推荐会让启动直接失败，原地升级（25 → 21）后版本号会撒谎。
 /// 读不到 `release`（部分精简 JRE）时保留记录值，不做猜测。
-fn usable_scan_cache_entries(entries: Vec<JavaRuntimeDto>) -> Vec<JavaRuntimeDto> {
+fn usable_scan_cache_entries(
+    java: &dyn qomicex_core::api::java::JavaProvider,
+    entries: Vec<JavaRuntimeDto>,
+) -> Vec<JavaRuntimeDto> {
     entries
         .into_iter()
         .filter(|e| e.state == "Valid" && Path::new(&e.path).is_file())
-        .filter(|e| match java_major_from_path(Path::new(&e.path)) {
+        .filter(|e| match java.java_major_from_path(Path::new(&e.path)) {
             Some(major) => major == e.major_version,
             None => true,
         })
@@ -1687,18 +1692,14 @@ struct JavaDownloadCatalogResponse {
     vendors: Vec<JavaDownloadVendorInfo>,
 }
 
-/// 从运行时的 `release` 文件读 Java 大版本（`1.8.0_392` → 8，`21.0.1` → 21）。
-///
-/// 实现已收敛到 `qomicex_core::services::java::scanner::java_major_from_path`；
-/// 这里保留同名导出，`gc_jvm_args` 等调用点不变。
-pub(crate) use qomicex_core::services::java::scanner::java_major_from_path;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn java_major_is_read_from_release_file() {
+        let core = crate::test_support::core();
+        let java = core.java_provider();
         let root = std::env::temp_dir().join(format!("qomicex-java-major-{}", std::process::id()));
         // 目录名故意不带版本号：版本只能来自 release 文件内容。
         let home = root.join("runtime-a");
@@ -1710,7 +1711,7 @@ mod tests {
         .unwrap();
         let exe = home.join("bin").join("java.exe");
         std::fs::write(&exe, b"").unwrap();
-        assert_eq!(java_major_from_path(&exe), Some(21));
+        assert_eq!(java.java_major_from_path(&exe), Some(21));
 
         // 同一目录结构、不同 release 内容 → 必须跟着内容走。
         let other = root.join("runtime-b");
@@ -1718,7 +1719,7 @@ mod tests {
         std::fs::write(other.join("release"), "JAVA_VERSION=\"17.0.9\"\n").unwrap();
         let other_exe = other.join("bin").join("java.exe");
         std::fs::write(&other_exe, b"").unwrap();
-        assert_eq!(java_major_from_path(&other_exe), Some(17));
+        assert_eq!(java.java_major_from_path(&other_exe), Some(17));
 
         // 1.x 形态（Java 8）取次段。
         let legacy = root.join("runtime-c");
@@ -1726,9 +1727,9 @@ mod tests {
         std::fs::write(legacy.join("release"), "JAVA_VERSION=\"1.8.0_392\"\n").unwrap();
         let legacy_exe = legacy.join("bin").join("java.exe");
         std::fs::write(&legacy_exe, b"").unwrap();
-        assert_eq!(java_major_from_path(&legacy_exe), Some(8));
+        assert_eq!(java.java_major_from_path(&legacy_exe), Some(8));
         assert_eq!(
-            java_major_from_path(&root.join("missing").join("java")),
+            java.java_major_from_path(&root.join("missing").join("java")),
             None
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -1836,11 +1837,14 @@ mod tests {
         let live_path = live.to_string_lossy().into_owned();
         let gone_path = root.join("gone").to_string_lossy().into_owned();
 
-        let kept = usable_scan_cache_entries(vec![
-            cached_dto(&live_path, "Valid"),
-            cached_dto(&gone_path, "Valid"),
-            cached_dto(&live_path, "InvalidPath"),
-        ]);
+        let kept = usable_scan_cache_entries(
+            crate::test_support::core().java_provider(),
+            vec![
+                cached_dto(&live_path, "Valid"),
+                cached_dto(&gone_path, "Valid"),
+                cached_dto(&live_path, "InvalidPath"),
+            ],
+        );
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(kept[0].path, live_path);
         let _ = std::fs::remove_dir_all(&root);
@@ -1868,7 +1872,10 @@ mod tests {
         std::fs::write(root.join("release"), "JAVA_VERSION=\"17.0.9\"\n").unwrap();
 
         // cached_dto 记录的是 21，实际 release 已是 17
-        let entries = usable_scan_cache_entries(vec![cached_dto(&exe.to_string_lossy(), "Valid")]);
+        let entries = usable_scan_cache_entries(
+            crate::test_support::core().java_provider(),
+            vec![cached_dto(&exe.to_string_lossy(), "Valid")],
+        );
         assert!(
             entries.is_empty(),
             "版本已变的缓存条目仍在推荐: {entries:?}"

@@ -22,7 +22,7 @@ use qomicex_core::models::installer::ModLoaderType;
 use qomicex_core::models::java::JavaSearchMode;
 use qomicex_core::models::launch::{JavaOptions, LaunchOptions};
 use qomicex_core::models::version_metadata::{CompleteVersionMetadata, JavaVersion};
-use qomicex_core::services::launch::process::split_command_line;
+use qomicex_core::util::command_line::split_command_line;
 use qomicex_downloader::{DownloadEvent, DownloadTask, TaskId, TaskState};
 
 use crate::endpoints::java;
@@ -1088,6 +1088,7 @@ async fn launch_instance(
     let download_manager = state.download_manager.load_full();
     let game_dir = instance.game_dir.clone();
     let name = instance.name.clone();
+    let game_version = instance.game_version.clone();
     let skip_integrity_check = instance.skip_integrity_check;
     let user_java_path = instance.java_path.clone();
     let jvm_args = instance.jvm_args.clone();
@@ -1295,8 +1296,10 @@ async fn launch_instance(
             // Auto-set the game language on first launch (only when options.txt
             // has no `lang` yet, so in-game language choices are respected).
             crate::services::options::ensure_lang(
+                &core,
                 &game_dir,
                 &name,
+                &game_version,
                 version_isolation,
                 &game_language,
             );
@@ -1338,6 +1341,7 @@ async fn launch_instance(
 
             // GC 联动：用户 jvmArgs 自带 GC 时以其为准（core 也会跳过默认的 G1）。
             let gc_args = gc_jvm_args(
+                core.java_provider(),
                 jvm_args.as_deref(),
                 gc_setting.as_deref(),
                 &selected_java_path,
@@ -1388,7 +1392,7 @@ async fn launch_instance(
                 // 取消可能落在 core.launch() 无检查点窗口内：若已置取消位，杀掉刚
                 // 拉起的进程并按取消结算，不进运行列表（否则取消后游戏仍被启动）。
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    crate::services::launch_tracker::kill_process(pid);
+                    core.launch().kill_blocking(pid);
                     tracing::info!(instance = %instance_id, pid, "launch: cancelled after process start");
                     tracker.cancel_and_remove(&instance_id);
                     return;
@@ -2372,6 +2376,7 @@ pub(crate) fn resolve_auth_options(
 /// 时回退 G1——设置页按版本 JSON 声明的 Java 版本过滤，用户仍可能手动指到更旧的
 /// 运行时（如给 1.17 包指定 Java 8），此时 ZGC/CMS 会让 JVM 直接启动失败。
 pub(crate) fn gc_jvm_args(
+    java: &dyn qomicex_core::api::java::JavaProvider,
     jvm_args: Option<&str>,
     gc: Option<&str>,
     java_path: &str,
@@ -2381,8 +2386,9 @@ pub(crate) fn gc_jvm_args(
     if auto_memory::jvm_args_pick_gc(jvm_args) {
         return Vec::new();
     }
-    let actual_java =
-        java::java_major_from_path(std::path::Path::new(java_path)).unwrap_or(required_java);
+    let actual_java = java
+        .java_major_from_path(std::path::Path::new(java_path))
+        .unwrap_or(required_java);
     let setting = auto_memory::Gc::parse(gc);
     let gc = if setting != auto_memory::Gc::Auto && !auto_memory::gc_supported(setting, actual_java)
     {

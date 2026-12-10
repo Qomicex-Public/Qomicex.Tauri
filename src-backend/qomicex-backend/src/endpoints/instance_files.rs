@@ -12,9 +12,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
-use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRef, Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -25,6 +25,8 @@ use qomicex_core::models::expansion::curseforge::mod_loader_type;
 use qomicex_core::models::expansion::local::LevelDatSettings;
 
 use crate::error::{ApiError, ApiResult};
+use crate::services::instance::InstanceService;
+use crate::services::launch_tracker::LaunchTracker;
 use crate::services::schematic_assets;
 use crate::settings;
 use crate::state::SharedState;
@@ -814,18 +816,38 @@ pub fn router() -> Router<SharedState> {
 // Path resolution
 // =====================================================================
 
-struct Resolved {
-    game_dir: PathBuf,
-    version: String,
-    isolated: bool,
+/// 文件端点实际用到的状态子集：handler 级测试据此装配 router，不必构造完整
+/// `AppState`（`AppState::build()` 会读磁盘设置并初始化全部持久化服务，见 #463）。
+#[derive(Clone)]
+pub(crate) struct FilesState {
+    pub(crate) instance: Arc<InstanceService>,
+    pub(crate) launch_tracker: Arc<LaunchTracker>,
+}
+
+impl FromRef<SharedState> for FilesState {
+    fn from_ref(state: &SharedState) -> Self {
+        Self {
+            instance: state.instance.clone(),
+            launch_tracker: state.launch_tracker.clone(),
+        }
+    }
+}
+
+pub(crate) struct Resolved {
+    pub(crate) game_dir: PathBuf,
+    pub(crate) version: String,
+    pub(crate) isolated: bool,
     /// 实例加载器（issue #255）：core 解析 jar 元数据时按它选侧——多端模组单 jar 内含
     /// fabric 与 forge 两套元数据，取错一侧会报出另一端的依赖（如 Forge 实例报缺 `fabric`）。
     loader: Option<String>,
 }
 
-fn resolve(id: &str, state: &crate::state::AppState) -> ApiResult<Resolved> {
-    let inst = state
-        .instance
+pub(crate) fn resolve(id: &str, state: &crate::state::AppState) -> ApiResult<Resolved> {
+    resolve_in(id, &state.instance)
+}
+
+fn resolve_in(id: &str, instance: &InstanceService) -> ApiResult<Resolved> {
+    let inst = instance
         .get_by_id(id)
         .ok_or_else(|| instance_not_found(id))?;
     let isolated = inst
@@ -1832,7 +1854,8 @@ async fn batch_disable_mods(
 
 /// 校验「纯文件名」：必须是单个普通路径分量，且是相对路径。
 ///
-/// 拒绝 `/`、`\`、`..`、绝对路径、盘符前缀与冒号（Windows ADS）。
+/// 拒绝 `/`、`\`、`..`、绝对路径、盘符前缀、冒号（Windows ADS）与控制字符
+/// （NUL 会被各层 C 接口截断，`a\0b` 与 `a` 指向同一文件）。
 /// **所有会与 mods 目录拼路径的用户输入都必须先过这里**——包括下载目标名，也包括被
 /// 删除的旧文件名：早期版本只校验了前者，导致 `change-version` 的 `fileName` 可传
 /// `../../x` 删除 mods 目录外的文件。
@@ -1850,6 +1873,8 @@ fn validate_plain_file_name(file_name: &str) -> ApiResult<()> {
     let has_colon = file_name.contains(':');
     // 单点/双点：components() 会把 `.` 规范化掉，必须单独判。
     let is_dot = trimmed == "." || trimmed == "..";
+    // 控制字符（含 NUL）：NUL 会让下层 C 接口截断文件名，换行等也会污染日志/UI。
+    let has_control = file_name.chars().any(char::is_control);
     // 兜一层平台原生判定（Windows 前缀等）。
     let single_normal_component = matches!(
         (
@@ -1858,7 +1883,13 @@ fn validate_plain_file_name(file_name: &str) -> ApiResult<()> {
         ),
         (1, Some(std::path::Component::Normal(_)))
     );
-    if trimmed.is_empty() || has_separator || has_colon || is_dot || !single_normal_component {
+    if trimmed.is_empty()
+        || has_separator
+        || has_colon
+        || is_dot
+        || has_control
+        || !single_normal_component
+    {
         return Err(ApiError::bad_request(
             "INVALID_FILE_NAME",
             "fileName must be a plain file name",
@@ -2242,7 +2273,9 @@ async fn list_shaderpacks(
     State(state): State<SharedState>,
 ) -> ApiResult<Json<Vec<FileEntryDto>>> {
     let r = resolve(&id, &state)?;
-    Ok(Json(file_entries(&category_dir(&r, "shaderpacks"))))
+    let mut entries = file_entries(&category_dir(&r, "shaderpacks"));
+    entries.retain(|e| e.name != SHADERPACK_TRASH_DIR);
+    Ok(Json(entries))
 }
 
 async fn shaderpacks_metadata(
@@ -2275,11 +2308,22 @@ async fn shaderpacks_metadata(
 
 async fn delete_shaderpack(
     AxumPath(id): AxumPath<String>,
-    State(state): State<SharedState>,
+    State(state): State<FilesState>,
     Query(q): Query<NameQuery>,
 ) -> ApiResult<StatusCode> {
     let name = required_name(q.name)?;
-    let r = resolve(&id, &state)?;
+    let r = resolve_in(&id, &state.instance)?;
+    // 运行中的游戏会在删除后把选项回写到 `{name}.txt`（#462），且删除窗口内的同名
+    // 安装会与 sidecar 清理竞争（#464）。用启动门原子地拒掉「运行中/启动中」，
+    // 并在删除期间挡住新的启动。
+    let Some(_launch_gate) = state.launch_tracker.try_block_launch(&id) else {
+        let mut err = ApiError::conflict(
+            "SHADERPACK_FILE_IN_USE",
+            "shaderpack cannot be deleted while the instance is running",
+        );
+        err.detail = Some("instance is running or starting; close the game and retry".to_string());
+        return Err(err);
+    };
     delete_shaderpack_files(&category_dir(&r, "shaderpacks"), &name)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2639,18 +2683,18 @@ async fn copy_save(
     Json(req): Json<SaveCopyRequest>,
 ) -> ApiResult<StatusCode> {
     let r = resolve(&id, &state)?;
-    let saves_dir = category_dir(&r, "saves");
-    let src = saves_dir.join(&req.name);
-    if !src.is_dir() {
-        return Err(ApiError::not_found(
-            "SAVE_NOT_FOUND",
-            "Save directory not found",
-        ));
-    }
-    copy_dir(&src, &saves_dir.join(&req.new_name)).map_err(|e| {
-        tracing::warn!("copy save {} -> {} failed: {e}", req.name, req.new_name);
-        ApiError::internal(format!("copy save failed: {e}"))
-    })?;
+    let saves = state.core.local_resource_provider().create_saves(
+        r.game_dir.to_str().unwrap_or_default(),
+        &r.version,
+        r.isolated,
+        &state.curse_forge_api_key,
+    );
+    copy_save_dir(
+        saves.as_ref(),
+        &category_dir(&r, "saves"),
+        &req.name,
+        &req.new_name,
+    )?;
     Ok(StatusCode::OK)
 }
 
@@ -2939,13 +2983,15 @@ async fn options_list(
         .get_by_id(&id)
         .ok_or_else(|| instance_not_found(&id))?;
     let language = settings::load_settings().language;
-    let items = crate::services::options::list_options(
+    let items = crate::services::options::create_options(
+        &state.core,
         r.game_dir.to_str().unwrap_or_default(),
         &r.version,
-        r.isolated,
         &inst.game_version,
-        &language,
-    );
+        r.isolated,
+    )
+    .get_option_view_items(&language)
+    .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?;
     Ok(Json(items))
 }
 
@@ -2960,14 +3006,17 @@ async fn options_get(
         .get_by_id(&id)
         .ok_or_else(|| instance_not_found(&id))?;
     let language = settings::load_settings().language;
-    let item = crate::services::options::get_option(
+    let item = crate::services::options::create_options(
+        &state.core,
         r.game_dir.to_str().unwrap_or_default(),
         &r.version,
-        r.isolated,
         &inst.game_version,
-        &language,
-        &name,
+        r.isolated,
     )
+    .get_option_view_items(&language)
+    .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?
+    .into_iter()
+    .find(|item| item.name == name)
     .ok_or_else(|| ApiError::not_found("OPTION_NOT_FOUND", format!("Option '{name}' not found")))?;
     Ok(Json(item))
 }
@@ -2979,14 +3028,38 @@ async fn options_put(
     Json(body): Json<OptionsPutBody>,
 ) -> ApiResult<StatusCode> {
     let r = resolve(&id, &state)?;
-    crate::services::options::set_option(
+    let inst = state
+        .instance
+        .get_by_id(&id)
+        .ok_or_else(|| instance_not_found(&id))?;
+    let options = crate::services::options::create_options(
+        &state.core,
         r.game_dir.to_str().unwrap_or_default(),
         &r.version,
+        &inst.game_version,
         r.isolated,
-        &name,
-        &body.value,
-    )
-    .map_err(|e| ApiError::internal(format!("写入 options.txt 失败: {e}")))?;
+    );
+    let Some(definition) = options
+        .get_definition(&name)
+        .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?
+    else {
+        return Err(ApiError::bad_request(
+            "OPTION_NOT_FOUND",
+            format!("Option '{name}' not found"),
+        ));
+    };
+    if !definition.is_available_in_current_version {
+        return Err(ApiError::bad_request(
+            "OPTION_NOT_AVAILABLE",
+            format!(
+                "Option '{name}' is not available in version '{}'",
+                inst.game_version
+            ),
+        ));
+    }
+    options
+        .set_option(&name, &body.value)
+        .map_err(|e| ApiError::internal(format!("写入 options.txt 失败: {e}")))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3032,6 +3105,13 @@ fn delete_file(path: &Path) {
     }
 }
 
+/// 删除期间的临时回收目录（相对 shaderpacks 目录）。删除先把 sidecar 与 pack
+/// rename 进来，再从回收目录删除；中途崩溃只会留下这个目录，由下一次删除清空（#465）。
+const SHADERPACK_TRASH_DIR: &str = ".qomicex-trash";
+
+/// 同一进程内的删除串行化：回收目录清理与本次 rename 不能和另一次删除交错。
+static SHADERPACK_DELETE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
 /// OptiFine/Iris 把每个包的选项写在同目录的 `{包条目名}.txt`（包名含扩展名，
 /// 即 `BSL.zip.txt`），只删本体会让同名重装沿用旧配置。
 ///
@@ -3039,36 +3119,99 @@ fn delete_file(path: &Path) {
 /// 会让「无法判断」被当成「不是文件」静默返回 204。
 ///
 /// pack 不存在或不是普通文件时不动 sidecar：`.txt` 可能是用户自己创建的同名
-/// 文本，只有确认删掉了 pack（删成功，或删除时已不存在）才清理。
+/// 文本，只有确认 pack 是普通文件才清理。
+///
+/// 顺序是 sidecar → pack：崩溃后留下的是「pack 还在」而不是孤儿 `.txt`。两步都
+/// 走同卷 rename，失败时把已移走的移回（#464/#465）。
 fn delete_shaderpack_files(dir: &Path, name: &str) -> ApiResult<()> {
-    // 拒绝 `../config/foo` 这类输入：本函数会删两个路径（pack 与 `{name}.txt`），
-    // 拼接前必须保证 name 是单个普通文件名，否则会删到 shaderpacks 目录外。
+    // 拒绝 `../config/foo` 这类输入：本函数会动两个路径（pack 与 `{name}.txt`），
+    // 拼接前必须保证 name 是单个普通文件名，否则会碰 shaderpacks 目录外。
     validate_shaderpack_file_name(name)?;
+    let _serial = SHADERPACK_DELETE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    cleanup_shaderpack_trash(dir);
+
     let pack = dir.join(name);
     match std::fs::metadata(&pack) {
-        Ok(meta) if meta.is_file() => match std::fs::remove_file(&pack) {
-            Ok(()) => {}
-            // 并发删除/上一次已删掉：包确实没了，仍可清理 sidecar。
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(map_delete_shaderpack_error(e)),
-        },
+        Ok(meta) if meta.is_file() => {}
+        // 目录包保持原语义：成功返回且不碰 `.txt`。
         Ok(_) => return Ok(()),
+        // 包已不存在（并发删除/上次已删）：`.txt` 可能是用户自建文本，不能顺手删。
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(map_delete_shaderpack_error(e)),
     }
-    match std::fs::remove_file(dir.join(format!("{name}.txt"))) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        // name 本身合法、加上 `.txt` 才超出文件系统名字上限：不可能存在该 sidecar。
-        Err(e) if is_name_too_long(&e) => Ok(()),
-        Err(e) => Err(map_delete_shaderpack_error(e)),
+
+    let sidecar = dir.join(format!("{name}.txt"));
+    // 旧 sidecar 的身份：删除窗口里被同名新装/游戏重写的 `.txt` 不属于旧包（#464）。
+    // shortcut: 同长度且同一时间戳粒度内的重写无法区分；运行中的游戏已被 handler
+    // 拒绝（#462），剩下的是启动器内同名安装。
+    let old_sidecar = file_identity(&sidecar);
+
+    let trash = dir.join(SHADERPACK_TRASH_DIR);
+    std::fs::create_dir_all(&trash).map_err(map_delete_shaderpack_error)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stash_pack = trash.join(format!("{stamp}.pack"));
+    let stash_sidecar = trash.join(format!("{stamp}.txt"));
+
+    let moved_sidecar = if old_sidecar.is_some() && file_identity(&sidecar) == old_sidecar {
+        std::fs::rename(&sidecar, &stash_sidecar).map_err(map_delete_shaderpack_error)?;
+        true
+    } else {
+        false
+    };
+
+    if let Err(e) = std::fs::rename(&pack, &stash_pack) {
+        if moved_sidecar {
+            let _ = std::fs::rename(&stash_sidecar, &sidecar);
+        }
+        return Err(map_delete_shaderpack_error(e));
     }
+
+    // 提交：回收目录里的条目删失败时把仍在的移回原名（移回也失败就留给下次清理）。
+    let mut failure = std::fs::remove_file(&stash_pack).err();
+    if failure.is_none() && moved_sidecar {
+        failure = std::fs::remove_file(&stash_sidecar).err();
+    }
+    if let Some(e) = failure {
+        if !pack.exists() {
+            let _ = std::fs::rename(&stash_pack, &pack);
+        }
+        if moved_sidecar && !sidecar.exists() {
+            let _ = std::fs::rename(&stash_sidecar, &sidecar);
+        }
+        return Err(map_delete_shaderpack_error(e));
+    }
+    Ok(())
 }
 
-/// `.txt` 后缀可能把文件名推到文件系统上限之外（Windows `ERROR_FILENAME_EXCED_RANGE`
-/// 206 / Unix `ENAMETOOLONG`），Rust 1.95 已把两者统一映射到 `InvalidFilename`。
-fn is_name_too_long(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::InvalidFilename
+/// `(长度, 修改时间)`：判断 sidecar 在删除窗口里是否已被同名新装/游戏重写。
+fn file_identity(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// 清空回收目录。只有本模块的删除会往里写条目，且进程内删除已串行化，
+/// 因此不会清掉正在进行中的删除。
+fn cleanup_shaderpack_trash(dir: &Path) {
+    let trash = dir.join(SHADERPACK_TRASH_DIR);
+    let Ok(entries) = std::fs::read_dir(&trash) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let result = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(e) = result {
+            tracing::warn!("shaderpack trash cleanup failed {}: {e}", path.display());
+        }
+    }
 }
 
 /// 把光影包删除的 io 错误转成对外 `ApiError`：占用 → 409，其余沿用通用映射
@@ -3086,21 +3229,50 @@ fn map_delete_shaderpack_error(e: std::io::Error) -> ApiError {
     ApiError::from(e)
 }
 
-/// Recursive directory copy (C# CopyDirectory).
-/// Errors propagate: callers must not report success on partial copies.
-fn copy_dir(source: &Path, dest: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dest)?;
-    for e in std::fs::read_dir(source)? {
-        let e = e?;
-        let from = e.path();
-        let to = dest.join(e.file_name());
-        if e.file_type()?.is_dir() {
-            copy_dir(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to)?;
-        }
+/// 复制存档目录（`saves/{name}` → `saves/{new_name}`）。
+///
+/// 新名字先按纯文件名校验（拒绝分隔符、`..`、空串）；目标已存在 → 409，
+/// 不覆盖、不合并——复制到已有存档上会静默改掉玩家数据。目录复制走 core 的
+/// `copy_save`（失败会回滚本次新建的目录）。
+fn copy_save_dir(
+    saves: &dyn qomicex_core::api::local::SavesManager,
+    saves_dir: &Path,
+    name: &str,
+    new_name: &str,
+) -> ApiResult<()> {
+    validate_plain_file_name(new_name)?;
+    let src = saves_dir.join(name);
+    if !src.is_dir() {
+        return Err(ApiError::not_found(
+            "SAVE_NOT_FOUND",
+            "Save directory not found",
+        ));
     }
-    Ok(())
+    let dest = saves_dir.join(new_name);
+    if dest.exists() {
+        return Err(ApiError::conflict(
+            "SAVE_ALREADY_EXISTS",
+            "Save already exists",
+        ));
+    }
+    let (Some(src), Some(dest)) = (src.to_str(), dest.to_str()) else {
+        return Err(ApiError::internal("save path is not valid UTF-8"));
+    };
+    saves.copy_save(src, dest).map_err(|e| {
+        tracing::warn!("copy save {name} -> {new_name} failed: {e}");
+        let already_exists = matches!(
+            &e,
+            qomicex_core::error::Error::Params { source: Some(source), .. }
+                if source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        if already_exists {
+            ApiError::conflict("SAVE_ALREADY_EXISTS", "Save already exists")
+        } else {
+            ApiError::internal(format!("copy save failed: {e}"))
+        }
+    })
 }
 
 fn instance_not_found(id: &str) -> ApiError {
@@ -3288,6 +3460,10 @@ mod mod_download_tests {
             "   ",
             ".",
             "..",
+            // 控制字符：NUL 会被下层 C 接口截断，`a\0b` 与 `a` 指向同一文件
+            "a\0b",
+            "\0",
+            "evil\n.jar",
         ];
         for name in evil {
             assert!(
@@ -3345,6 +3521,9 @@ mod mod_download_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use tower::ServiceExt;
 
     /// 临时目录，写法参考 `util/pcl_icon.rs` 的 `temp_dir(tag)`：只用 std 的
     /// `std::env::temp_dir()`，不引入 `tempfile` 依赖（与仓库现有测试保持一致）。
@@ -3571,6 +3750,160 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 只装配文件端点所需状态的 router（#463）：不构造完整 `AppState`。
+    fn shaderpack_test_app(tag: &str) -> (Router, PathBuf, Arc<LaunchTracker>) {
+        let dir = temp_dir(tag);
+        let instance = Arc::new(InstanceService::new_for_test(&dir));
+        instance
+            .create(crate::services::instance::GameInstance {
+                id: "test".to_string(),
+                name: "test".to_string(),
+                game_version: "1.20.1".to_string(),
+                game_dir: dir.to_string_lossy().into_owned(),
+                version_isolation: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let launch_tracker = Arc::new(LaunchTracker::new(crate::test_support::core()));
+        let app = Router::new()
+            .route(
+                "/instance/{id}/files/shaderpacks",
+                delete(delete_shaderpack),
+            )
+            .with_state(FilesState {
+                instance,
+                launch_tracker: launch_tracker.clone(),
+            });
+        (app, dir, launch_tracker)
+    }
+
+    fn delete_shaderpack_request() -> Request<Body> {
+        Request::builder()
+            .method("DELETE")
+            .uri("/instance/test/files/shaderpacks?name=BSL.zip")
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    /// handler 接线（#463）：`delete_shaderpack` 被改回「只删 pack、不调 helper」时
+    /// 本用例必须失败。
+    #[tokio::test]
+    async fn delete_shaderpack_handler_removes_pack_and_sidecar() {
+        let (app, dir, _) = shaderpack_test_app("handler-delete");
+        let shaderpacks = dir.join("shaderpacks");
+        std::fs::create_dir_all(&shaderpacks).unwrap();
+        let pack = shaderpacks.join("BSL.zip");
+        let options = shaderpacks.join("BSL.zip.txt");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+
+        let res = app.oneshot(delete_shaderpack_request()).await.unwrap();
+
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        assert!(!pack.exists(), "handler 应删除 pack 本体");
+        assert!(!options.exists(), "handler 应连带删除同名 sidecar");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 运行中/启动中的实例拒绝删除（#462）：409 `SHADERPACK_FILE_IN_USE`，文件不动。
+    #[tokio::test]
+    async fn delete_shaderpack_handler_rejects_running_instance() {
+        let (app, dir, tracker) = shaderpack_test_app("handler-running");
+        let shaderpacks = dir.join("shaderpacks");
+        std::fs::create_dir_all(&shaderpacks).unwrap();
+        let pack = shaderpacks.join("BSL.zip");
+        let options = shaderpacks.join("BSL.zip.txt");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+
+        tracker.track("test", 12345);
+        let res = app
+            .clone()
+            .oneshot(delete_shaderpack_request())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["code"], "SHADERPACK_FILE_IN_USE");
+        assert!(pack.exists() && options.exists(), "运行中不应动任何文件");
+
+        // 在途启动（stage=starting，states 里还没有进程）同样要拒绝。
+        tracker.remove_state("test");
+        assert!(tracker.try_begin_launch("test"));
+        let res = app.oneshot(delete_shaderpack_request()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert!(pack.exists() && options.exists());
+        tracker.cancel_and_remove("test");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// sidecar 移走后 pack rename 失败：sidecar 移回，回收目录不留残余。
+    #[cfg(windows)]
+    #[test]
+    fn delete_shaderpack_rolls_back_sidecar_when_pack_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = temp_dir("shaderpack-rollback");
+        let pack = dir.join("BSL.zip");
+        let options = dir.join("BSL.zip.txt");
+        std::fs::write(&pack, b"zip").unwrap();
+        std::fs::write(&options, b"sun=true").unwrap();
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&pack)
+            .unwrap();
+
+        let err = delete_shaderpack_files(&dir, "BSL.zip").unwrap_err();
+
+        assert_eq!(err.status, StatusCode::CONFLICT);
+        assert_eq!(err.code, "SHADERPACK_FILE_IN_USE");
+        assert!(pack.exists(), "pack 未移走");
+        assert!(options.exists(), "已移走的 sidecar 应回滚");
+        let trash = dir.join(SHADERPACK_TRASH_DIR);
+        assert_eq!(
+            std::fs::read_dir(&trash).map(|d| d.count()).unwrap_or(0),
+            0,
+            "回滚后回收目录应为空"
+        );
+
+        drop(_lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 崩溃残留：回收目录条目在下一次删除入口清空（#465）；pack 缺失时也清，
+    /// 但不碰用户自建的同名 `.txt`。
+    #[test]
+    fn delete_shaderpack_cleans_crash_leftovers() {
+        let dir = temp_dir("shaderpack-trash");
+        let trash = dir.join(SHADERPACK_TRASH_DIR);
+        std::fs::create_dir_all(&trash).unwrap();
+        std::fs::write(trash.join("1.pack"), b"zip").unwrap();
+        std::fs::write(trash.join("1.txt"), b"sun=true").unwrap();
+
+        // 上次崩溃已把 pack 移进回收目录：本次 pack 缺失，仍要清空回收目录。
+        std::fs::write(dir.join("BSL.zip.txt"), b"sun=true").unwrap();
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+        assert!(
+            dir.join("BSL.zip.txt").exists(),
+            "pack 不存在时不删同名文本"
+        );
+
+        // pack 仍在：正常删除，同时清掉更早的残留。
+        std::fs::write(trash.join("2.pack"), b"zip").unwrap();
+        std::fs::write(dir.join("BSL.zip"), b"zip").unwrap();
+        delete_shaderpack_files(&dir, "BSL.zip").unwrap();
+        assert!(!dir.join("BSL.zip").exists());
+        assert!(!dir.join("BSL.zip.txt").exists());
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// pack 被占用时返回 409，且 `.txt` 保留（包还在，配置不能先丢）。
     ///
     /// 只在 Windows 上跑：用 `share_mode(0)` 独占打开 pack，`remove_file` 会拿到
@@ -3784,5 +4117,84 @@ mod tests {
         assert_eq!(list[0].source, "modrinth");
         assert_eq!(list[1].file_name, "jei.jar");
         assert_eq!(list[1].source, "curseforge");
+    }
+
+    /// 新名字必须落在 saves 目录下：分隔符 / `..` / 空串 → 400。
+    #[test]
+    fn copy_save_rejects_non_plain_new_name() {
+        let dir = temp_dir("save-copy-bad-name");
+        std::fs::create_dir_all(dir.join("World")).unwrap();
+
+        for new_name in ["../evil", "a/b", "a\\b", "..", "", "C:evil", "a\0b"] {
+            let err = copy_save_dir(
+                crate::test_support::saves().as_ref(),
+                &dir,
+                "World",
+                new_name,
+            )
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST, "name={new_name}");
+            assert_eq!(err.code, "INVALID_FILE_NAME", "name={new_name}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 目标存档已存在时必须 409 且原存档内容不被改写/合并。
+    #[test]
+    fn copy_save_reports_conflict_and_keeps_existing_save() {
+        let dir = temp_dir("save-copy-exists");
+        std::fs::create_dir_all(dir.join("World")).unwrap();
+        std::fs::write(dir.join("World").join("level.dat"), b"src").unwrap();
+        std::fs::create_dir_all(dir.join("World Copy")).unwrap();
+        std::fs::write(dir.join("World Copy").join("level.dat"), b"keep").unwrap();
+
+        let err = copy_save_dir(
+            crate::test_support::saves().as_ref(),
+            &dir,
+            "World",
+            "World Copy",
+        )
+        .unwrap_err();
+
+        assert_eq!(err.status, StatusCode::CONFLICT);
+        assert_eq!(err.code, "SAVE_ALREADY_EXISTS");
+        assert_eq!(
+            std::fs::read(dir.join("World Copy").join("level.dat")).unwrap(),
+            b"keep"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_save_copies_save_to_new_name() {
+        let dir = temp_dir("save-copy-ok");
+        std::fs::create_dir_all(dir.join("World").join("region")).unwrap();
+        std::fs::write(dir.join("World").join("level.dat"), b"level").unwrap();
+        std::fs::write(dir.join("World").join("region").join("r.0.0.mca"), b"chunk").unwrap();
+
+        copy_save_dir(
+            crate::test_support::saves().as_ref(),
+            &dir,
+            "World",
+            "World Copy",
+        )
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read(dir.join("World Copy").join("level.dat")).unwrap(),
+            b"level"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("World Copy").join("region").join("r.0.0.mca")).unwrap(),
+            b"chunk"
+        );
+        assert!(
+            std::fs::read(dir.join("World").join("level.dat")).is_ok(),
+            "源存档应保留"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

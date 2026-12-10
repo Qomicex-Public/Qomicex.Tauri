@@ -377,14 +377,14 @@ fn cf_category_supports_loader(category: Option<&str>) -> bool {
 /// 会让用户看到一个莫名其妙的空列表，故这里直接丢弃无效加载器。
 /// 加载器表拉取失败时**保留** loader（宁可交给上游判断，也不擅自削弱筛选）。
 async fn mr_loader_supported(
-    client: &reqwest::Client,
+    core: &qomicex_core::core::GameCore,
     category: Option<&str>,
     loader: &str,
 ) -> bool {
     let Some(category) = category else {
         return true;
     };
-    let all = fetch_mr_loaders(client).await;
+    let all = fetch_mr_loaders(core).await;
     if all.is_empty() {
         return true;
     }
@@ -572,24 +572,6 @@ async fn cf_resolve_category_ids(
 // Handlers: categories (resource-type category list for filtering)
 // =====================================================================
 
-/// 全局缓存的 Modrinth 分类表（tag/category 为全局资源，含 project_type 分组）。
-fn mr_categories_cache() -> &'static Mutex<Option<(Instant, Vec<(String, String, String)>)>> {
-    // (project_type, slug, name)
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<(String, String, String)>)>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
-}
-
-/// 全局缓存的 Modrinth 加载器表（`tag/loader` 为全局资源，含 supported_project_types）。
-/// 缓存 (project_type, slug, name) 三元组：一个加载器可支持多种项目类型
-/// （如 forge 支持 mod 与 modpack），故按其支持的每种类型各展开一行。
-fn mr_loaders_cache() -> &'static Mutex<Option<(Instant, Vec<(String, String, String)>)>> {
-    // (project_type, slug, name)
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<(String, String, String)>)>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
-}
-
 /// 拉取 Modrinth 加载器表并按 `supported_project_types` 展开（#163）。
 ///
 /// 这是「加载器随资源类型变化」的事实来源：`/v2/tag/loader` 每个标签都带
@@ -597,112 +579,48 @@ fn mr_loaders_cache() -> &'static Mutex<Option<(Instant, Vec<(String, String, St
 /// forge→mod+modpack）。此前前端写死一份与类型无关的列表，导致光影包选
 /// forge 后 Modrinth 的 `categories:forge` facet 命中 0 条（列表空白）。
 ///
-/// 缓存策略：成功结果缓存 6 小时；**失败/空结果也带时间戳缓存**，但用较短的
-/// 抑制窗口 —— 本函数会在 `search_one`（每次搜索、聚合分类下最多 12 次）与
-/// `/resources/loaders` 里被调用，上游故障时若完全不缓存，一次搜索就会放大成
-/// 十几次无效请求。
-async fn fetch_mr_loaders(client: &reqwest::Client) -> Vec<(String, String, String)> {
-    /// 成功结果的有效期。
-    const TTL_OK: Duration = Duration::from_secs(6 * 3600);
-    /// 失败/空结果的抑制窗口：短到能较快自愈，长到足以挡住一次搜索里的重复调用。
-    const TTL_ERR: Duration = Duration::from_secs(60);
-    {
-        let g = mr_loaders_cache().lock().unwrap();
-        if let Some((ts, list)) = g.as_ref() {
-            let ttl = if list.is_empty() { TTL_ERR } else { TTL_OK };
-            if ts.elapsed() < ttl {
-                return list.clone();
-            }
+/// 缓存由 core 侧磁盘缓存承担（`{cache_dir}/modrinth/tags-loader.json`，
+/// TTL = `cache_expiry`）；`Err` 时返回空表，调用方据此跳过 facet 而不阻断搜索。
+async fn fetch_mr_loaders(core: &qomicex_core::core::GameCore) -> Vec<(String, String, String)> {
+    let tags = match core.create_modrinth_source().get_loaders().await {
+        Ok(tags) => tags,
+        Err(e) => {
+            tracing::warn!(error = %e, "拉取 Modrinth 加载器表失败，跳过加载器筛选");
+            return Vec::new();
+        }
+    };
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for tag in tags {
+        let name = tag.name;
+        if name.is_empty() {
+            continue;
+        }
+        let slug = tag.slug.unwrap_or_else(|| normalize_tag(&name));
+        for ty in tag.supported_project_types {
+            out.push((ty, slug.clone(), name.clone()));
         }
     }
-    let list: Vec<(String, String, String)> = match client
-        .get("https://api.modrinth.com/v2/tag/loader")
-        .header("Accept", "application/json")
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => {
-            let arr: Vec<Value> = r.json().await.unwrap_or_default();
-            let mut out: Vec<(String, String, String)> = Vec::new();
-            for v in &arr {
-                let name = v
-                    .get("name")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                if name.is_empty() {
-                    continue;
-                }
-                let slug = normalize_tag(&name);
-                let Some(types) = v.get("supported_project_types").and_then(|t| t.as_array())
-                else {
-                    continue;
-                };
-                for ty in types {
-                    let Some(ty) = ty.as_str() else { continue };
-                    out.push((ty.to_string(), slug.clone(), name.clone()));
-                }
-            }
-            out
-        }
-        _ => Vec::new(),
-    };
-    // 成功与失败都记录时间戳，避免上游故障时反复重试（TTL 按结果是否为空区分）。
-    let mut g = mr_loaders_cache().lock().unwrap();
-    *g = Some((Instant::now(), list.clone()));
-    list
+    out
 }
 
-async fn fetch_mr_categories(client: &reqwest::Client) -> Vec<(String, String, String)> {
-    const TTL: Duration = Duration::from_secs(6 * 3600);
-    {
-        let g = mr_categories_cache().lock().unwrap();
-        if let Some((ts, list)) = g.as_ref() {
-            if ts.elapsed() < TTL {
-                return list.clone();
-            }
+async fn fetch_mr_categories(core: &qomicex_core::core::GameCore) -> Vec<(String, String, String)> {
+    let tags = match core.create_modrinth_source().get_categories().await {
+        Ok(tags) => tags,
+        Err(e) => {
+            tracing::warn!(error = %e, "拉取 Modrinth 分类表失败，跳过分类筛选");
+            return Vec::new();
         }
-    }
-    let list: Vec<(String, String, String)> = match client
-        .get("https://api.modrinth.com/v3/tag/category")
-        .header("Accept", "application/json")
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => {
-            let arr: Vec<Value> = r.json().await.unwrap_or_default();
-            arr.into_iter()
-                .filter_map(|v| {
-                    let name = v
-                        .get("name")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    if name.is_empty() {
-                        return None;
-                    }
-                    // v3 的 category 对象无 slug 字段 → 用 name 规范化生成
-                    let slug = v
-                        .get("slug")
-                        .and_then(|s| s.as_str())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| normalize_tag(&name));
-                    let pt = v
-                        .get("project_type")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    Some((pt, slug, name))
-                })
-                .collect()
-        }
-        _ => Vec::new(),
     };
-    if !list.is_empty() {
-        let mut g = mr_categories_cache().lock().unwrap();
-        *g = Some((Instant::now(), list.clone()));
-    }
-    list
+    tags.into_iter()
+        .filter(|t| !t.name.is_empty())
+        .map(|t| {
+            (
+                t.project_type.unwrap_or_default(),
+                t.slug.unwrap_or_else(|| normalize_tag(&t.name)),
+                t.name,
+            )
+        })
+        .collect()
 }
 
 /// GET /api/resources/categories?source={modrinth|curseforge}&category={...}
@@ -755,7 +673,7 @@ async fn categories(
         return Ok(Json(out));
     }
 
-    let all = fetch_mr_categories(&state.http_client).await;
+    let all = fetch_mr_categories(&state.core).await;
     let mut filtered: Vec<ResourceCategoryDto> = all
         .iter()
         .filter(|(pt, _, _)| pt.eq_ignore_ascii_case(&category))
@@ -836,7 +754,7 @@ async fn loaders(
 
     for src in srcs {
         if src.eq_ignore_ascii_case("modrinth") {
-            let all = fetch_mr_loaders(&state.http_client).await;
+            let all = fetch_mr_loaders(&state.core).await;
             let items = all.iter().filter(|(pt, _, _)| {
                 // 聚合：并集（不过滤类型）；具体类型：精确匹配
                 aggregate || pt.eq_ignore_ascii_case(&category)
@@ -1437,9 +1355,7 @@ async fn search_one(
         // #163：丢弃与当前资源类型不兼容的 loader（如光影包 + forge），
         // 否则 Modrinth 会静默返回 0 条，用户看到空白列表。
         let effective_loader = match loader {
-            Some(l)
-                if !l.is_empty() && !mr_loader_supported(&state.http_client, category, l).await =>
-            {
+            Some(l) if !l.is_empty() && !mr_loader_supported(&state.core, category, l).await => {
                 None
             }
             other => other,
@@ -2586,7 +2502,7 @@ fn ftb_pack_to_item(
 /// 若每次搜索都逐个打详情，翻页/切换关键词会反复放大上游请求；按 slug 缓存后
 /// trending 与常见关键词之间能大量复用。
 ///
-/// 与 `mr_loaders_cache` 同样用 `OnceLock<Mutex<..>>`（进程内、无外部依赖）。
+/// 进程内缓存（无外部依赖），key 为 slug。
 fn technic_detail_cache() -> &'static Mutex<
     HashMap<
         String,
