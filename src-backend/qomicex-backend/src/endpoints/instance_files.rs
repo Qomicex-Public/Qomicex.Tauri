@@ -2955,7 +2955,8 @@ async fn options_list(
         &inst.game_version,
         r.isolated,
     )
-    .get_option_view_items(&language);
+    .get_option_view_items(&language)
+    .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?;
     Ok(Json(items))
 }
 
@@ -2978,6 +2979,7 @@ async fn options_get(
         r.isolated,
     )
     .get_option_view_items(&language)
+    .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?
     .into_iter()
     .find(|item| item.name == name)
     .ok_or_else(|| ApiError::not_found("OPTION_NOT_FOUND", format!("Option '{name}' not found")))?;
@@ -3003,9 +3005,8 @@ async fn options_put(
         r.isolated,
     );
     let Some(definition) = options
-        .get_definitions()
-        .into_iter()
-        .find(|definition| definition.name == name)
+        .get_definition(&name)
+        .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?
     else {
         return Err(ApiError::bad_request(
             "OPTION_NOT_FOUND",

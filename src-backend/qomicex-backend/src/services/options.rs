@@ -117,8 +117,19 @@ pub fn ensure_lang(
         return;
     }
     let options = create_options(core, game_dir, version_dir, game_version, isolated);
-    if !options.get_current_value("lang").is_empty() {
-        return;
+    // 读不到现有语言就无法判断是否已设置；语言是尽力而为，不能阻断启动。
+    match options.get_current_value("lang") {
+        Ok(value) if !value.is_empty() => return,
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(
+                game_dir,
+                version_dir,
+                %error,
+                "读取 options.txt 游戏语言失败，跳过写入"
+            );
+            return;
+        }
     }
     if let Err(error) = options.set_option("lang", &minecraft_lang) {
         tracing::warn!(
@@ -161,6 +172,20 @@ mod tests {
             std::env::temp_dir().join(format!("qomicex-ensure-lang-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn availability_pads_missing_version_segments() {
+        let dir = temp_game_dir();
+        let core = crate::test_support::core();
+        // game_version 少一段、引入版本多一段：1.13 与 1.13.0 应判定相等。
+        let options = create_options(&core, dir.to_str().unwrap(), "1.13", "1.13", false);
+        let definition = options
+            .get_definition("mp_psn_visible")
+            .unwrap()
+            .expect("mp_psn_visible 应在选项定义中");
+        assert!(definition.is_available_in_current_version);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
