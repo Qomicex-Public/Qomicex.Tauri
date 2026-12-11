@@ -19,11 +19,19 @@ export interface BackendRouteRule {
   permission: string
 }
 
+/** 实例运行时资源只读 scope。 */
+export const RUNTIME_READ_PERMISSION = 'runtime:read'
+/** TCP 端口探测 scope。 */
+export const NET_PROBE_PERMISSION = 'net:probe'
+
 export const BACKEND_ROUTE_RULES: readonly BackendRouteRule[] = [
   // 进程管理：spawn 直接拉起任意命令（任意方法都覆盖，list/logs 也在其下）
   { pattern: /^\/plugins\/process\//, permission: 'process:manage' },
   // 任意命令执行
   { method: 'POST', pattern: /^\/plugins\/shell\//, permission: 'shell:execute' },
+  // 实例资源占用 / 端口探测（只读，但走独立 scope 便于用户收窄）
+  { method: 'POST', pattern: /^\/plugins\/runtime\/stats$/, permission: RUNTIME_READ_PERMISSION },
+  { method: 'POST', pattern: /^\/plugins\/port\/probe$/, permission: NET_PROBE_PERMISSION },
   // 文件系统：authorize 会授予任意路径读写权，是 file_read/file_write 的
   // 唯一闸门——只登记 read/write 而漏掉 authorize 等于没有权限控制。
   {

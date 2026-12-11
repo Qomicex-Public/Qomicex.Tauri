@@ -50,6 +50,8 @@ function check(name, actual, expected) {
 check('process spawn 需 process:manage', backendEndpointPermission('/plugins/process/x/spawn', 'POST', BASE), 'process:manage')
 check('process logs 需 process:manage', backendEndpointPermission('/plugins/process/x/1/logs', 'GET', BASE), 'process:manage')
 check('shell 需 shell:execute', backendEndpointPermission('/plugins/shell/x', 'POST', BASE), 'shell:execute')
+check('runtime stats 需 runtime:read', backendEndpointPermission('/plugins/runtime/stats', 'POST', BASE), 'runtime:read')
+check('port probe 需 net:probe', backendEndpointPermission('/plugins/port/probe', 'POST', BASE), 'net:probe')
 check('files authorize 需 filesystem:write', backendEndpointPermission('/plugins/files/x/authorize', 'POST', BASE), 'filesystem:write')
 check('files write 需 filesystem:write', backendEndpointPermission('/plugins/files/x/write', 'POST', BASE), 'filesystem:write')
 check('files read 需 filesystem:write', backendEndpointPermission('/plugins/files/x/read', 'POST', BASE), 'filesystem:write')
@@ -76,6 +78,8 @@ check('settings 免检', backendEndpointPermission('/plugins/settings/some.id', 
 check('modpack install 免检', backendEndpointPermission('/modpack/install-direct', 'POST', BASE), null)
 check('server setup 免检', backendEndpointPermission('/server/setup', 'POST', BASE), null)
 check('GET shell 不误判', backendEndpointPermission('/plugins/shell/x', 'GET', BASE), null)
+check('GET runtime stats 不误判', backendEndpointPermission('/plugins/runtime/stats', 'GET', BASE), null)
+check('GET port probe 不误判', backendEndpointPermission('/plugins/port/probe', 'GET', BASE), null)
 check('GET files/read 不误判', backendEndpointPermission('/plugins/files/x/read', 'GET', BASE), null)
 check('POST 插件根不误判为 install', backendEndpointPermission('/plugins/some.id', 'POST', BASE), null)
 

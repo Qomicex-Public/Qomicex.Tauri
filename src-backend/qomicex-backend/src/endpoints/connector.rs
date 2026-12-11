@@ -35,6 +35,7 @@ use qomicex_core::util::command_line::split_command_line;
 use crate::endpoints::skin::SkinService;
 use crate::error::{ApiError, ApiResult};
 use crate::services::launch_tracker::LaunchProgress;
+use crate::services::net_probe::{find_pid_by_port, tcp_listen_table};
 use crate::state::SharedState;
 
 /// 玩家列表里展示的 vendor（对齐 C# `Qomicex.Launcher {ver}/Qomicex.Connector | EasyTier{et}`）。
@@ -1998,69 +1999,6 @@ async fn scan_java_listening_ports() -> Vec<u16> {
     ports
 }
 
-/// 系统 TCP 监听表：(端口, PID)。
-async fn tcp_listen_table() -> Vec<(u16, i32)> {
-    #[cfg(windows)]
-    {
-        let out = tokio::process::Command::new("netstat")
-            .args(["-ano"])
-            .output()
-            .await
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        let mut table = Vec::new();
-        for line in out.lines() {
-            let t = line.trim();
-            if !t.starts_with("TCP") || !t.contains("LISTENING") {
-                continue;
-            }
-            let parts: Vec<&str> = t.split_whitespace().collect();
-            if parts.len() < 5 {
-                continue;
-            }
-            let local = parts[1];
-            let port = local.rsplit(':').next().and_then(|s| s.parse::<u16>().ok());
-            let pid = parts[4].parse::<i32>().ok();
-            if let (Some(port), Some(pid)) = (port, pid) {
-                table.push((port, pid));
-            }
-        }
-        table
-    }
-    #[cfg(unix)]
-    {
-        let out = tokio::process::Command::new("ss")
-            .args(["-tlnp"])
-            .output()
-            .await
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        let mut table = Vec::new();
-        for line in out.lines() {
-            if !line.contains("LISTEN") {
-                continue;
-            }
-            // ss -tlnp: LISTEN 0 4096 0.0.0.0:25565 0.0.0.0:* users:(("java",pid=1234,fd=5))
-            let port = line
-                .split_whitespace()
-                .nth(3)
-                .and_then(|addr| addr.rsplit(':').next())
-                .and_then(|s| s.parse::<u16>().ok());
-            let pid = line
-                .split("pid=")
-                .nth(1)
-                .and_then(|rest| rest.split(',').next())
-                .and_then(|s| s.parse::<i32>().ok());
-            if let (Some(port), Some(pid)) = (port, pid) {
-                table.push((port, pid));
-            }
-        }
-        table
-    }
-}
-
 // =====================================================================
 // 游戏进程身份解析（对应 C# `GameProcessInspector`）
 // =====================================================================
@@ -2159,15 +2097,6 @@ fn derive_game_root_from_classpath(cp: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// 端口 → PID（复用 `tcp_listen_table`；对应 C# `FindPidByPort`）。
-async fn find_pid_by_port(port: u16) -> Option<i32> {
-    tcp_listen_table()
-        .await
-        .into_iter()
-        .find(|(p, _)| *p == port)
-        .map(|(_, pid)| pid)
 }
 
 /// PID → 命令行参数数组（sysinfo 跨平台：Windows 经 NtQueryInformationProcess +

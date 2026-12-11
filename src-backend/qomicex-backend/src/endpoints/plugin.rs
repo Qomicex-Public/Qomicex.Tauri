@@ -33,8 +33,11 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
 use crate::error::{ApiError, ApiResult};
+use crate::services::instance::InstanceService;
+use crate::services::net_probe::probe_port;
 use crate::services::plugin::{install_from_package, FileAuthService, PluginInfo};
 use crate::services::plugin_permissions::{cors_target_allowed, PluginPermissionConfig};
+use crate::services::plugin_runtime::{collect_runtime_stats, InstanceRuntimeStats};
 use crate::settings;
 use crate::state::SharedState;
 
@@ -164,6 +167,42 @@ struct PluginShellResponse {
     exit_code: i32,
     stdout: String,
     stderr: String,
+}
+
+// ---------------------------------------------------------------------
+// 运行时资源 / 端口探测（issue #454）
+// ---------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeStatsRequest {
+    ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeStatsResponse {
+    instances: Vec<InstanceRuntimeStats>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PortProbeRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    port: u16,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortProbeResponse {
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pid: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 // ---------------------------------------------------------------------
@@ -511,6 +550,8 @@ pub fn router() -> Router<SharedState> {
         .route("/plugins/tasks/{taskId}/complete", post(task_complete))
         .route("/plugins/tasks/{taskId}", get(task_progress))
         .route("/plugins/cf/files", post(cf_files_lookup))
+        .route("/plugins/runtime/stats", post(runtime_stats))
+        .route("/plugins/port/probe", post(port_probe))
         .route(
             "/plugins/files/{id}/archive-entry",
             post(archive_read_entry),
@@ -2888,6 +2929,74 @@ fn basename_of_url(url: &str) -> Option<String> {
 }
 
 // =====================================================================
+// Runtime stats / port probe
+// =====================================================================
+
+const MAX_RUNTIME_STATS_IDS: usize = 128;
+const PORT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 未知实例 id 必须报明确错误，而不是静默按「未运行」返回。
+fn ensure_instances_exist(instance: &InstanceService, ids: &[String]) -> ApiResult<()> {
+    for id in ids {
+        if instance.get_by_id(id).is_none() {
+            return Err(ApiError::not_found(
+                "INSTANCE_NOT_FOUND",
+                format!("Instance {id} not found"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// POST /api/plugins/runtime/stats — 批量查询实例运行状态与资源占用。
+///
+/// 实例不存在直接报错（插件拿 id 拼错时不该静默变成 `running=false`）；
+/// 未运行实例按明确状态返回，不算错误。
+async fn runtime_stats(
+    State(state): State<SharedState>,
+    Json(req): Json<RuntimeStatsRequest>,
+) -> ApiResult<Json<RuntimeStatsResponse>> {
+    if req.ids.len() > MAX_RUNTIME_STATS_IDS {
+        return Err(ApiError::bad_request(
+            "TOO_MANY_IDS",
+            format!("At most {MAX_RUNTIME_STATS_IDS} instance ids per request"),
+        ));
+    }
+    ensure_instances_exist(&state.instance, &req.ids)?;
+    let entries = req
+        .ids
+        .iter()
+        .map(|id| (id.clone(), state.launch_tracker.get_state(id)))
+        .collect();
+    Ok(Json(RuntimeStatsResponse {
+        instances: collect_runtime_stats(entries).await,
+    }))
+}
+
+/// POST /api/plugins/port/probe — TCP connect 探测端口状态。
+async fn port_probe(Json(req): Json<PortProbeRequest>) -> ApiResult<Json<PortProbeResponse>> {
+    if req.port == 0 {
+        return Err(ApiError::bad_request(
+            "INVALID_PORT",
+            "port must be in 1..=65535",
+        ));
+    }
+    let host = req
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .unwrap_or("127.0.0.1");
+    let result = probe_port(host, req.port, PORT_PROBE_TIMEOUT).await;
+    Ok(Json(PortProbeResponse {
+        state: result.state.as_str(),
+        pid: result.pid,
+        process_name: result.process_name,
+        error: result.error,
+    }))
+}
+
+// =====================================================================
 // Shell execution
 // =====================================================================
 
@@ -3076,6 +3185,19 @@ mod tests {
     fn is_private(s: &str) -> bool {
         let ip: IpAddr = s.parse().unwrap();
         is_private_address(ip)
+    }
+
+    // ---- issue #454：运行时资源 API 的未知实例必须明确报错 ----
+
+    #[test]
+    fn runtime_stats_rejects_unknown_instance() {
+        let dir = std::env::temp_dir().join(format!("qml-runtime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = InstanceService::new_for_test(&dir);
+        let err = ensure_instances_exist(&service, &["missing".to_string()]).unwrap_err();
+        assert_eq!(err.code, "INSTANCE_NOT_FOUND");
+        assert_eq!(err.status, StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ---- 目录删除的安全底线（issue #300 配套：插件需要能真删目录）----
