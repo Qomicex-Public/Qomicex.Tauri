@@ -12,8 +12,8 @@ import type {
 
 export type JavaSearchMode = 'quick' | 'deep'
 
-export function searchJava(mode: JavaSearchMode = 'quick'): Promise<JavaRuntime[]> {
-  return get<JavaRuntime[]>(`/java/search?mode=${mode}`)
+export function searchJava(mode: JavaSearchMode = 'quick', timeoutMs?: number): Promise<JavaRuntime[]> {
+  return get<JavaRuntime[]>(`/java/search?mode=${mode}`, timeoutMs ? { timeoutMs } : undefined)
 }
 
 export function getJavaList(mode: JavaSearchMode = 'quick'): Promise<JavaRuntime[]> {
