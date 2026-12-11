@@ -8,8 +8,12 @@ import { loadInstalledMods, installedResourceKey } from './installedResources.ts
 import {
   planFavoriteFolderInstall,
   favoriteInstallKey,
+  favoriteInstallCategory,
   isSupportedFavoriteSource,
+  detectConnectorEnvironment,
+  chooseFavoriteVersionSource,
   type FavoriteFolderInstallPlan,
+  type FavoriteInstallCategory,
   type FavoriteRootLike,
   type FavoriteRootResolution,
 } from './favoriteFolderInstallPlan.ts'
@@ -49,6 +53,8 @@ export interface FavoriteFolderMember {
   id: string
   title: string
   category: string
+  /** 平台 slug（识别收藏夹里的信雅互联本体） */
+  slug?: string
 }
 
 export interface BuildFavoriteFolderPlanOptions {
@@ -61,7 +67,7 @@ export interface BuildFavoriteFolderPlanOptions {
 
 /** 从收藏条目里抽出安装需要的字段。 */
 export function toFolderMember(f: ResourceFavorite): FavoriteFolderMember {
-  return { source: f.source, id: f.id, title: f.title, category: f.category }
+  return { source: f.source, id: f.id, title: f.title, category: f.category, slug: f.slug }
 }
 
 /** 按日期降序取最新版本（与 `ResourceInstallDialog` 的排序口径一致）。 */
@@ -97,38 +103,67 @@ async function mapWithConcurrency<T, R>(
  *
  * 版本查询失败或没有结果时返回 `version: null`，由规划器记为
  * `noCompatibleVersion` / `missingUrl`，不会静默消失。
+ *
+ * 原生 loader 查不到时，只有实例/收藏夹存在 Connector 才回退 Fabric（issue #447）；
+ * 非 mod 内容按各自目录查询（数据包走 `datapack`，光影/资源包不带 loader）。
  */
 async function resolveOne(
   member: FavoriteFolderMember,
   gameVersion: string,
   loader: string,
+  connector: boolean,
 ): Promise<FavoriteRootResolution> {
   const root: FavoriteRootLike = {
     source: member.source,
     id: member.id,
     title: member.title,
     category: member.category,
+    slug: member.slug,
   }
 
-  // 非 mod 成员与不支持的来源最终都会被规划器跳过（notMod / unsupportedSource），
-  // 在这里先挡掉，省掉一次注定无用的远程版本查询 —— 一个收藏夹里可能有一半是这类条目。
-  if (member.category !== 'mod' || !isSupportedFavoriteSource(member.source)) {
+  const category = favoriteInstallCategory(member.category)
+  // 不支持的来源与没有安装路径的类型最终都会被规划器跳过
+  // （unsupportedSource / notMod），在这里先挡掉，省掉一次注定无用的远程版本查询。
+  if (!category || !isSupportedFavoriteSource(member.source)) {
     return { root, version: null, deps: [] }
   }
 
+  const isMod = category === 'mods'
+  let nativeLoader = isMod ? loader : category === 'datapacks' ? 'datapack' : ''
+
   let versions: ResourceVersion[]
   try {
-    versions = await getResourceVersions(member.id, member.source, gameVersion, loader || undefined)
+    versions = await getResourceVersions(
+      member.id,
+      member.source,
+      gameVersion,
+      nativeLoader || undefined,
+    )
     // cleanroom 是 forge 的兼容分支，上游可能只标了 forge —— 与 ResourceDetail 的回退口径一致。
-    if (versions.length === 0 && loader === 'cleanroom') {
+    if (versions.length === 0 && nativeLoader === 'cleanroom') {
       versions = await getResourceVersions(member.id, member.source, gameVersion, 'forge')
+      if (versions.length > 0) nativeLoader = 'forge'
     }
   } catch {
     // 查询失败 ≠ 没有兼容版本：必须标记出来，否则整批故障会被报成「收藏夹是空的」。
     return { root, version: null, deps: [], lookupFailed: true }
   }
 
-  const picked = latestVersion(versions)
+  let source = chooseFavoriteVersionSource(versions, [], connector, nativeLoader)
+  if (!source && isMod && connector && nativeLoader !== 'fabric') {
+    let fabricVersions: ResourceVersion[] = []
+    try {
+      fabricVersions = await getResourceVersions(member.id, member.source, gameVersion, 'fabric')
+    } catch {
+      // 回退查询失败按「没有兼容版本」处理：原生查询已经成功且为空，不是整批故障。
+    }
+    source = chooseFavoriteVersionSource([], fabricVersions, connector, nativeLoader)
+  }
+  if (!source) {
+    return { root, version: null, deps: [] }
+  }
+
+  const picked = latestVersion(source.versions)
   const file = picked?.downloads?.[0]
   if (!picked || !file) {
     return { root, version: null, deps: [] }
@@ -139,10 +174,12 @@ async function resolveOne(
     url: file.url,
     versionName: picked.versionNumber ?? picked.name,
   }
+  const loaderUsed = source.loaderUsed
+  const translated = source.translated
 
   // 依赖只对 mod 查询：其它类型没有依赖概念，白跑一次远程请求。
-  if (member.category !== 'mod') {
-    return { root, version, deps: [] }
+  if (!isMod) {
+    return { root, version, deps: [], loaderUsed, translated }
   }
 
   try {
@@ -151,12 +188,12 @@ async function resolveOne(
       member.source,
       picked.id,
       gameVersion,
-      loader || undefined,
+      loaderUsed || undefined,
     )
-    return { root, version, deps }
+    return { root, version, deps, loaderUsed, translated }
   } catch {
     // 依赖查询失败不影响本体安装：先把本体装上，但要让用户知道前置没解析出来。
-    return { root, version, deps: [], depsLookupFailed: true }
+    return { root, version, deps: [], depsLookupFailed: true, loaderUsed, translated }
   }
 }
 
@@ -183,6 +220,8 @@ export async function buildFavoriteFolderPlan(
   const loader = (opts.loader || '').toLowerCase()
 
   const installedMods = await loadInstalledMods(instanceId).catch(() => new Map())
+  // 元数据同时用于 Connector 判定；loadInstalledMods 只返回远程身份，没有 modId / provides。
+  const meta = await getModsMetadata(instanceId).catch(() => [])
 
   // 已安装身份只取模组的远程 id（材质包/光影没有可靠的远程 id，不做名称猜测）。
   const installedKeys = new Set<string>()
@@ -192,7 +231,6 @@ export async function buildFavoriteFolderPlan(
   }
   // 兜底：loadInstalledMods 失败时用元数据直接构造（两处口径一致）。
   if (installedKeys.size === 0) {
-    const meta = await getModsMetadata(instanceId).catch(() => [])
     for (const m of meta) {
       if (m.modrinthId) installedKeys.add(installedResourceKey('modrinth', m.modrinthId))
       if (m.curseForgeId != null && m.curseForgeId > 0) {
@@ -201,32 +239,39 @@ export async function buildFavoriteFolderPlan(
     }
   }
 
+  // 收藏夹里正装着 Connector 本体的场景也要允许回退，所以两侧一起判定。
+  const connector = detectConnectorEnvironment(meta, members)
+
   const resolutions = await mapWithConcurrency(members, RESOLVE_CONCURRENCY, (m) =>
-    resolveOne(m, gameVersion, loader),
+    resolveOne(m, gameVersion, loader, connector),
   )
 
-  // 已有文件名必须**按依赖实际落盘目录**取：依赖可能是 shaderpacks / resourcepacks，
-  // 只取 mods 会让那些目录里的同名文件被覆盖。
-  const categories = new Set<string>(['mods'])
+  // 已有文件名必须**按实际落盘目录**取：根资源可能是光影 / 资源包 / 数据包，
+  // 依赖也可能落在 shaderpacks / resourcepacks，只取 mods 会让那些目录里的同名文件被覆盖。
+  const categories = new Set<FavoriteInstallCategory>(['mods'])
   for (const r of resolutions) {
+    const rootCategory = favoriteInstallCategory(r.root.category)
+    if (rootCategory) categories.add(rootCategory)
     for (const d of r.deps) {
-      if (d.category) categories.add(d.category)
+      const depCategory = favoriteInstallCategory(d.category)
+      if (depCategory) categories.add(depCategory)
     }
   }
+  const catList = [...categories]
   const nameLists = await Promise.all(
-    [...categories].map((c) => getInstalledFileNames(instanceId, c).catch(() => [] as string[])),
+    catList.map((c) => getInstalledFileNames(instanceId, c).catch(() => [] as string[])),
   )
-  const existingNames = nameLists.flat()
+  const existingByCategory = new Map(catList.map((c, i) => [c, new Set(nameLists[i])]))
 
   return {
-    plan: planFavoriteFolderInstall(resolutions, installedKeys),
-    existingFileNames: existingNames,
+    plan: planFavoriteFolderInstall(resolutions, installedKeys, existingByCategory),
+    existingFileNames: nameLists.flat(),
   }
 }
 
 /** 计划里真正会落盘的条目数（UI 上判断能否提交）。 */
 export function plannedDownloadCount(plan: FavoriteFolderInstallPlan): number {
-  return plan.downloads.length
+  return plan.downloads.filter((d) => !d.skippedExisting).length
 }
 
 /** 已安装的条数（对话框分组展示用）。 */
@@ -236,7 +281,7 @@ export function installedSkipCount(plan: FavoriteFolderInstallPlan): number {
 
 /** 计划里的根资源（用于统计「会装几个 mod」）。 */
 export function plannedRootCount(plan: FavoriteFolderInstallPlan): number {
-  return plan.downloads.filter((d) => d.isRoot).length
+  return plan.downloads.filter((d) => d.isRoot && !d.skippedExisting).length
 }
 
 export { favoriteInstallKey }
@@ -360,18 +405,45 @@ export async function runPendingFavoriteInstall(
       members,
     })
 
+    const installable = plan.downloads.filter((d) => !d.skippedExisting)
+
     // 计划里全是查询失败时不能说「没有可安装的模组」：那是服务故障，不是空收藏夹。
-    if (plan.downloads.length === 0 && plan.skipped.every((s) => s.reason === 'lookupFailed')) {
+    if (installable.length === 0 && plan.skipped.every((s) => s.reason === 'lookupFailed')) {
       dropFavoriteInstall(instanceId)
       deps.notify(deps.t('resource.favorites.installFolder.lookupFailed', { name: folderName }), 'error')
       return
     }
 
-    if (plan.downloads.length === 0) {
-      // 确实没有可装的（全都已安装 / 无兼容版本 / 非 mod）：条目使命结束，不重试。
+    // 新建实例的向导没有确认弹窗：Fabric 转译必须用户确认，这里只自动装原生内容，
+    // 其余提示用户到资源中心手动安装。
+    const needsConfirm = installable.filter((d) => d.translated)
+    const autoInstall = installable.filter((d) => !d.translated)
+
+    if (autoInstall.length === 0) {
+      // 确实没有可自动装的（全都已安装 / 无兼容版本 / 仅转译）：条目使命结束，不重试。
       dropFavoriteInstall(instanceId)
-      deps.notify(deps.t('resource.favorites.installFolder.nothingToInstall', { name: folderName }), 'info')
+      if (needsConfirm.length > 0) {
+        deps.notify(
+          deps.t('resource.favorites.installFolder.needsConfirm', {
+            name: folderName,
+            count: String(needsConfirm.filter((d) => d.isRoot).length),
+          }),
+          'info',
+        )
+      } else {
+        deps.notify(deps.t('resource.favorites.installFolder.nothingToInstall', { name: folderName }), 'info')
+      }
       return
+    }
+
+    if (needsConfirm.length > 0) {
+      deps.notify(
+        deps.t('resource.favorites.installFolder.needsConfirm', {
+          name: folderName,
+          count: String(needsConfirm.filter((d) => d.isRoot).length),
+        }),
+        'info',
+      )
     }
 
     // 真正提交前才认领：等待期间条目一直保留，刷新后仍可恢复。
@@ -381,14 +453,14 @@ export async function runPendingFavoriteInstall(
     await deps.submit({
       instanceId,
       gameVersion: info.gameVersion,
-      plan,
+      plan: { ...plan, downloads: autoInstall },
       existingFileNames,
       taskName: deps.t('downloads.quickInstallName', { name: folderName }),
     })
     deps.notify(
       deps.t('resource.favorites.installFolder.queued', {
         name: folderName,
-        count: String(plan.downloads.filter((d) => d.isRoot).length),
+        count: String(autoInstall.filter((d) => d.isRoot).length),
       }),
       'success',
     )

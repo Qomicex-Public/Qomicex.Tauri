@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useState } from 'react'
-import { CheckCircle2, Circle, Layers, RotateCw } from 'lucide-react'
+import { CheckCircle2, Circle, Layers, Package, RotateCw, WandSparkles } from 'lucide-react'
 import { cn } from '../lib/utils.ts'
 import { Dialog, DialogHeader, DialogTitle, DialogBody, DialogFooter, Button, Select, SelectOption, useMessageBox } from './ui'
 import { loadInstances as loadInstanceList } from '../stores/instancesStore.ts'
@@ -14,7 +14,12 @@ import {
   installedSkipCount,
   type FavoriteFolderMember,
 } from '../lib/favoriteFolderInstall.ts'
-import { countSkipped, type FavoriteFolderInstallPlan, type FavoriteSkipReason } from '../lib/favoriteFolderInstallPlan.ts'
+import {
+  countSkippedExisting,
+  favoriteInstallCategory,
+  type FavoriteFolderInstallPlan,
+  type FavoriteSkipReason,
+} from '../lib/favoriteFolderInstallPlan.ts'
 import type { GameInstance } from '../types/index.ts'
 
 interface FavoriteFolderInstallDialogProps {
@@ -55,11 +60,12 @@ export default function FavoriteFolderInstallDialog({
   const [planError, setPlanError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
 
-  // 全部成员都交给规划器：非 mod 条目由它记成 notMod 并在对话框里统计展示。
+  // 全部成员都交给规划器：不支持的条目由它记成 notMod 并在对话框里统计展示。
   // 在这里预过滤会让规划器的 notMod 计数恒为 0，用户看不到「这些被排除了」。
   const allMembers = members
 
-  // 实例候选：属于当前游戏目录 + 必须有 loader（原版实例装不了 mod）。
+  // 实例候选：属于当前游戏目录；含模组时必须选有 loader 的实例（原版实例装不了 mod），
+  // 纯光影 / 资源包 / 数据包的收藏夹在原版实例上也能装。
   useEffect(() => {
     if (!open) return
     setSelectedInstance(null)
@@ -67,13 +73,14 @@ export default function FavoriteFolderInstallDialog({
     setPlanError(null)
     setStarting(false)
     let cancelled = false
+    const hasMods = members.some((m) => favoriteInstallCategory(m.category) === 'mods')
     ;(async () => {
       setLoadingInstances(true)
       try {
         const settings = await loadSettings()
         const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
         const raw = (await loadInstanceList()).filter(
-          (i) => norm(i.gameDir) === norm(settings.gameDir) && !!i.loader,
+          (i) => norm(i.gameDir) === norm(settings.gameDir) && (!hasMods || !!i.loader),
         )
         const all = [...new Map(raw.map((i) => [i.id, i])).values()]
         if (cancelled) return
@@ -87,7 +94,7 @@ export default function FavoriteFolderInstallDialog({
     return () => {
       cancelled = true
     }
-  }, [open, notify, t])
+  }, [open, members, notify, t])
 
   // 选定实例后生成计划（远程查询，耗时较长，显示加载态）。
   useEffect(() => {
@@ -122,15 +129,19 @@ export default function FavoriteFolderInstallDialog({
     }
   }, [open, selectedInstance, allMembers, t])
 
+  const installItems = plan?.downloads.filter((d) => !d.skippedExisting) ?? []
+
   const handleInstall = useCallback(async () => {
-    if (!selectedInstance || !plan || plan.downloads.length === 0) return
+    if (!selectedInstance || !plan) return
+    const items = plan.downloads.filter((d) => !d.skippedExisting)
+    if (items.length === 0) return
     setStarting(true)
     setPlanError(null)
     try {
       await quickInstallViaDownloadCenterForFolder({
         instanceId: selectedInstance.id,
         gameVersion: selectedInstance.gameVersion,
-        mains: plan.downloads
+        mains: items
           .filter((d) => d.isRoot)
           .map((d) => ({
             url: d.url,
@@ -139,7 +150,7 @@ export default function FavoriteFolderInstallDialog({
             name: d.name,
             cnName: null,
           })),
-        deps: plan.downloads
+        deps: items
           .filter((d) => !d.isRoot)
           .map((d) => ({
             url: d.url,
@@ -162,12 +173,17 @@ export default function FavoriteFolderInstallDialog({
     }
   }, [selectedInstance, plan, existingFileNames, folderName, t, lang, onClose, notify])
 
-  const roots = plan?.downloads.filter((d) => d.isRoot) ?? []
-  const deps = plan?.downloads.filter((d) => !d.isRoot) ?? []
+  const roots = installItems.filter((d) => d.isRoot)
+  const deps = installItems.filter((d) => !d.isRoot)
+  // 原生模组 / Connector 转译 / 非 mod 内容分开列，确认弹窗要让用户看清转译部分。
+  const nativeRoots = roots.filter((d) => d.category === 'mods' && !d.translated)
+  const translatedRoots = roots.filter((d) => d.translated)
+  const nonModRoots = roots.filter((d) => d.category !== 'mods')
+  const existingCount = plan ? countSkippedExisting(plan) : 0
+  const existingItems = plan?.downloads.filter((d) => d.skippedExisting) ?? []
   const installedCount = plan ? installedSkipCount(plan) : 0
-  const nonModCount = plan ? countSkipped(plan, 'notMod') : 0
-  const otherSkipped = (plan?.skipped ?? []).filter((s) => s.reason !== 'installed' && s.reason !== 'notMod')
-  const canInstall = !!plan && plan.downloads.length > 0 && !starting
+  const otherSkipped = (plan?.skipped ?? []).filter((s) => s.reason !== 'installed')
+  const canInstall = installItems.length > 0 && !starting
 
   return (
     <Dialog open={open} onClose={onClose}>
@@ -222,16 +238,49 @@ export default function FavoriteFolderInstallDialog({
 
         {plan && !planning && (
           <div className="space-y-3">
+            {nonModRoots.length > 0 && (
+              <PlanGroup
+                title={t('resource.favorites.installFolder.nonModWillInstall', { count: nonModRoots.length })}
+                icon={<Package className="h-3.5 w-3.5 text-violet-500" />}
+                items={nonModRoots.map((d) => ({ key: `${d.source}:${d.projectId}`, label: d.name }))}
+              />
+            )}
             <PlanGroup
-              title={t('resource.favorites.installFolder.willInstall', { count: roots.length })}
+              title={t('resource.favorites.installFolder.willInstall', { count: nativeRoots.length })}
               icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
-              items={roots.map((d) => ({ key: `${d.source}:${d.projectId}`, label: d.name }))}
+              items={nativeRoots.map((d) => ({ key: `${d.source}:${d.projectId}`, label: d.name }))}
             />
+            {translatedRoots.length > 0 && (
+              <>
+                <PlanGroup
+                  title={t('resource.favorites.installFolder.translated', { count: translatedRoots.length })}
+                  icon={<WandSparkles className="h-3.5 w-3.5 text-amber-500" />}
+                  items={translatedRoots.map((d) => ({
+                    key: `${d.source}:${d.projectId}`,
+                    label: d.name,
+                  }))}
+                />
+                <p className="pl-5 text-[11px] text-amber-600">
+                  {t('resource.favorites.installFolder.connectorHint')}
+                </p>
+              </>
+            )}
             {deps.length > 0 && (
               <PlanGroup
                 title={t('resource.favorites.installFolder.willInstallDeps', { count: deps.length })}
                 icon={<Circle className="h-3.5 w-3.5 text-sky-500" />}
                 items={deps.map((d) => ({ key: `${d.source}:${d.projectId}`, label: d.name }))}
+              />
+            )}
+            {existingCount > 0 && (
+              <PlanGroup
+                title={t('resource.favorites.installFolder.existingFile', { count: existingCount })}
+                icon={<Circle className="h-3.5 w-3.5 text-muted-foreground" />}
+                items={existingItems.map((d) => ({
+                  key: `${d.source}:${d.projectId}`,
+                  label: d.name,
+                }))}
+                muted
               />
             )}
             {installedCount > 0 && (
@@ -255,12 +304,7 @@ export default function FavoriteFolderInstallDialog({
                 muted
               />
             )}
-            {nonModCount > 0 && (
-              <p className="text-[11px] text-muted-foreground">
-                {t('resource.favorites.installFolder.nonModHint', { count: nonModCount })}
-              </p>
-            )}
-            {plan.downloads.length === 0 && (
+            {installItems.length === 0 && (
               <p className="text-xs text-muted-foreground">
                 {t('resource.favorites.installFolder.nothingToInstall', { name: folderName })}
               </p>
