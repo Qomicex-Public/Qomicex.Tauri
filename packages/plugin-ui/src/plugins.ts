@@ -66,6 +66,18 @@ export interface PluginContributes {
   fontLinks?: string[]
   /** 声明可被本插件 hook 的启动器方法（配合运行时 `registerHook` 注册处理函数）。 */
   hooks?: PluginHookDecl[]
+  /** 后台常驻任务：启动器按 intervalSeconds 定时调用插件注册的 method。 */
+  backgroundTasks?: PluginBackgroundTask[]
+}
+
+/** 后台常驻任务声明。method 由插件经 `registerMethod` 注册。 */
+export interface PluginBackgroundTask {
+  /** 插件内唯一 id */
+  id: string
+  /** 调度间隔（秒），最小 30 */
+  intervalSeconds: number
+  /** 到点调用的插件方法名 */
+  method: string
 }
 
 export interface PluginHookDecl {
@@ -131,4 +143,5 @@ export const PERMISSION_CATALOG: Record<string, PermissionInfo> = {
   'filesystem:write':      { id: 'filesystem:write',      key: 'plugins.permission.filesystemWrite',      risk: 'danger' },
   'process:manage':        { id: 'process:manage',        key: 'plugins.permission.processManage',        risk: 'danger' },
   'dialog:open':           { id: 'dialog:open',           key: 'plugins.permission.dialogOpen',           risk: 'normal' },
+  'background:run':        { id: 'background:run',        key: 'plugins.permission.backgroundRun',        risk: 'warning' },
 }

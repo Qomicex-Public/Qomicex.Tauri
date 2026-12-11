@@ -50,6 +50,7 @@ export const PERMISSION_CATALOG: Record<string, PermissionInfo> = {
   'filesystem:write':    { id: 'filesystem:write',    risk: 'danger' },
   'process:manage':      { id: 'process:manage',      risk: 'danger' },
   'dialog:open':         { id: 'dialog:open',         risk: 'normal' },
+  'background:run':      { id: 'background:run',      risk: 'warning' },
 }
 
 // 桥方法 → 所需权限（与 src/plugins/sandbox.ts METHOD_PERMISSIONS 保持一致，供权限最小化扫描）
