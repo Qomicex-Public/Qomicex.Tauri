@@ -22,6 +22,8 @@ import { getInstance } from '../api/instance.ts'
 import { installedResourceKey, loadInstalledMods, subscribeInstalledMods, type InstalledModEntry, type InstalledModMap } from '../lib/installedResources.ts'
 import type { ResourceItem, ResourceFavorite } from '../types/index.ts'
 import { translateCategory } from '../lib/categoryTranslations.ts'
+import { buildFavoriteFolderRows, sameFolderIds, type FavoriteFolderChoice } from '../lib/favoriteFolderMenu.ts'
+import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu.tsx'
 import ResourceInstallDialog from '../components/ResourceInstallDialog.tsx'
 import FavoriteFolderInstallDialog from '../components/FavoriteFolderInstallDialog.tsx'
 import type { FavoriteFolderMember } from '../lib/favoriteFolderInstall.ts'
@@ -383,7 +385,7 @@ async function loadCnNames(items: ResourceItem[]): Promise<Record<string, string
 
 function ResourceCard({
   item, category, source, keyword, sort, gameVersion, loader, instanceId, tags, onInstall, cnName,
-  isFavorite, onToggleFavorite, favoriteBusy, folderNames, note, itemTags, onEdit, installed,
+  isFavorite, onToggleFavorite, favoriteBusy, favoriteMenuItems, folderNames, note, itemTags, onEdit, installed,
 }: {
   item: ResourceItem
   /** 页面级筛选值（聚合分类下与条目真实类型不同）：决定返回列表时回到哪个筛选。 */
@@ -400,6 +402,8 @@ function ResourceCard({
   isFavorite: boolean
   onToggleFavorite: () => void
   favoriteBusy: boolean
+  /** 右键收藏按钮的菜单项（选择目标收藏夹，issue #446）。 */
+  favoriteMenuItems: ContextMenuItem[]
   /** P2：以下四项只在对「已收藏条目」渲染时传入（搜索视图不传）。 */
   /** 所属收藏夹名（多归属时可多个；空 = 未分组，不渲染）。 */
   folderNames?: string[]
@@ -543,20 +547,23 @@ function ResourceCard({
               </Tooltip>
             )}
             <Tooltip content={t(isFavorite ? 'resource.favorites.remove' : 'resource.favorites.add')}>
-              <Button
-                // 恒为 outline：本行四个动作要求「一样大、一样颜色」，而 secondary 的
-                // bg-secondary 无边框，会与另外三个 outline（border + bg-background）
-                // 明显不同。收藏态改由填充心形 + text-primary 表达（并有 aria-pressed）。
-                variant="outline"
-                size="icon"
-                className="h-9 w-9"
-                aria-label={t(isFavorite ? 'resource.favorites.remove' : 'resource.favorites.add')}
-                aria-pressed={isFavorite}
-                disabled={favoriteBusy}
-                onClick={onToggleFavorite}
-              >
-                <Heart className={cn(isFavorite && 'fill-current text-primary')} />
-              </Button>
+              {/* 右键菜单挂在按钮外层：左键仍是原有收藏切换，右键才选目标收藏夹。 */}
+              <ContextMenu items={favoriteMenuItems}>
+                <Button
+                  // 恒为 outline：本行四个动作要求「一样大、一样颜色」，而 secondary 的
+                  // bg-secondary 无边框，会与另外三个 outline（border + bg-background）
+                  // 明显不同。收藏态改由填充心形 + text-primary 表达（并有 aria-pressed）。
+                  variant="outline"
+                  size="icon"
+                  className="h-9 w-9"
+                  aria-label={t(isFavorite ? 'resource.favorites.remove' : 'resource.favorites.add')}
+                  aria-pressed={isFavorite}
+                  disabled={favoriteBusy}
+                  onClick={onToggleFavorite}
+                >
+                  <Heart className={cn(isFavorite && 'fill-current text-primary')} />
+                </Button>
+              </ContextMenu>
             </Tooltip>
           </div>
         </div>
@@ -680,6 +687,7 @@ export default function ResourceCenter() {
   const loadFavorites = useFavoritesStore((s) => s.load)
   const reloadFavorites = useFavoritesStore((s) => s.reloadAfterExternalChange)
   const toggleFavorite = useFavoritesStore((s) => s.toggleFavorite)
+  const updateFavoriteMeta = useFavoritesStore((s) => s.updateFavoriteMeta)
   const favoriteKeys = useFavoriteKeys()
   // 正在切换的键集合（防同键连点）。用 Set 而非单值：单值时请求 A 完成会把状态
   // 置空，从而提前解除并发请求 B 的忙碌态。
@@ -755,11 +763,10 @@ export default function ResourceCenter() {
     return () => { cancelled = true; unsubscribe() }
   }, [instanceId, modsDetectable])
 
-  // 收藏夹列表只在收藏视图需要（搜索视图不产生额外请求）。
+  // 收藏夹列表：收藏视图与「右键收藏选夹」都要用，搜索视图同样需要（loadFolders 幂等）。
   useEffect(() => {
-    if (view !== 'favorites') return
     void loadFolders()
-  }, [view, loadFolders])
+  }, [loadFolders])
 
   // 动态类别列表（按 source+category 拉取；失败时回退静态列表 staticTagsFor）
   const [categoryOptions, setCategoryOptions] = useState<ResourceCategory[] | null>(null)
@@ -1209,6 +1216,68 @@ export default function ResourceCenter() {
         next.delete(key)
         return next
       })
+    }
+  }
+
+  /** 右键收藏菜单：把条目放进指定收藏夹（`null` = 默认/不分组），保留备注与标签。 */
+  const handlePickFavoriteFolder = async (item: ResourceItem, folder: FavoriteFolderChoice | null) => {
+    const realCat = realCategory(item, category)
+    const key = favoriteKey(item.source, item.id, realCat)
+    if (favBusyKeys.has(key)) return
+    const current = useFavoritesStore
+      .getState()
+      .favorites.find((f) => favoriteKey(f.source, f.id, f.category) === key)
+    const folderIds = folder ? [folder.id] : []
+    // 已在该目标集合（含「默认」）时无需写库：既不改归属也不该提示「已移入」。
+    if (current && sameFolderIds(current.folderIds ?? [], folderIds)) return
+    setFavBusyKeys((prev) => new Set(prev).add(key))
+    try {
+      if (current) {
+        // 只换夹子，备注/标签沿用当前值（upsert 是整条替换，缺字段会被清空）。
+        await updateFavoriteMeta(current, realCat, {
+          folderIds,
+          note: current.note ?? null,
+          tags: current.tags ?? [],
+        })
+        notify(
+          folder
+            ? t('resource.favorites.folderPick.moved', { name: folder.name })
+            : t('resource.favorites.folderPick.unfiled'),
+          'success',
+        )
+      } else {
+        await toggleFavorite(item, realCat, folderIds)
+        notify(
+          folder
+            ? t('resource.favorites.folderPick.addedTo', { name: folder.name })
+            : t('resource.favorites.added'),
+          'success',
+        )
+      }
+    } catch (e) {
+      notify(e instanceof Error ? e.message : t('resource.favorites.failed'), 'error')
+    } finally {
+      setFavBusyKeys((prev) => {
+        const next = new Set(prev)
+        next.delete(key)
+        return next
+      })
+    }
+  }
+
+  /** 右键菜单「新建收藏夹…」：复用 prompt + createFolder，建好后直接把该条目放进去。 */
+  const handleCreateFolderForItem = async (item: ResourceItem) => {
+    const name = await prompt(t('resource.favorites.folders.createPlaceholder'), t('resource.favorites.folders.create'))
+    if (name === null) return
+    if (!name.trim()) {
+      notify(t('resource.favorites.folders.emptyName'), 'error')
+      return
+    }
+    try {
+      const folder = await createFolder(name)
+      await handlePickFavoriteFolder(item, folder)
+    } catch (e) {
+      notify(e instanceof Error ? e.message : t('resource.favorites.folders.failed'), 'error')
     }
   }
 
@@ -1979,14 +2048,25 @@ export default function ResourceCenter() {
               const installed = itemCategory === 'mod'
                 ? installedMods.get(installedResourceKey(item.source, item.id)) ?? null
                 : null
-              // 收藏视图下取出该条目的 P2 元数据（夹子名 / 备注 / 标签）与编辑入口。
-              const fav = view === 'favorites'
-                ? favorites.find((f) => favoriteKey(f.source, f.id, f.category) === itemKey)
-                : undefined
+              // 收藏条目（搜索视图也要：右键菜单据此判断已归入哪个夹）。
+              const favEntry = favorites.find((f) => favoriteKey(f.source, f.id, f.category) === itemKey)
+              // 收藏视图下才展示 P2 元数据（夹子名 / 备注 / 标签）与编辑入口。
+              const fav = view === 'favorites' ? favEntry : undefined
               // 一条收藏可归属多个夹子：逐个解析为名字（悬空 id 自动被滤掉）。
               const folderNames = (fav?.folderIds ?? [])
                 .filter((id) => folderMap.has(id))
                 .map((id) => folderMap.get(id)!.name)
+              // 右键收藏按钮的菜单：默认项 + 收藏夹（选中项加勾选前缀）+ 新建入口。
+              const favoriteMenuItems: ContextMenuItem[] = [
+                ...buildFavoriteFolderRows(folders, favEntry?.folderIds ?? [], favoriteKeys.has(itemKey)).map((row) => ({
+                  label: `${row.checked ? '✓ ' : ''}${row.folder ? row.folder.name : t('resource.favorites.folderPick.default')}`,
+                  onClick: () => { void handlePickFavoriteFolder(item, row.folder) },
+                })),
+                {
+                  label: t('resource.favorites.folderPick.create'),
+                  onClick: () => { void handleCreateFolderForItem(item) },
+                },
+              ]
               return (
                 <div key={`${view}-${item.source}-${item.id}`} data-key={`${item.source}-${item.id}`}>
                   <ResourceCard
@@ -2003,6 +2083,7 @@ export default function ResourceCenter() {
                     cnName={cnNames[item.title]}
                     isFavorite={favoriteKeys.has(itemKey)}
                     favoriteBusy={favBusyKeys.has(itemKey)}
+                    favoriteMenuItems={favoriteMenuItems}
                     onToggleFavorite={() => { void handleToggleFavorite(item) }}
                     folderNames={folderNames}
                     note={fav?.note ?? null}

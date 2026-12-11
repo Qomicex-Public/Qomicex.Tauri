@@ -167,7 +167,7 @@ interface FavoritesState {
   reloadAfterExternalChange: () => Promise<void>
   isFavorite: (source: string, id: string, category: string) => boolean
   /** 切换收藏；返回切换后的状态（true = 已收藏）。失败时回滚并抛出。 */
-  toggleFavorite: (item: ResourceItem, category: string) => Promise<boolean>
+  toggleFavorite: (item: ResourceItem, category: string, folderIds?: string[]) => Promise<boolean>
   /** 更新已收藏条目的元数据（所属收藏夹 / 备注 / 标签）。失败时回滚并抛出。 */
   updateFavoriteMeta: (item: ResourceItem, category: string, patch: FavoriteMetaPatch) => Promise<boolean>
   /** 新建收藏夹；重名/空名由服务端拒绝（错误抛出给调用方提示）。 */
@@ -259,7 +259,7 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
     return get().favorites.some((f) => favoriteKey(f.source, f.id, f.category) === key)
   },
 
-  toggleFavorite: (item, category) => {
+  toggleFavorite: (item, category, folderIds) => {
     const key = favoriteKey(item.source, item.id, category)
     // 整个 mutation（含乐观更新与回滚）都排在该键的队列里执行：
     // 队列中的第二个操作要按第一个**结束之后**的真实状态决策，所以 `before`/`exists`
@@ -268,7 +268,10 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
       // 快照：只用于回滚**本次这个键**，见下方 catch。
       const before = get().favorites
       const exists = before.some((f) => favoriteKey(f.source, f.id, f.category) === key)
-      const optimistic = toResourceFavorite(item, category)
+      // 右键菜单「收藏到某夹」在新增时直接带上 folderIds，避免先写空再补一次 upsert。
+      const optimistic = folderIds
+        ? { ...toResourceFavorite(item, category), folderIds }
+        : toResourceFavorite(item, category)
 
       // 立刻让在飞的 load() 作废，并登记一个进行中的 mutation（load() 会据此拒绝提交）。
       mutationEpoch += 1
