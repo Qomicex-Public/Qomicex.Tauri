@@ -408,13 +408,18 @@ impl JavaRuntimeStore {
         out
     }
 
-    /// 写扫描缓存：与旧缓存合并，一次 Quick 扫描不会抹掉之前深扫的结果。
+    /// 写扫描缓存：Deep 是全盘结果，整体替换（卸载的 Java 不会再被推荐，#436）；
+    /// Quick 只覆盖本次碰到的路径，不抹掉之前深扫的结果。
     ///
     /// 与自定义列表共用 `file_lock`：并发扫描是读-改-写，不串行会互相覆盖。
     /// 写临时文件再 rename，避免读取方看到半份 JSON。
-    fn save_scan_cache(&self, scanned: &[JavaRuntimeDto]) {
+    fn save_scan_cache(&self, scanned: &[JavaRuntimeDto], mode: JavaSearchMode) {
         let _guard = self.file_lock.lock().unwrap();
-        let mut merged = self.read_scan_cache_raw();
+        let mut merged = if mode == JavaSearchMode::Deep {
+            Vec::new()
+        } else {
+            self.read_scan_cache_raw()
+        };
         for r in scanned {
             // 本次扫描把该路径判成不可用的：旧缓存条目必须一并失效，
             // 否则它仍会以 Valid 出现在启动列表里
@@ -993,7 +998,7 @@ async fn search(
     }
     let list: Vec<JavaRuntimeDto> = merged.into_values().collect();
     // 记下这次扫描结果：启动/安装等路径只读列表，不再自己扫盘（issue #426）。
-    data.store.save_scan_cache(&list);
+    data.store.save_scan_cache(&list, mode);
     Ok(Json(list))
 }
 
@@ -1891,6 +1896,56 @@ mod tests {
         assert_eq!(back[0].path, "/opt/jdk/bin/java");
         assert_eq!(back[0].major_version, 21);
         assert_eq!(back[0].discovered_by.as_deref(), Some("Scan"));
+    }
+
+    #[test]
+    fn scan_cache_deep_replaces_quick_merges() {
+        // #436：深扫是全盘结果，旧缓存里已卸载的路径必须消失；quick 只覆盖碰到的路径。
+        let root =
+            std::env::temp_dir().join(format!("qomicex-java-cache-mode-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let store = JavaRuntimeStore {
+            core: crate::test_support::core(),
+            file_path: root.join("java-runtimes.json"),
+            file_lock: Mutex::new(()),
+        };
+        std::fs::write(
+            store.scan_cache_path(),
+            serde_json::to_string(&vec![cached_dto("/old/bin/java", "Valid")]).unwrap(),
+        )
+        .unwrap();
+
+        store.save_scan_cache(
+            &[cached_dto("/quick/bin/java", "Valid")],
+            JavaSearchMode::Quick,
+        );
+        let mut quick_paths: Vec<String> = store
+            .read_scan_cache_raw()
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        quick_paths.sort();
+        assert_eq!(quick_paths, vec!["/old/bin/java", "/quick/bin/java"]);
+
+        store.save_scan_cache(
+            &[
+                cached_dto("/deep/bin/java", "Valid"),
+                cached_dto("/broken/bin/java", "InvalidPath"),
+            ],
+            JavaSearchMode::Deep,
+        );
+        let deep_paths: Vec<String> = store
+            .read_scan_cache_raw()
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(
+            deep_paths,
+            vec!["/deep/bin/java"],
+            "深扫必须整体替换缓存: {deep_paths:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
