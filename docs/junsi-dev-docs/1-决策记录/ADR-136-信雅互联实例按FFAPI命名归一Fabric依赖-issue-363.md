@@ -75,9 +75,24 @@ issue #363：Forge/NeoForge 整合包用信雅互联（Sinytra Connector）加�
 - 归一改为双向（`fabric-*` ↔ `fabric_*`），覆盖依赖写成 FML 下划线 id 的情况；仍只与 FFAPI 自己提供的 id 比较。
 - 回归脚本改为「有 FFAPI 放行 / 无 FFAPI 仍报 / 双向归一」。
 
+## 修订（2026-12-11）：补测 Connector 虚拟 id（issue #363 剩余误报）
+
+`continuity-3.0.0+1.20.1.forge.jar` 声明 `modId="connectormod"`（Connector 的
+`IModLocator` 在运行时注册，静态扫描看不到），v1.1 只用 FFAPI 做开关，因此这个依赖
+仍被误报。修正：
+
+- `src/lib/modDependencies.ts` 增加 `CONNECTOR_VIRTUAL_IDS`（`connectormod` /
+  `connector` / `connector_extras` / `connectorextras`）；仅 Forge/NeoForge 实例里，
+  启用中的模组（modId / providesIds 或 jar 文件名 `connector[-_+]…` / `sinytra-connector`）
+  命中任一即视为 Connector 存在，这些虚拟 id 判定为已满足。
+- 文件名匹配要求 `connector` 之后是结尾或 `-` `_` `+`，`disconnected` / `connectorio-api`
+  不算。
+- `fabric_api` 仍要求 FFAPI 真实存在，不放宽；Fabric/Quilt 实例不套用。
+
 ## 修订记录
 
 | 日期 | 版本 | 修改内容 | 修改人 |
 |---|---|---|---|
 | 2026-11-18 | v1.0 | 初版创建 | AI Agent |
 | 2026-11-25 | v1.1 | Connector 判定改为 FFAPI 存在性；core 解析 provides；双向归一；缓存版本 +1（issue #373） | AI Agent |
+| 2026-12-11 | v1.2 | 增加 Connector 虚拟 id 与文件名识别，修 #363 剩余误报 | AI Agent |
