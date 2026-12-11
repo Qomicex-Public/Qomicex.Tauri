@@ -1104,8 +1104,7 @@ async fn launch_instance(
         req.window_height,
         req.window_fullscreen,
     );
-    let extra_libraries = crate::services::compat_libraries::extra_libraries();
-    let remove_libraries = crate::services::compat_libraries::remove_libraries();
+    let launch_http_client = state.http_client.clone();
     let game_language = req
         .language
         .unwrap_or_else(|| crate::settings::load_settings().language);
@@ -1138,6 +1137,12 @@ async fn launch_instance(
         tracker.set_progress(&instance_id, progress.clone());
 
         let result: Result<(i32, String), String> = async {
+            let adaptation = crate::services::compat_libraries::adaptation(
+                &launch_http_client,
+                &game_dir,
+                &name,
+            )
+            .await;
             // Integrity check: enumerate missing files from the version JSON and
             // download them (unless skipped).
             if !skip_integrity_check {
@@ -1156,8 +1161,8 @@ async fn launch_instance(
                     .locator()
                     .get_miss_files_from_json_with_extra(
                         &json_content,
-                        &extra_libraries,
-                        &remove_libraries,
+                        &adaptation.libraries,
+                        &adaptation.remove,
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -1369,8 +1374,8 @@ async fn launch_instance(
                 }),
                 auth_options: Some(auth_options),
                 game_root: Some(game_dir.clone()),
-                extra_libraries: Some(extra_libraries.clone()),
-                remove_libraries: Some(remove_libraries.clone()),
+                extra_libraries: Some(adaptation.libraries.clone()),
+                remove_libraries: Some(adaptation.remove.clone()),
                 extra_game_args,
                 on_stage: Some(stage_callback),
             };
@@ -1787,12 +1792,18 @@ async fn scan_missing_files(
         download_source,
         state.http_client.clone(),
     );
+    let adaptation = crate::services::compat_libraries::adaptation(
+        &state.http_client,
+        &game_dir,
+        &version_dir_name,
+    )
+    .await;
     let miss_files = repair_core
         .locator()
         .get_miss_files_from_json_with_extra(
             &json_content,
-            &crate::services::compat_libraries::extra_libraries(),
-            &crate::services::compat_libraries::remove_libraries(),
+            &adaptation.libraries,
+            &adaptation.remove,
         )
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;

@@ -1039,6 +1039,12 @@ async fn host_instance(
                         // 直接沿用落盘值会在模组变化后给出过期的堆与 GC 判断。
                         let heap_mb =
                             crate::services::auto_memory::effective_heap_mb(&instance_clone);
+                        let adaptation = crate::services::compat_libraries::adaptation(
+                            &state.http_client,
+                            &instance_clone.game_dir,
+                            &instance_clone.name,
+                        )
+                        .await;
                         let mut opts = build_launch_options(
                             &instance_clone,
                             core.java_provider(),
@@ -1047,6 +1053,7 @@ async fn host_instance(
                             Some(auth_options),
                             extra_game_args.clone(),
                             &authlib_jvm_args,
+                            &adaptation,
                         );
                         opts.on_stage = Some(on_stage);
                         opts
@@ -2496,6 +2503,7 @@ fn parse_stun_response(
 // launch 组装（复用 launch.rs 语义）
 // =====================================================================
 
+#[allow(clippy::too_many_arguments)]
 fn build_launch_options(
     instance: &crate::services::instance::GameInstance,
     java: &dyn qomicex_core::api::java::JavaProvider,
@@ -2504,6 +2512,7 @@ fn build_launch_options(
     auth_options: Option<qomicex_core::models::auth::AuthOptions>,
     extra_game_args: Option<Vec<String>>,
     agent_jvm_args: &[String],
+    adaptation: &crate::services::compat_libraries::Adaptation,
 ) -> qomicex_core::models::launch::LaunchOptions {
     use qomicex_core::models::launch::LaunchOptions;
     LaunchOptions {
@@ -2543,8 +2552,8 @@ fn build_launch_options(
             },
         }),
         auth_options,
-        extra_libraries: Some(crate::services::compat_libraries::extra_libraries()),
-        remove_libraries: Some(crate::services::compat_libraries::remove_libraries()),
+        extra_libraries: Some(adaptation.libraries.clone()),
+        remove_libraries: Some(adaptation.remove.clone()),
         extra_game_args,
         ..Default::default()
     }
