@@ -696,26 +696,30 @@ Console - Qomicex Launcher ======================================`)
 
   useEffect(() => {
     const mql = window.matchMedia('(prefers-color-scheme: dark)')
-    // 当前设置的主题模式；'system' 时随系统变化实时重解析
-    let currentMode: AppSettings['theme'] = 'dark'
-    async function applyResolved(resolved: 'dark' | 'light') {
+    // 当前设置的主题模式；'system' 时随系统变化实时重解析。
+    // 初值取持久化模式：settings 拉取失败时 system 仍能跟随系统。
+    let currentMode: AppSettings['theme'] =
+      savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system' ? savedTheme : 'dark'
+    async function applyResolved(mode: AppSettings['theme'], resolved: 'dark' | 'light') {
       document.documentElement.classList.toggle('dark', resolved === 'dark')
       document.documentElement.classList.toggle('light', resolved === 'light')
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window')
-        void getCurrentWindow().setTheme(resolved)
+        // system 模式必须把窗口主题交还系统：钉成固定值后 WebView2 的
+        // prefers-color-scheme 会冻结，媒体查询收不到变化。
+        void getCurrentWindow().setTheme(mode === 'system' ? null : resolved)
       } catch { /* 非 Tauri 环境忽略 */ }
     }
     function setTheme(theme: AppSettings['theme']) {
       currentMode = theme
       const resolved: 'dark' | 'light' = theme === 'system' ? (mql.matches ? 'dark' : 'light') : theme
       localStorage.setItem('qomicex-theme', theme)
-      void applyResolved(resolved)
+      void applyResolved(theme, resolved)
     }
     // 系统主题变化：仅当模式为 system 时响应
     function onSystemThemeChange() {
       if (currentMode !== 'system') return
-      void applyResolved(mql.matches ? 'dark' : 'light')
+      void applyResolved('system', mql.matches ? 'dark' : 'light')
     }
     mql.addEventListener('change', onSystemThemeChange)
 
