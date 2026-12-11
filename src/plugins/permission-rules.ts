@@ -13,6 +13,7 @@ export const CONTRIBUTION_PERMISSIONS = [
   'ui:inject_settings',
   'ui:sub_window',
   'hook:register',
+  'background:run',
 ] as const
 
 /**
