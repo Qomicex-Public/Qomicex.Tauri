@@ -5,7 +5,8 @@ import { Tooltip } from '../components/ui/index.ts'
 import type { PluginInfo, PluginMenuItem, PluginContributes } from './types.ts'
 import { usePluginStore } from '../stores/pluginStore.ts'
 import { createSandbox, renderInline, getInstance, getWebviewInstance, registerWebviewInstance, destroyWebviewInstance, convertCssLinks, getFileUrl, createSlotSandbox, destroySlotSandboxes } from './sandbox.ts'
-import { isContributionEnabled } from './permissions.ts'
+import { isContributionEnabled, isPermissionGranted } from './permissions.ts'
+import { startPluginTasks, stopPluginTasks } from './plugin-scheduler.ts'
 import { initL4Bridge } from './webview-bridge.ts'
 import { getL4HostBridge } from './l4-registry.ts'
 import { registerSlot, unregisterPluginSlots } from './slots.tsx'
@@ -96,6 +97,17 @@ function hasHeadlessEntries(plugin: PluginInfo): boolean {
 }
 
 /**
+ * 是否声明了可运行的后台任务。未启用 `background:run` 时既不能调度，也不保活：
+ * 用户关闭权限后不应继续占一个常驻 iframe。
+ */
+function hasBackgroundTasks(plugin: PluginInfo): boolean {
+  return (
+    (plugin.manifest.contributes?.backgroundTasks?.length ?? 0) > 0 &&
+    isPermissionGranted(plugin.manifest.id, 'background:run')
+  )
+}
+
+/**
  * l4 创建去重：label → in-flight Promise<void>。`activatePlugin` 并发调用同一插件时
  * 返回同一个 promise，避免窗口未注册前重复执行生命周期/菜单注入（非原子竞态）。
  */
@@ -118,7 +130,7 @@ export async function createRemoteWebview(plugin: PluginInfo): Promise<void> {
   const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
   if (!isTauri) {
     // 纯浏览器降级：无页面入口的库插件同样需要隐藏挂载，否则降级路径上方法不注册
-    createSandbox(plugin, !hasPageEntry(plugin) || hasHeadlessEntries(plugin))
+    createSandbox(plugin, !hasPageEntry(plugin) || hasHeadlessEntries(plugin) || hasBackgroundTasks(plugin))
     return
   }
 
@@ -189,7 +201,7 @@ export async function createRemoteWebview(plugin: PluginInfo): Promise<void> {
         resolve()
         return
       }
-      if (!getInstance(plugin.manifest.id)) createSandbox(plugin, !hasPageEntry(plugin) || hasHeadlessEntries(plugin))
+      if (!getInstance(plugin.manifest.id)) createSandbox(plugin, !hasPageEntry(plugin) || hasHeadlessEntries(plugin) || hasBackgroundTasks(plugin))
       resolve()
     })
   })
@@ -215,7 +227,8 @@ export async function activatePlugin(plugin: PluginInfo) {
   // 库插件（无页面入口）用户永远导航不到，必须激活即隐藏挂载；有页面的插件保持
   // 懒加载，避免启动就执行所有 UI 前端（#260）。
   // 无页面入口（库插件）或声明了 installModes（无头功能入口）的插件：激活即隐藏挂载
-  const hiddenMount = !hasPageEntry(plugin) || hasHeadlessEntries(plugin)
+  const hiddenMount =
+    !hasPageEntry(plugin) || hasHeadlessEntries(plugin) || hasBackgroundTasks(plugin)
 
   if (plugin.manifest.entry.frontend) {
     try {
@@ -304,6 +317,9 @@ export async function activatePlugin(plugin: PluginInfo) {
     }
 
     usePluginStore.getState().setPluginState(plugin.manifest.id, 'active')
+    // 激活即注册调度：覆盖启动、状态变更、权限重载与 l4 独立窗口；无前端入口的
+    // 插件没有 registerMethod 的地方，不启动。
+    startPluginTasks(plugin)
   }
 
   if (plugin.manifest.entry.theme) {
@@ -352,6 +368,8 @@ export async function activatePlugin(plugin: PluginInfo) {
 }
 
 export function deactivatePlugin(pluginId: string) {
+  // 先停调度：销毁 iframe 期间不能让定时器再打进来
+  stopPluginTasks(pluginId)
   // 先记下期望状态：远程窗口仍在创建时，创建回调据此关窗而不是注册实例
   desiredState.set(pluginId, 'disabled')
   const inst = getInstance(pluginId)

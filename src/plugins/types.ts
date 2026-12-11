@@ -68,6 +68,18 @@ export interface PluginContributes {
   /** 安装方式贡献：出现在资源中心安装对话框的安装方式选项里（如「安装为服务端」）。
    * 用户选中并确认后，启动器经插件注册表调用 `installMode:{id}` 方法，附资源上下文。 */
   installModes?: PluginInstallModeDecl[]
+  /** 后台常驻任务：启动器按 intervalSeconds 定时调用插件注册的 method。 */
+  backgroundTasks?: PluginBackgroundTask[]
+}
+
+/** 后台常驻任务声明。method 由插件经 `registerMethod` 注册。 */
+export interface PluginBackgroundTask {
+  /** 插件内唯一 id */
+  id: string
+  /** 调度间隔（秒），最小 30 */
+  intervalSeconds: number
+  /** 到点调用的插件方法名 */
+  method: string
 }
 
 /** 插件贡献的安装方式（资源中心安装对话框）。 */
@@ -146,7 +158,7 @@ export const DEFAULT_PLUGIN_PERMISSION_CONFIG: PluginPermissionConfig = {
   corsProxy: { allowPrivate: false, allowlist: [] },
 }
 
-// 权限目录（40 项）与 PermissionInfo 的唯一事实源在 `@qomicex/plugin-ui`（插件包与
+// 权限目录（43 项）与 PermissionInfo 的唯一事实源在 `@qomicex/plugin-ui`（插件包与
 // 启动器共用同一份契约）。此前这里维护了一份逐项拷贝，两份已漂移到**顺序不同**
 // （内容仍一致），且任何新增权限都要记得改两处 —— 漏一处就是静默的行为分叉（#238）。
 // 类型与常量都从这里 re-export，调用方 import 路径保持不变。
