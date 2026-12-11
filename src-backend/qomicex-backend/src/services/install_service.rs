@@ -520,6 +520,7 @@ pub async fn run_install_pipeline(
     let mgr_c = download_manager.clone();
     let root_c = game_root.clone();
     let gv_c = game_version.clone();
+    let vdn_c = version_dir_name.clone();
     let core_addons = install_core.clone();
     let key_c = curse_forge_api_key.to_string();
     let addons_c = std::mem::take(&mut resolved_addons);
@@ -567,11 +568,12 @@ pub async fn run_install_pipeline(
 
         if !all_additional_files.is_empty() {
             h_c.set_stage("downloading-additional-files");
+            let content_root = addons_root(&root_c, &vdn_c, version_isolation);
             let files: Vec<_> = all_additional_files
                 .iter()
                 .map(|af| {
-                    let dest =
-                        root_c.join(af.relative_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                    let dest = content_root
+                        .join(af.relative_path.replace('/', std::path::MAIN_SEPARATOR_STR));
                     let mut headers = Vec::new();
                     if af.source.eq_ignore_ascii_case("modrinth") {
                         headers.push((
@@ -697,19 +699,8 @@ pub async fn run_install_pipeline(
     check_cancel(handle)?;
 
     if version_isolation && has_loader {
-        let iso_dir = game_root.join("versions").join(&version_dir_name);
-        for sub in [
-            "mods",
-            "saves",
-            "resourcepacks",
-            "shaderpacks",
-            "screenshots",
-            "datapacks",
-            "crash-reports",
-            "schematics",
-        ] {
-            let _ = std::fs::create_dir_all(iso_dir.join(sub));
-        }
+        let iso_dir = addons_root(&game_root, &version_dir_name, true);
+        ensure_isolated_content_dirs(&iso_dir);
     }
 
     if let Some(path) = &installer_path {
@@ -767,6 +758,33 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
 #[cfg(not(windows))]
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
+}
+
+/// addons（模组 / OptiFine）的落盘根：版本隔离实例写进
+/// `{gameDir}/versions/{version_dir_name}`，否则直接写 `{gameDir}`。
+/// 与启动侧的隔离目录规则一致，否则隔离实例会去 root 的 `mods/` 里找前置。
+fn addons_root(game_root: &Path, version_dir_name: &str, version_isolation: bool) -> PathBuf {
+    if version_isolation {
+        game_root.join("versions").join(version_dir_name)
+    } else {
+        game_root.to_path_buf()
+    }
+}
+
+/// 隔离实例的内容子目录（与启动侧 addons 位置一致）。
+fn ensure_isolated_content_dirs(iso_dir: &Path) {
+    for sub in [
+        "mods",
+        "saves",
+        "resourcepacks",
+        "shaderpacks",
+        "screenshots",
+        "datapacks",
+        "crash-reports",
+        "schematics",
+    ] {
+        let _ = std::fs::create_dir_all(iso_dir.join(sub));
+    }
 }
 
 /// 构建一次性安装 core（对应源 `GameCoreBuilder` 配置）。
@@ -2668,6 +2686,20 @@ async fn poll_task_states(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #440 回归：隔离实例的 addons 落在版本目录，非隔离实例落在 gameDir 根。
+    /// 前置写错位置时实例会「安装成功但缺 Fabric API」。
+    #[test]
+    fn addons_root_respects_version_isolation() {
+        let isolated = addons_root(Path::new("G"), "1.20.1-Fabric-0.15.0", true);
+        assert_eq!(
+            isolated,
+            PathBuf::from("G/versions/1.20.1-Fabric-0.15.0"),
+            "隔离实例应在版本目录"
+        );
+        let plain = addons_root(Path::new("G"), "1.20.1-Fabric-0.15.0", false);
+        assert_eq!(plain, PathBuf::from("G"), "非隔离实例应在 gameDir 根");
+    }
 
     #[test]
     fn official_forge_installer_url_uses_maven_coordinate() {
