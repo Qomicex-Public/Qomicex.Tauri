@@ -22,6 +22,8 @@
 | POST | `/api/plugins/settings/{id}` | 保存插件设置 |
 | POST | `/api/plugins/rescan` | 重新扫描 plugins/ 目录并刷新插件列表 |
 | POST | `/api/plugins/log` | 插件日志写入 trace（`{pluginId, level?, message}` → 204；需 `plugin:log` 权限） |
+| POST | `/api/plugins/runtime/stats` | 批量查询实例运行状态与 CPU/内存（需 `runtime:read`） |
+| POST | `/api/plugins/port/probe` | 探测 TCP 端口是否监听及占用进程（需 `net:probe`） |
 
 ### 上传安装
 
@@ -101,6 +103,8 @@ interface PluginBridge {
 | setSettings | config:write |
 | setCache / getCache | cache:access |
 | callBackend | network:fetch |
+| callBackend → `/plugins/runtime/stats` | runtime:read |
+| callBackend → `/plugins/port/probe` | net:probe |
 | proxyFetch | network:cors_proxy |
 | proxyFetchStream | network:cors_proxy |
 | registerMethod | config:write |
@@ -228,6 +232,57 @@ await __PLUGIN_API__.proxyFetchStream({
 
 - 返回的 `Promise<void>` 在流结束后 resolve，出错时 reject
 - 权限 `network:cors_proxy`（同 `proxyFetch`）
+
+### 实例运行时资源（runtime/stats）
+
+查询一个或多个实例是否在运行，以及运行中进程的 CPU/内存/线程/运行时长。数据来自 `LaunchTracker` 快照与 sysinfo 采样；未运行实例返回明确状态，不是错误。
+
+- 端点：`POST /api/plugins/runtime/stats`，权限 `runtime:read`（经 `callBackend` 调用）
+- 请求：`{ ids: string[] }`，最多 128 个；`ids: []` 返回空数组
+- 响应：
+
+```json
+{
+  "instances": [
+    { "id": "inst-uuid", "running": true, "pid": 1234, "cpuPercent": 12.5, "memoryBytes": 2147483648, "uptimeSecs": 3600 }
+  ]
+}
+```
+
+- `running=false` 时只保证 `id` 与 `running`，其余字段省略（实例未启动、或进程已退出但快照尚未清理）
+- `cpuPercent` 为整机占用 0–100（多核已归一化）；`memoryBytes` 为物理内存字节数；`uptimeSecs` 为进程已运行秒数
+- `threadCount` 当前仅 Linux 提供，其它平台省略
+- 批量查询共享一次采样窗口，一次请求约耗时 200ms（sysinfo CPU 最小采样间隔）
+- 错误：`INSTANCE_NOT_FOUND`(404，任一 id 不存在)；`TOO_MANY_IDS`(400)
+
+```js
+const { instances } = await __PLUGIN_API__.call('callBackend', '/plugins/runtime/stats', {
+  ids: ['inst-uuid'],
+})
+if (instances[0].running) console.log(instances[0].memoryBytes)
+```
+
+### 端口探测（port/probe）
+
+探测本机或远端 TCP 端口，并尽量给出占用进程。
+
+- 端点：`POST /api/plugins/port/probe`，权限 `net:probe`（经 `callBackend` 调用）
+- 请求：`{ host?: string, port: number }`；`host` 省略时为 `127.0.0.1`
+- 响应：`{ state: 'listening' | 'closed' | 'error', pid?, processName?, error? }`
+  - `listening`：TCP connect 成功
+  - `closed`：连接被拒绝（`ConnectionRefused`）
+  - `error`：超时（5s）/DNS 失败/权限不足等，`error` 带简短原因
+- `pid` / `processName` 仅在本机回环探测时尝试填充（复用联机端口扫描的监听表解析），拿不到就省略
+- 不会返回 500：除 `port` 非法外，探测失败一律以 `state: 'error'` 返回
+- 错误：`INVALID_PORT`(400，`port` 必须 1–65535)
+- 注意：部分 Windows 环境对已关闭端口要先等 SYN 重传，`closed` 可能耗时约 2 秒
+
+```js
+const probe = await __PLUGIN_API__.call('callBackend', '/plugins/port/probe', { port: 25565 })
+if (probe.state === 'listening') {
+  console.log('本机 25565 被占用', probe.pid, probe.processName)
+}
+```
 
 ---
 
@@ -451,6 +506,10 @@ registerSlot(pluginId, 'sidebar:bottom', () => <ReactNode>)
 | 2026-07-31 | v1.0 | 初版创建 | AI Agent |
 | 2026-08-01 | v1.1 | 新增插件依赖（dependencies）、插件间方法调用（registerMethod/callPlugin）及详细写法 | AI Agent |
 | 2026-08-01 | v1.2 | 新增 WASM 插件调用（callWasm/listWasmPlugins）、layers 示例修正 | AI Agent |
+
+### 2026-12-11 更新
+| POST | `/api/plugins/runtime/stats` | 批量查询实例运行状态与资源占用（`runtime:read`） |
+| POST | `/api/plugins/port/probe` | TCP 端口探测与占用进程解析（`net:probe`） |
 
 ### 2026-08-02 更新
 | POST | `/api/plugins/download/start` | 创建下载任务（进入下载中心） |
