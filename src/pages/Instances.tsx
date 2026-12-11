@@ -718,11 +718,17 @@ export default function Instances() {
             instanceId: instance.id,
             folderId: folder.id,
             folderName: folder.name,
-            // 成员快照带上全部类型（不只 mod）：非 mod 条目交给规划器记成 notMod，
-            // 编排器才能如实汇总「跳过了几个非模组条目」。
+            // 成员快照带上全部类型：光影 / 资源包 / 数据包现在也会安装，整合包 / 存档
+            // 交给规划器记成 notMod，编排器才能如实汇总被跳过的条目。
             members: favItems
               .filter((f) => (f.folderIds ?? []).includes(folder.id))
-              .map((f) => ({ source: f.source, id: f.id, title: f.title, category: f.category })),
+              .map((f) => ({
+                source: f.source,
+                id: f.id,
+                title: f.title,
+                category: f.category,
+                slug: f.slug,
+              })),
             createdAt: new Date().toISOString(),
           })
         }

@@ -202,7 +202,8 @@ export async function quickInstallViaDownloadCenterForFolder(
     createdAt: new Date().toISOString(),
     instanceId,
     icon: opts.icon,
-    resourceKind: 'mod',
+    // 收藏夹可能以光影 / 资源包 / 数据包为主，按第一个本体的分类归组；认不出时仍按模组。
+    resourceKind: normalizeResourceKind(mains[0]?.category) ?? 'mod',
     steps,
     batchTaskIds: [],
   })
