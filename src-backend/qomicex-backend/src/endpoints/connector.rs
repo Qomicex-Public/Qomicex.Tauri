@@ -993,9 +993,23 @@ async fn host_instance(
                 source: None,
             }),
             Ok(java_path) => {
+                let adaptation = crate::services::compat_libraries::adaptation(
+                    &state.http_client,
+                    &instance_clone.game_dir,
+                    &instance_clone.name,
+                )
+                .await;
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
                     Err(qomicex_core::error::Error::Params {
                         message: "启动已取消".to_string(),
+                        source: None,
+                    })
+                } else if let Err(message) =
+                    ensure_adapted_artifacts(&state, &instance_clone, &adaptation, &cancel_flag)
+                        .await
+                {
+                    Err(qomicex_core::error::Error::Params {
+                        message,
                         source: None,
                     })
                 } else {
@@ -1039,12 +1053,6 @@ async fn host_instance(
                         // 直接沿用落盘值会在模组变化后给出过期的堆与 GC 判断。
                         let heap_mb =
                             crate::services::auto_memory::effective_heap_mb(&instance_clone);
-                        let adaptation = crate::services::compat_libraries::adaptation(
-                            &state.http_client,
-                            &instance_clone.game_dir,
-                            &instance_clone.name,
-                        )
-                        .await;
                         let mut opts = build_launch_options(
                             &instance_clone,
                             core.java_provider(),
@@ -2502,6 +2510,63 @@ fn parse_stun_response(
 // =====================================================================
 // launch 组装（复用 launch.rs 语义）
 // =====================================================================
+
+/// 建房前补齐适配清单里的库：只检查/下载 `adaptation.libraries` 对应的缺失项，
+/// 已存在的文件由 miss 检查跳过；下载失败则不启动。
+async fn ensure_adapted_artifacts(
+    state: &crate::state::AppState,
+    instance: &crate::services::instance::GameInstance,
+    adaptation: &crate::services::compat_libraries::Adaptation,
+    cancel_flag: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    if adaptation.libraries.is_empty() {
+        return Ok(());
+    }
+    let version_json = std::path::Path::new(&instance.game_dir)
+        .join("versions")
+        .join(&instance.name)
+        .join(format!("{}.json", instance.name));
+    let json_content = tokio::fs::read_to_string(&version_json)
+        .await
+        .map_err(|_| format!("版本 JSON 不存在: {}", version_json.display()))?;
+    let repair_core = crate::services::install_service::build_repair_core(
+        &instance.game_dir,
+        crate::services::source_policy::SourcePlan::load().vanilla_mirror_id(),
+        state.http_client.clone(),
+    );
+    let miss = repair_core
+        .locator()
+        .get_miss_files_from_json_with_extra(
+            &json_content,
+            &adaptation.libraries,
+            &adaptation.remove,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let wanted: std::collections::HashSet<&str> = adaptation
+        .libraries
+        .iter()
+        .map(|library| library.name.as_str())
+        .collect();
+    let miss: Vec<_> = miss
+        .into_iter()
+        .filter(|file| {
+            wanted.contains(file.name.as_str()) && !file.path.is_empty() && !file.url.is_empty()
+        })
+        .collect();
+    if miss.is_empty() {
+        return Ok(());
+    }
+    let manager = state.download_manager.load_full();
+    crate::endpoints::instance::download_missing_files(
+        &manager,
+        std::path::Path::new(&instance.game_dir),
+        miss,
+        cancel_flag,
+        |_, _| {},
+    )
+    .await
+}
 
 #[allow(clippy::too_many_arguments)]
 fn build_launch_options(
