@@ -153,6 +153,83 @@ try {
     'other.jar': ['my-mod'],
   })
 
+  // issue #363 剩余误报：Fabric 模组把 Connector 注册的虚拟 id `connectormod` 写成强制
+  // 依赖。Connector 的 jar 没有模组元数据（只有 IModLocator / class），只能按文件名识别。
+  // 真实实例：continuity-3.0.0+1.20.1.forge.jar 依赖 connectormod + fabric_api。
+  const connectorJar = mod('Connector-1.0.0-beta.49+1.20.1.jar', '')
+  const continuity = mod('continuity-3.0.0+1.20.1.forge.jar', 'continuity', [
+    dep('connectormod'),
+    dep('fabric_api'),
+  ])
+  check('有 Connector 文件名 + FFAPI 时不再误报', missingOf([connectorJar, ffapi, continuity]), {})
+
+  check('没有 Connector 只报 connectormod', missingOf([ffapi, continuity]), {
+    'continuity-3.0.0+1.20.1.forge.jar': ['connectormod'],
+  })
+
+  // fabric_api 仍要求 FFAPI 真实存在：Connector 不提供 Fabric API。
+  check('有 Connector 但没有 FFAPI 仍报 fabric_api', missingOf([connectorJar, continuity]), {
+    'continuity-3.0.0+1.20.1.forge.jar': ['fabric_api'],
+  })
+  check(
+    'Connector 不放宽 fabric 依赖',
+    missingOf([connectorJar, mod('needfabric.jar', 'needfabric', [dep('fabric')])]),
+    { 'needfabric.jar': ['fabric'] },
+  )
+
+  // Connector 只跑在 Forge/NeoForge 上；Fabric 实例里同名 jar 不构成提供方。
+  check('Fabric 加载器不套用虚拟 id', missingOf([connectorJar, continuity], 'fabric'), {
+    'continuity-3.0.0+1.20.1.forge.jar': ['connectormod', 'fabric_api'],
+  })
+
+  check('禁用 Connector 不放行', missingOf([mod('Connector-1.0.0-beta.49+1.20.1.jar', '', [], [], false), continuity]), {
+    'continuity-3.0.0+1.20.1.forge.jar': ['connectormod', 'fabric_api'],
+  })
+
+  // Extras 是独立 jar：只装 Connector 本体时，Extras 的虚拟 id 仍应报缺失。
+  const needsExtras = mod('extras-dep.jar', 'extras_dep', [
+    dep('connector'),
+    dep('connector_extras'),
+    dep('connectorextras'),
+  ])
+  check('只装 Connector 不放行 Extras', missingOf([connectorJar, needsExtras]), {
+    'extras-dep.jar': ['connector_extras', 'connectorextras'],
+  })
+
+  // 连写文件名 `ConnectorExtras-1.11.2+1.20.1.jar` 与带 modId 的 Extras 都要认。
+  check(
+    'Connector + Extras 文件名 → 全部放行',
+    missingOf([connectorJar, mod('ConnectorExtras-1.11.2+1.20.1.jar', ''), needsExtras]),
+    {},
+  )
+  check(
+    'Extras 通过 modId 提供',
+    missingOf([connectorJar, mod('extras.jar', 'connectorextras'), needsExtras]),
+    {},
+  )
+
+  // Extras 被禁用 = 不加载，不能放行。
+  check(
+    'Extras 禁用仍报缺失',
+    missingOf([
+      connectorJar,
+      mod('ConnectorExtras-1.11.2+1.20.1.jar.disabled', '', [], [], false),
+      needsExtras,
+    ]),
+    { 'extras-dep.jar': ['connector_extras', 'connectorextras'] },
+  )
+
+  // 文件名误匹配防护：不是所有名字里带 connector 的 jar 都是 Connector。
+  const needsConnector = mod('needsconnector.jar', 'needsconnector', [dep('connectormod')])
+  check('disconnected 不算 Connector', missingOf([mod('disconnected-1.0.jar', ''), needsConnector]), {
+    'needsconnector.jar': ['connectormod'],
+  })
+  check(
+    'connectorio 不算 Connector',
+    missingOf([mod('connectorio-api-1.0.jar', ''), needsConnector]),
+    { 'needsconnector.jar': ['connectormod'] },
+  )
+
   // issue #373：缺失依赖展示。原样拼 `epicfight ([20.13, ))` 会被当成名字的一部分，
   // 这里锁住「区间翻成人话、无约束区间不显示、异形表达式原文保留」。
   const fmt = (modId, versionRange) => formatMissingDependency({ modId, versionRange })
