@@ -1104,8 +1104,7 @@ async fn launch_instance(
         req.window_height,
         req.window_fullscreen,
     );
-    let extra_libraries = crate::services::compat_libraries::extra_libraries();
-    let remove_libraries = crate::services::compat_libraries::remove_libraries();
+    let launch_http_client = state.http_client.clone();
     let game_language = req
         .language
         .unwrap_or_else(|| crate::settings::load_settings().language);
@@ -1138,6 +1137,12 @@ async fn launch_instance(
         tracker.set_progress(&instance_id, progress.clone());
 
         let result: Result<(i32, String), String> = async {
+            let adaptation = crate::services::compat_libraries::adaptation(
+                &launch_http_client,
+                &game_dir,
+                &name,
+            )
+            .await;
             // Integrity check: enumerate missing files from the version JSON and
             // download them (unless skipped).
             if !skip_integrity_check {
@@ -1156,8 +1161,8 @@ async fn launch_instance(
                     .locator()
                     .get_miss_files_from_json_with_extra(
                         &json_content,
-                        &extra_libraries,
-                        &remove_libraries,
+                        &adaptation.libraries,
+                        &adaptation.remove,
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -1179,24 +1184,6 @@ async fn launch_instance(
                     // 传真实下载根：MissFileInfo.path 是相对路径，大小写探测必须问 game_root
                     // 而不是后端进程工作目录（#124 评审）。
                     let game_root = std::path::PathBuf::from(&game_dir);
-                    let (miss_files, dropped) =
-                        crate::services::install_service::dedup_miss_files(miss_files, &game_root);
-                    // 被合并记录的 URL 可能来自另一个下载源：按判重键归并后挂成镜像备选。
-                    // 键必须与 dedup_miss_files 内部一致（分隔符归一化 + 目标目录实际大小写
-                    // 敏感性）：用 miss_file_key(path, root) 取同一个键，避免大小写/分隔符
-                    // 不一致时 remove 落空、镜像被静默丢弃。
-                    let dropped_count = dropped.len();
-                    let mut extra_mirrors =
-                        crate::services::install_service::merge_dropped_mirrors(dropped);
-                    let rescue_urls: usize = extra_mirrors.values().map(Vec::len).sum();
-                    let mut attached_urls = 0usize;
-                    if rescue_urls > 0 {
-                        tracing::warn!(
-                            dropped = dropped_count,
-                            rescue_urls,
-                            "instance repair: 合并重复下载目标（同 dest 多任务会互相删 .part，issue #122），不同源 URL 将并入镜像备选"
-                        );
-                    }
                     progress.stage = "repairing".to_string();
                     progress.message = format!("正在补全 {} 个缺失文件...", total_missing);
                     progress.progress = 10.0;
@@ -1204,83 +1191,18 @@ async fn launch_instance(
                     progress.total_files = total_missing as i32;
                     tracker.set_progress(&instance_id, progress.clone());
 
-                    let ids: Vec<TaskId> = miss_files
-                        .iter()
-                        .map(|f| {
-                            let dest = game_root.join(&f.path);
-                            if let Some(parent) = dest.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            // 与 download_batch 对齐：镜像表含下载源策略给出的兜底 +
-                            // 抢救 URL，由 attach_mirrors 统一去重、跳过与主 URL 相同的冗余项。
-                            let mut mirrors = crate::services::source_policy::mod_fallbacks(
-                                &f.url,
-                                &crate::services::source_policy::SourcePlan::load(),
-                            );
-                            let before = mirrors.len();
-                            crate::services::install_service::attach_mirrors(
-                                &mut mirrors,
-                                &f.url,
-                                extra_mirrors.remove(&crate::services::install_service::miss_file_key(
-                                    &f.path,
-                                    &game_root,
-                                )),
-                            );
-                            attached_urls += mirrors.len() - before;
-                            let mut task = DownloadTask::new(f.url.clone(), dest);
-                            if !mirrors.is_empty() {
-                                task = task.with_mirrors(mirrors);
-                            }
-                            download_manager.add(task)
-                        })
-                        .collect();
-                    if rescue_urls > 0 {
-                        tracing::info!(
-                            dropped = dropped_count,
-                            rescue_urls,
-                            attached_urls,
-                            "instance repair: 重复下载目标已合并，不同源 URL 已并入镜像备选"
-                        );
-                    }
-                    let total = ids.len() as u64;
-                    let id_set: std::collections::HashSet<u64> = ids.iter().copied().collect();
-                    let mut done_ids: std::collections::HashSet<u64> =
-                        std::collections::HashSet::new();
-                    let mut failed: Option<String> = None;
-                    let mut rx = download_manager.subscribe();
-
-                    while done_ids.len() < ids.len() {
-                        if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                            for id in &ids {
-                                let _ = download_manager.cancel(*id).await;
-                            }
-                            return Err("启动已取消".to_string());
-                        }
-                        tokio::select! {
-                            ev = rx.recv() => match ev {
-                                Ok(DownloadEvent::StateChanged { id, state, .. })
-                                    if id_set.contains(&id) => {
-                                        match state {
-                                            TaskState::Completed => { done_ids.insert(id); }
-                                            TaskState::Failed
-                                                if failed.is_none() => {
-                                                    failed = Some("文件补全失败".to_string());
-                                                }
-                                            _ => {}
-                                        }
-                                    }
-                                _ => {}
-                            },
-                            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
-                        }
-                        let done = done_ids.len() as i32;
-                        progress.completed_files = done;
-                        progress.progress = 10.0 + (done as f64 / total.max(1) as f64) * 20.0;
-                        tracker.set_progress(&instance_id, progress.clone());
-                    }
-                    if let Some(err) = failed {
-                        return Err(err);
-                    }
+                    download_missing_files(
+                        &download_manager,
+                        &game_root,
+                        miss_files,
+                        &cancel_flag,
+                        |done, total| {
+                            progress.completed_files = done as i32;
+                            progress.progress = 10.0 + (done as f64 / total.max(1) as f64) * 20.0;
+                            tracker.set_progress(&instance_id, progress.clone());
+                        },
+                    )
+                    .await?;
                 }
             }
 
@@ -1305,8 +1227,8 @@ async fn launch_instance(
 
             // Determine required Java major version from the version JSON chain.
             // Pick the Java runtime: user-specified path wins, else auto-recommend.
-            let selected_java_path = resolve_java_path(&core, &game_dir, &name, &user_java_path)
-                .await?;
+            let selected_java_path =
+                resolve_java_path(&core, &game_dir, &name, &user_java_path).await?;
 
             if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("启动已取消".to_string());
@@ -1357,8 +1279,10 @@ async fn launch_instance(
                     java_path: selected_java_path,
                     max_memory_mb: max_memory,
                     extra_jvm_args: {
-                        let mut args: Vec<String> =
-                            jvm_args.as_deref().map(split_command_line).unwrap_or_default();
+                        let mut args: Vec<String> = jvm_args
+                            .as_deref()
+                            .map(split_command_line)
+                            .unwrap_or_default();
                         crate::endpoints::local_yggdrasil::merge_launch_args(
                             &mut args,
                             &authlib_jvm_args,
@@ -1369,8 +1293,8 @@ async fn launch_instance(
                 }),
                 auth_options: Some(auth_options),
                 game_root: Some(game_dir.clone()),
-                extra_libraries: Some(extra_libraries.clone()),
-                remove_libraries: Some(remove_libraries.clone()),
+                extra_libraries: Some(adaptation.libraries.clone()),
+                remove_libraries: Some(adaptation.remove.clone()),
                 extra_game_args,
                 on_stage: Some(stage_callback),
             };
@@ -1787,12 +1711,18 @@ async fn scan_missing_files(
         download_source,
         state.http_client.clone(),
     );
+    let adaptation = crate::services::compat_libraries::adaptation(
+        &state.http_client,
+        &game_dir,
+        &version_dir_name,
+    )
+    .await;
     let miss_files = repair_core
         .locator()
         .get_miss_files_from_json_with_extra(
             &json_content,
-            &crate::services::compat_libraries::extra_libraries(),
-            &crate::services::compat_libraries::remove_libraries(),
+            &adaptation.libraries,
+            &adaptation.remove,
         )
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -1801,6 +1731,111 @@ async fn scan_missing_files(
         .filter(|f| !f.path.is_empty() && !f.url.is_empty())
         .collect();
     Ok((game_dir, version_dir_name, miss_files))
+}
+
+/// 下载缺失文件：按目标路径去重、附加镜像、响应取消。
+///
+/// `on_progress(已完成, 总数)` 由调用方决定是否驱动 UI：普通启动用它更新
+/// LaunchProgress，联机建房只关心全部完成。
+pub(crate) async fn download_missing_files(
+    download_manager: &qomicex_downloader::DownloadManager,
+    game_root: &Path,
+    miss_files: Vec<qomicex_core::models::installer::MissFileInfo>,
+    cancel_flag: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(usize, usize),
+) -> Result<(), String> {
+    let (miss_files, dropped) =
+        crate::services::install_service::dedup_miss_files(miss_files, game_root);
+    // 被合并记录的 URL 可能来自另一个下载源：按判重键归并后挂成镜像备选。
+    // 键必须与 dedup_miss_files 内部一致（分隔符归一化 + 目标目录实际大小写
+    // 敏感性）：用 miss_file_key(path, root) 取同一个键，避免大小写/分隔符
+    // 不一致时 remove 落空、镜像被静默丢弃。
+    let dropped_count = dropped.len();
+    let mut extra_mirrors = crate::services::install_service::merge_dropped_mirrors(dropped);
+    let rescue_urls: usize = extra_mirrors.values().map(Vec::len).sum();
+    let mut attached_urls = 0usize;
+    if rescue_urls > 0 {
+        tracing::warn!(
+            dropped = dropped_count,
+            rescue_urls,
+            "instance repair: 合并重复下载目标（同 dest 多任务会互相删 .part，issue #122），不同源 URL 将并入镜像备选"
+        );
+    }
+
+    let ids: Vec<TaskId> = miss_files
+        .iter()
+        .map(|f| {
+            let dest = game_root.join(&f.path);
+            if let Some(parent) = dest.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            // 与 download_batch 对齐：镜像表含下载源策略给出的兜底 + 抢救 URL，
+            // 由 attach_mirrors 统一去重、跳过与主 URL 相同的冗余项。
+            let mut mirrors = crate::services::source_policy::mod_fallbacks(
+                &f.url,
+                &crate::services::source_policy::SourcePlan::load(),
+            );
+            let before = mirrors.len();
+            crate::services::install_service::attach_mirrors(
+                &mut mirrors,
+                &f.url,
+                extra_mirrors.remove(&crate::services::install_service::miss_file_key(
+                    &f.path, game_root,
+                )),
+            );
+            attached_urls += mirrors.len() - before;
+            let mut task = DownloadTask::new(f.url.clone(), dest);
+            if !mirrors.is_empty() {
+                task = task.with_mirrors(mirrors);
+            }
+            download_manager.add(task)
+        })
+        .collect();
+    if rescue_urls > 0 {
+        tracing::info!(
+            dropped = dropped_count,
+            rescue_urls,
+            attached_urls,
+            "instance repair: 重复下载目标已合并，不同源 URL 已并入镜像备选"
+        );
+    }
+
+    let total = ids.len();
+    let id_set: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    let mut done_ids: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    let mut failed: Option<String> = None;
+    let mut rx = download_manager.subscribe();
+
+    while done_ids.len() < ids.len() {
+        if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            for id in &ids {
+                let _ = download_manager.cancel(*id).await;
+            }
+            return Err("启动已取消".to_string());
+        }
+        tokio::select! {
+            ev = rx.recv() => match ev {
+                Ok(DownloadEvent::StateChanged { id, state, .. })
+                    if id_set.contains(&id) => {
+                        match state {
+                            TaskState::Completed => { done_ids.insert(id); }
+                            TaskState::Failed
+                                if failed.is_none() => {
+                                    failed = Some("文件补全失败".to_string());
+                                }
+                            _ => {}
+                        }
+                    }
+                _ => {}
+            },
+            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+        }
+        on_progress(done_ids.len(), total);
+    }
+    if let Some(err) = failed {
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// GET /api/instance/{id}/verify-resources — 只读校验，返回缺失文件清单。
