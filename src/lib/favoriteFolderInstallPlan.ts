@@ -11,6 +11,17 @@
  * 2. **根资源优先于依赖**：一个项目既是收藏夹成员又是别人的依赖时，按根资源处理。
  * 3. **只做新增**：`deletions` 恒为空，批量安装绝不清除用户已有文件。
  *
+ * # 非 mod 内容与 Connector 转译（issue #447）
+ *
+ * 光影 / 资源包 / 数据包现在也参与安装，按收藏时的 category 映射到实例目录
+ * （`mods` / `shaderpacks` / `resourcepacks` / `datapacks`）；同目录已有同名文件时
+ * 只标记 `skippedExisting`，绝不覆盖。整合包 / 存档等没有一键安装路径的类型仍记为
+ * `notMod`。
+ *
+ * Fabric 版本经信雅互联（Sinytra Connector）加载时由 `translated` 标记，确认 UI 必须
+ * 明确提示；是否允许回退由 `detectConnectorEnvironment` 判定，回退本身只发生在
+ * 解析层（见 `favoriteFolderInstall.ts`）。
+ *
  * # 为什么身份是「来源 + 项目 ID」而不是文件名
  *
  * 本地落盘名经命名模板（`[{cn}]{name}-{version}`，ENH-10）重写，与上游原名分属两个
@@ -39,8 +50,10 @@ export interface FavoriteRootLike {
   id: string
   /** 展示名 */
   title: string
-  /** 收藏时记录的分类（只有 `mod` 参与安装） */
+  /** 收藏时记录的分类（`mod` / `shader` / `resourcepack` / `datapack` 可安装） */
   category: string
+  /** 平台 slug —— 用于识别收藏夹里的信雅互联本体 */
+  slug?: string
 }
 
 /** 已解析出的可下载版本；`null` 表示没有兼容版本。 */
@@ -81,6 +94,10 @@ export interface FavoriteRootResolution {
   lookupFailed?: boolean
   /** 依赖查询失败（本体可装，但前置未解析出来） */
   depsLookupFailed?: boolean
+  /** 实际用于版本 / 依赖查询的 loader；空串 = 不按 loader 过滤 */
+  loaderUsed?: string
+  /** 是否通过信雅互联（Sinytra Connector）回退到 Fabric 版本 */
+  translated?: boolean
 }
 
 /** 需要下载的文件（对应批任务的下载项）。 */
@@ -88,6 +105,7 @@ export interface FavoriteInstallItem {
   url: string
   /** 上游原名，落盘前由批任务按命名模板重写 */
   fileName: string
+  /** 实例内的目标目录名（`mods` / `shaderpacks` / `resourcepacks` / `datapacks`） */
   category: string
   name: string
   /** 来源，用于按来源区分身份 */
@@ -96,6 +114,12 @@ export interface FavoriteInstallItem {
   projectId: string
   /** 是否为收藏夹根资源（false = 依赖） */
   isRoot: boolean
+  /** 实际用于查询该资源版本的 loader；空串 = 不按 loader 过滤 */
+  loaderUsed: string
+  /** 是否经信雅互联转译的 Fabric 版本（安装前必须由用户确认） */
+  translated: boolean
+  /** 目标目录已有同名文件：安装时跳过，不覆盖 */
+  skippedExisting?: boolean
 }
 
 /** 跳过原因。 */
@@ -108,7 +132,7 @@ export type FavoriteSkipReason =
   | 'missingUrl'
   /** 来源不在支持范围（仅 modrinth / curseforge） */
   | 'unsupportedSource'
-  /** 收藏条目不是 mod */
+  /** 收藏条目的类型没有一键安装路径（整合包 / 存档等） */
   | 'notMod'
   /** 同一来源下重复（根资源优先，共享依赖保留首次出现） */
   | 'duplicate'
@@ -163,15 +187,136 @@ export function favoriteInstallKey(source: string, projectId: string): string {
   return `${source.toLowerCase()}:${projectId}`
 }
 
+/** 一键安装支持的目标目录。 */
+export type FavoriteInstallCategory = 'mods' | 'shaderpacks' | 'resourcepacks' | 'datapacks'
+
+/**
+ * 收藏分类 → 实例目录名。
+ *
+ * 收藏分类来自资源中心的 URL 参数（`mod` / `shader` / `resourcepack` / `datapack`），
+ * 后端下载接口按目录名分流并接受单复数别名；这里统一成目录名，供计划与
+ * `getInstalledFileNames` 共用。无法安装的类型返回 `null`。
+ */
+export function favoriteInstallCategory(category: string): FavoriteInstallCategory | null {
+  switch (category.trim().toLowerCase().replace(/[\s_-]+/g, '')) {
+    case 'mod':
+    case 'mods':
+      return 'mods'
+    case 'shader':
+    case 'shaders':
+    case 'shaderpack':
+    case 'shaderpacks':
+      return 'shaderpacks'
+    case 'resourcepack':
+    case 'resourcepacks':
+      return 'resourcepacks'
+    case 'datapack':
+    case 'datapacks':
+      return 'datapacks'
+    default:
+      return null
+  }
+}
+
+/** 参与 Connector 判定的模组元数据（结构化，避免把 `src/types` 拉进编译程序）。 */
+export interface ConnectorModLike {
+  fileName?: string
+  modId?: string
+  providesIds?: readonly string[]
+}
+
+/** 参与 Connector 判定的收藏条目。 */
+export interface ConnectorFavoriteLike {
+  slug?: string
+  title?: string
+}
+
+/** Connector 运行时注册的虚拟 mod id（1.20.x 与新版各一个）。 */
+const CONNECTOR_MOD_IDS: ReadonlySet<string> = new Set(['connectormod', 'connector'])
+
+/**
+ * 名称是否是 Connector 本体。
+ *
+ * 与 `modDependencies.ts` 同一口径：`Connector-1.0.0-beta.49+1.20.1.jar`、
+ * `sinytra-connector`、标题 `Sinytra Connector` 都算；`disconnected` /
+ * `connectorio-api` / `connector-extras` 不算 —— `connector` 之后必须是结尾，
+ * 或分隔符 + 版本号。Connector 的 jar 没有模组元数据，只能靠名字识别。
+ */
+function isConnectorName(name: string): boolean {
+  const stem = name
+    .trim()
+    .toLowerCase()
+    .replace(/\.disabled$/i, '')
+    .replace(/\.jar$/i, '')
+    .replace(/[\s_]+/g, '-')
+  const rest = stem.startsWith('sinytra-') ? stem.slice('sinytra-'.length) : stem
+  if (!rest.startsWith('connector')) return false
+  const tail = rest.slice('connector'.length)
+  if (tail === '') return true
+  if (tail[0] !== '-' && tail[0] !== '+') return false
+  const after = tail.slice(1)
+  return after.length > 0 && after.charCodeAt(0) >= 0x30 && after.charCodeAt(0) <= 0x39
+}
+
+/**
+ * 实例或收藏夹里是否存在信雅互联（Sinytra Connector）。
+ *
+ * 两边都看：实例侧扫已装模组的 `modId` / `providesIds` / 文件名；收藏夹侧看
+ * slug / 标题（收藏夹里正装着 Connector 本体的场景）。任一命中即允许 Fabric 回退。
+ */
+export function detectConnectorEnvironment(
+  mods: readonly ConnectorModLike[],
+  favorites: readonly ConnectorFavoriteLike[] = [],
+): boolean {
+  const fromInstance = mods.some(
+    (m) =>
+      isConnectorName(m.fileName ?? '') ||
+      CONNECTOR_MOD_IDS.has(m.modId?.trim().toLowerCase() ?? '') ||
+      (m.providesIds ?? []).some((id) => CONNECTOR_MOD_IDS.has(id?.trim().toLowerCase() ?? '')),
+  )
+  if (fromInstance) return true
+  return favorites.some((f) => isConnectorName(f.slug ?? '') || isConnectorName(f.title ?? ''))
+}
+
+/** 版本来源选择结果。 */
+export interface FavoriteVersionSource<T> {
+  versions: readonly T[]
+  loaderUsed: string
+  translated: boolean
+}
+
+/**
+ * 原生 loader 优先，其次才是 Connector 的 Fabric 回退（issue #447）。
+ *
+ * 只有实例/收藏夹识别到 Connector、且原生查询为空时才用 Fabric 版本；原生与 Fabric
+ * 都有时选原生。返回 `null` = 确实没有兼容版本。
+ */
+export function chooseFavoriteVersionSource<T>(
+  nativeVersions: readonly T[],
+  fabricVersions: readonly T[],
+  connector: boolean,
+  nativeLoader: string,
+): FavoriteVersionSource<T> | null {
+  if (nativeVersions.length > 0) {
+    return { versions: nativeVersions, loaderUsed: nativeLoader, translated: false }
+  }
+  if (connector && nativeLoader.toLowerCase() !== 'fabric' && fabricVersions.length > 0) {
+    return { versions: fabricVersions, loaderUsed: 'fabric', translated: true }
+  }
+  return null
+}
+
 /**
  * 生成收藏夹批量安装计划。
  *
  * @param resolutions 每个收藏成员的解析结果（未解析到的传 `version: null`）
  * @param installedKeys 实例已安装的远程身份键（`favoriteInstallKey` 构造）
+ * @param existingByCategory 各目标目录已有的文件名，用于「同名不覆盖」判定
  */
 export function planFavoriteFolderInstall(
   resolutions: readonly FavoriteRootResolution[],
   installedKeys: ReadonlySet<string>,
+  existingByCategory?: ReadonlyMap<string, ReadonlySet<string>>,
 ): FavoriteFolderInstallPlan {
   const downloads: FavoriteInstallItem[] = []
   const skipped: FavoriteInstallSkip[] = []
@@ -186,8 +331,9 @@ export function planFavoriteFolderInstall(
 
   // ── 第一遍：根资源 ──────────────────────────────────────────────
   // 先跑根资源再跑依赖，保证「既是成员又是依赖」的项目按根资源处理。
-  for (const { root, version, lookupFailed } of resolutions) {
-    if (root.category !== 'mod') {
+  for (const { root, version, lookupFailed, loaderUsed, translated } of resolutions) {
+    const category = favoriteInstallCategory(root.category)
+    if (!category) {
       skip(root.source, root.id, root.title, 'notMod')
       continue
     }
@@ -227,16 +373,22 @@ export function planFavoriteFolderInstall(
     downloads.push({
       url: version.url,
       fileName: version.fileName,
-      category: 'mod',
+      category,
       name: root.title,
       source: root.source,
       projectId: root.id,
       isRoot: true,
+      loaderUsed: loaderUsed ?? '',
+      translated: !!translated,
+      // 模组的「已安装」用远程身份判定；非 mod 没有可靠远程 id，只能按同名文件跳过。
+      ...(category !== 'mods' && existingByCategory?.get(category)?.has(version.fileName)
+        ? { skippedExisting: true }
+        : {}),
     })
   }
 
   // ── 第二遍：依赖 ────────────────────────────────────────────────
-  for (const { root, deps, depsLookupFailed } of resolutions) {
+  for (const { root, deps, depsLookupFailed, loaderUsed, translated } of resolutions) {
     // 根资源自身没被采纳（非 mod / 不支持来源 / 无版本 / 已安装）时，它的依赖也不带进来：
     // 用户要装的是这个 mod，mod 都装不了就没有理由装它的前置。
     if (!acceptedRoots.has(favoriteInstallKey(root.source, root.id))) continue
@@ -273,11 +425,14 @@ export function planFavoriteFolderInstall(
       downloads.push({
         url: dep.downloadUrl,
         fileName: dep.fileName,
-        category: dep.category || 'mod',
+        category: favoriteInstallCategory(dep.category) ?? 'mods',
         name: dep.name,
         source: dep.source,
         projectId: dep.projectId,
         isRoot: false,
+        // 依赖跟随根资源的实际 loader：转译进来的根资源，其 Fabric 前置也按 fabric 解析。
+        loaderUsed: loaderUsed ?? '',
+        translated: !!translated,
       })
     }
   }
@@ -288,4 +443,9 @@ export function planFavoriteFolderInstall(
 /** 从跳过列表里统计某类原因的数量（UI 分组展示用）。 */
 export function countSkipped(plan: FavoriteFolderInstallPlan, reason: FavoriteSkipReason): number {
   return plan.skipped.filter((s) => s.reason === reason).length
+}
+
+/** 因目标目录已有同名文件而跳过的条目数（UI 分组展示用）。 */
+export function countSkippedExisting(plan: FavoriteFolderInstallPlan): number {
+  return plan.downloads.filter((d) => d.skippedExisting).length
 }
