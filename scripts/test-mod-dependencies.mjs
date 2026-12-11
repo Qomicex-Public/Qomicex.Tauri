@@ -230,6 +230,56 @@ try {
     { 'needsconnector.jar': ['connectormod'] },
   )
 
+  // GTNH（issue #363 补齐）：老模组的平台 id、文件名与历史别名。
+  // 以下形状来自真实 GTNH 2.7.x 实例的扫描结果。
+  check('fml 与 mcp 是平台 id，不报缺失', missingOf([
+    mod('gtnh-dep.jar', 'gtnh_dep', [dep('fml'), dep('mcp')]),
+  ]), {})
+
+  const advancedSolarPanel = mod(
+    'AdvancedSolarPanel-1.7.10-3.5.1.jar',
+    'AdvancedSolarPanel_1.7.10_Edition',
+  )
+  const needsAdvancedSolarPanel = mod('asp-dep.jar', 'asp_dep', [dep('advancedsolarpanel')])
+  check(
+    '文件名提供：AdvancedSolarPanel 满足 advancedsolarpanel',
+    missingOf([advancedSolarPanel, needsAdvancedSolarPanel]),
+    {},
+  )
+
+  const needsCofhLib = mod('cofh-dep.jar', 'cofh_dep', [dep('cofhlib')])
+  check('别名：CoFHCore 满足 cofhlib', missingOf([mod('CoFHCore-1.7.10.jar', 'CoFHCore'), needsCofhLib]), {})
+  check('反例：没有 CoFHCore 时 cofhlib 仍报缺失', missingOf([needsCofhLib]), {
+    'cofh-dep.jar': ['cofhlib'],
+  })
+
+  check(
+    '别名：malisisdoors 满足 malisiscore',
+    missingOf([mod('malisisdoors-1.13.4.jar', 'malisisdoors'), mod('md-dep.jar', 'md_dep', [dep('malisiscore')])]),
+    {},
+  )
+  check(
+    '别名：tc4tweak 满足 tc4tweaks',
+    missingOf([mod('tc4tweak-1.0.jar', 'tc4tweak'), mod('tc-dep.jar', 'tc_dep', [dep('tc4tweaks')])]),
+    {},
+  )
+
+  // GTNH 的 FML 复合声明：任一段满足即放行。
+  const needsComposite = mod('composite-dep.jar', 'composite_dep', [
+    dep('tc4tweaks|api|infusionrecipelib'),
+  ])
+  check('复合依赖：任一段满足即可', missingOf([mod('tc4tweak-1.0.jar', 'tc4tweak'), needsComposite]), {})
+  check('复合依赖：没有任何一段满足仍报缺失', missingOf([needsComposite]), {
+    'composite-dep.jar': ['tc4tweaks|api|infusionrecipelib'],
+  })
+
+  // 文件名兜底扩大到所有启用模组后，仍不能把 addon 当成被依赖的模组。
+  check(
+    'create-addon 不满足 create',
+    missingOf([mod('create-addon-1.0.jar', 'create_addon'), mod('needs-create.jar', 'needs_create', [dep('create')])]),
+    { 'needs-create.jar': ['create'] },
+  )
+
   // issue #373：缺失依赖展示。原样拼 `epicfight ([20.13, ))` 会被当成名字的一部分，
   // 这里锁住「区间翻成人话、无约束区间不显示、异形表达式原文保留」。
   const fmt = (modId, versionRange) => formatMissingDependency({ modId, versionRange })
