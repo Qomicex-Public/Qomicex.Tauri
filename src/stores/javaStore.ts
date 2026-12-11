@@ -91,7 +91,8 @@ export function hasAnyRuntimes(): boolean {
 
 export function setScannedRuntimes(list: JavaRuntime[], mode: JavaSearchMode | null = null) {
   const map = new Map<string, JavaRuntime>()
-  for (const j of scannedRuntimes) map.set(j.path, j)
+  // 深扫是全盘结果：旧条目可能已被卸载，必须整体替换（#436）；quick 只补新增。
+  if (mode !== 'deep') for (const j of scannedRuntimes) map.set(j.path, j)
   for (const j of list) map.set(j.path, j)
   scannedRuntimes = [...map.values()]
   if (mode) scanMode = mode
@@ -108,7 +109,10 @@ export function addRuntime(runtime: JavaRuntime) {
 
 export function removeRuntime(path: string) {
   customRuntimes = customRuntimes.filter((j) => j.path !== path)
+  // 同一路径可能也在扫描缓存里（/java/search 会混入下载目录），不剔除就留下幽灵条目。
+  scannedRuntimes = scannedRuntimes.filter((j) => j.path !== path)
   saveCustom()
+  saveScanned()
   emitChange()
 }
 
@@ -129,7 +133,8 @@ export function clearRuntimes() {
 
 export async function scanRuntimes(mode: JavaSearchMode): Promise<JavaRuntime[]> {
   if (scanPromise) return scanPromise
-  scanPromise = searchJava(mode).finally(() => { scanPromise = null })
+  // 深扫是全盘 BFS，机械盘可能远超全局 15s 默认超时；超时即失败，不写缓存。
+  scanPromise = searchJava(mode, mode === 'deep' ? 300_000 : undefined).finally(() => { scanPromise = null })
   const result = await scanPromise
   setScannedRuntimes(result, mode)
   return result
