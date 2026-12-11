@@ -4,6 +4,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import type { ResourceFavorite, ResourceFavoriteFolder, ResourceItem } from '../types/index.ts'
+import { sameFolderIds } from '../lib/favoriteFolderMenu.ts'
 import {
   addResourceFavorite,
   createFavoriteFolder,
@@ -170,6 +171,18 @@ interface FavoritesState {
   toggleFavorite: (item: ResourceItem, category: string, folderIds?: string[]) => Promise<boolean>
   /** 更新已收藏条目的元数据（所属收藏夹 / 备注 / 标签）。失败时回滚并抛出。 */
   updateFavoriteMeta: (item: ResourceItem, category: string, patch: FavoriteMetaPatch) => Promise<boolean>
+  /**
+   * 把条目放进指定收藏夹（`folderIds` 为空 = 默认/不分组）。
+   *
+   * 判断「已收藏 → 只改归属 / 未收藏 → 新增」必须在按键串行队列内完成，否则会依据
+   * DELETE/POST 完成前的乐观快照选错分支（review #515）。未加载成功时返回 `notLoaded`，
+   * 不写库：本地查不到不能当成「未收藏」，那样新增 upsert 会覆盖已有备注/标签。
+   */
+  assignFavoriteFolder: (
+    item: ResourceItem,
+    category: string,
+    folderIds: string[],
+  ) => Promise<'added' | 'updated' | 'unchanged' | 'notLoaded'>
   /** 新建收藏夹；重名/空名由服务端拒绝（错误抛出给调用方提示）。 */
   createFolder: (name: string) => Promise<ResourceFavoriteFolder>
   renameFolder: (id: string, name: string) => Promise<ResourceFavoriteFolder>
@@ -347,12 +360,75 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
     })
   },
 
+  assignFavoriteFolder: (item, category, folderIds) => {
+    const key = favoriteKey(item.source, item.id, category)
+    return serializeByKey(key, async () => {
+      // 未加载成功时不能把「本地查不到」当成「未收藏」：新增 upsert 会覆盖服务端
+      // 已有的备注与标签。调用方应先 `load(true)`，这里是队列内的兜底。
+      if (!get().loaded) return 'notLoaded' as const
+
+      const before = get().favorites
+      const current = before.find((f) => favoriteKey(f.source, f.id, f.category) === key)
+      if (current && sameFolderIds(current.folderIds ?? [], folderIds)) return 'unchanged' as const
+
+      mutationEpoch += 1
+      inFlightMutations += 1
+
+      if (current) {
+        const optimistic: ResourceFavorite = {
+          ...current,
+          folderIds,
+          note: current.note ?? null,
+          tags: current.tags ?? [],
+          // createdAt 由服务端保留原值（upsert 命中已有键时不刷新），这里清掉即可。
+          createdAt: '',
+        }
+        set({ favorites: sortByCreatedAtDesc([optimistic, ...withoutKey(before, key)]) })
+        try {
+          const saved = await addResourceFavorite(optimistic)
+          set({ favorites: sortByCreatedAtDesc([saved, ...withoutKey(get().favorites, key)]) })
+          return 'updated' as const
+        } catch (e) {
+          set({ favorites: sortByCreatedAtDesc([current, ...withoutKey(get().favorites, key)]) })
+          throw e
+        } finally {
+          inFlightMutations -= 1
+          mutationEpoch += 1
+          maybeReload()
+        }
+      }
+
+      // 未收藏：带 folderIds 一次写入，避免先写空再补一次 upsert。
+      const optimistic: ResourceFavorite = { ...toResourceFavorite(item, category), folderIds }
+      set({ favorites: sortByCreatedAtDesc([optimistic, ...before]) })
+      try {
+        const saved = await addResourceFavorite(optimistic)
+        set({ favorites: sortByCreatedAtDesc([saved, ...withoutKey(get().favorites, key)]) })
+        return 'added' as const
+      } catch (e) {
+        set({ favorites: sortByCreatedAtDesc(withoutKey(get().favorites, key)) })
+        throw e
+      } finally {
+        inFlightMutations -= 1
+        mutationEpoch += 1
+        maybeReload()
+      }
+    })
+  },
+
   createFolder: async (name) => {
     mutationEpoch += 1
     inFlightMutations += 1
     try {
       const folder = await createFavoriteFolder(name)
-      set({ folders: [...get().folders, folder], foldersLoaded: true, foldersError: null })
+      if (get().foldersLoaded) {
+        set({ folders: [...get().folders, folder], foldersError: null })
+      } else {
+        // 列表尚未完整加载过：只能确认新增的这一条，保留未加载状态与错误，
+        // 收尾时经 `pendingReload.folders` 强制重拉完整列表。
+        set({ folders: [...get().folders, folder] })
+        pendingReload.folders = true
+      }
       return folder
     } finally {
       inFlightMutations -= 1

@@ -22,7 +22,7 @@ import { getInstance } from '../api/instance.ts'
 import { installedResourceKey, loadInstalledMods, subscribeInstalledMods, type InstalledModEntry, type InstalledModMap } from '../lib/installedResources.ts'
 import type { ResourceItem, ResourceFavorite } from '../types/index.ts'
 import { translateCategory } from '../lib/categoryTranslations.ts'
-import { buildFavoriteFolderRows, sameFolderIds, type FavoriteFolderChoice } from '../lib/favoriteFolderMenu.ts'
+import { buildFavoriteFolderRows, type FavoriteFolderChoice } from '../lib/favoriteFolderMenu.ts'
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu.tsx'
 import ResourceInstallDialog from '../components/ResourceInstallDialog.tsx'
 import FavoriteFolderInstallDialog from '../components/FavoriteFolderInstallDialog.tsx'
@@ -687,7 +687,7 @@ export default function ResourceCenter() {
   const loadFavorites = useFavoritesStore((s) => s.load)
   const reloadFavorites = useFavoritesStore((s) => s.reloadAfterExternalChange)
   const toggleFavorite = useFavoritesStore((s) => s.toggleFavorite)
-  const updateFavoriteMeta = useFavoritesStore((s) => s.updateFavoriteMeta)
+  const assignFavoriteFolder = useFavoritesStore((s) => s.assignFavoriteFolder)
   const favoriteKeys = useFavoriteKeys()
   // 正在切换的键集合（防同键连点）。用 Set 而非单值：单值时请求 A 完成会把状态
   // 置空，从而提前解除并发请求 B 的忙碌态。
@@ -696,6 +696,7 @@ export default function ResourceCenter() {
   // ---- 收藏夹 / 标签（#132 P2）----
   const folders = useFavoritesStore((s) => s.folders)
   const foldersLoaded = useFavoritesStore((s) => s.foldersLoaded)
+  const foldersLoading = useFavoritesStore((s) => s.foldersLoading)
   const foldersError = useFavoritesStore((s) => s.foldersError)
   const loadFolders = useFavoritesStore((s) => s.loadFolders)
   const createFolder = useFavoritesStore((s) => s.createFolder)
@@ -1224,33 +1225,37 @@ export default function ResourceCenter() {
     const realCat = realCategory(item, category)
     const key = favoriteKey(item.source, item.id, realCat)
     if (favBusyKeys.has(key)) return
-    const current = useFavoritesStore
-      .getState()
-      .favorites.find((f) => favoriteKey(f.source, f.id, f.category) === key)
-    const folderIds = folder ? [folder.id] : []
-    // 已在该目标集合（含「默认」）时无需写库：既不改归属也不该提示「已移入」。
-    if (current && sameFolderIds(current.folderIds ?? [], folderIds)) return
     setFavBusyKeys((prev) => new Set(prev).add(key))
     try {
-      if (current) {
-        // 只换夹子，备注/标签沿用当前值（upsert 是整条替换，缺字段会被清空）。
-        await updateFavoriteMeta(current, realCat, {
-          folderIds,
-          note: current.note ?? null,
-          tags: current.tags ?? [],
-        })
+      // 收藏列表没加载成功时不能把「查不到」当成「未收藏」：新增 upsert 会覆盖
+      // 服务端已有的备注与标签。
+      if (!useFavoritesStore.getState().loaded) {
+        await loadFavorites(true)
+        if (!useFavoritesStore.getState().loaded) {
+          notify(t('resource.favorites.loadFailed'), 'error')
+          return
+        }
+      }
+      // 已收藏/未收藏的判断在 store 队列内完成，避免按 DELETE/POST 完成前的乐观快照分支。
+      const result = await assignFavoriteFolder(item, realCat, folder ? [folder.id] : [])
+      if (result === 'notLoaded') {
+        notify(t('resource.favorites.loadFailed'), 'error')
+        return
+      }
+      if (result === 'unchanged') return
+      if (folder) {
         notify(
-          folder
-            ? t('resource.favorites.folderPick.moved', { name: folder.name })
-            : t('resource.favorites.folderPick.unfiled'),
+          t(
+            result === 'added'
+              ? 'resource.favorites.folderPick.addedTo'
+              : 'resource.favorites.folderPick.moved',
+            { name: folder.name },
+          ),
           'success',
         )
       } else {
-        await toggleFavorite(item, realCat, folderIds)
         notify(
-          folder
-            ? t('resource.favorites.folderPick.addedTo', { name: folder.name })
-            : t('resource.favorites.added'),
+          t(result === 'added' ? 'resource.favorites.added' : 'resource.favorites.folderPick.unfiled'),
           'success',
         )
       }
@@ -2056,17 +2061,33 @@ export default function ResourceCenter() {
               const folderNames = (fav?.folderIds ?? [])
                 .filter((id) => folderMap.has(id))
                 .map((id) => folderMap.get(id)!.name)
-              // 右键收藏按钮的菜单：默认项 + 收藏夹（选中项加勾选前缀）+ 新建入口。
-              const favoriteMenuItems: ContextMenuItem[] = [
-                ...buildFavoriteFolderRows(folders, favEntry?.folderIds ?? [], favoriteKeys.has(itemKey)).map((row) => ({
-                  label: `${row.checked ? '✓ ' : ''}${row.folder ? row.folder.name : t('resource.favorites.folderPick.default')}`,
-                  onClick: () => { void handlePickFavoriteFolder(item, row.folder) },
-                })),
-                {
-                  label: t('resource.favorites.folderPick.create'),
-                  onClick: () => { void handleCreateFolderForItem(item) },
-                },
-              ]
+              // 右键收藏按钮的菜单：默认项 + 收藏夹（选中项加勾选前缀）+ 加载态 + 新建入口。
+              const favoriteMenuItems: ContextMenuItem[] = buildFavoriteFolderRows(
+                folders,
+                favEntry?.folderIds ?? [],
+                favoriteKeys.has(itemKey),
+              ).map((row) => ({
+                label: `${row.checked ? '✓ ' : ''}${row.folder ? row.folder.name : t('resource.favorites.folderPick.default')}`,
+                onClick: () => { void handlePickFavoriteFolder(item, row.folder) },
+              }))
+              if (!foldersLoaded) {
+                if (foldersError) {
+                  favoriteMenuItems.push(
+                    { label: t('resource.favorites.folderPick.loadFailed'), disabled: true, onClick: () => {} },
+                    { label: t('resource.retry'), onClick: () => { void loadFolders(true) } },
+                  )
+                } else if (foldersLoading) {
+                  favoriteMenuItems.push({
+                    label: t('resource.favorites.folders.loading'),
+                    disabled: true,
+                    onClick: () => {},
+                  })
+                }
+              }
+              favoriteMenuItems.push({
+                label: t('resource.favorites.folderPick.create'),
+                onClick: () => { void handleCreateFolderForItem(item) },
+              })
               return (
                 <div key={`${view}-${item.source}-${item.id}`} data-key={`${item.source}-${item.id}`}>
                   <ResourceCard
