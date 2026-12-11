@@ -19,7 +19,9 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use qomicex_core::models::expansion::modrinth::{ProjectInfo, SearchResultInfo};
+use qomicex_core::models::expansion::modrinth::{
+    ProjectInfo, ProjectVersionInfo, SearchResultInfo,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -2302,6 +2304,7 @@ async fn dependencies(
             &id,
             q.version_id.as_deref(),
             q.game_version.as_deref(),
+            q.loader.as_deref(),
             &state.curse_forge_api_key,
             &mut visited,
             0,
@@ -2960,6 +2963,16 @@ fn cf_files_url(id: &str, index: Option<i64>, game_version: Option<&str>) -> Str
     url
 }
 
+/// 依赖解析用的文件列表：按实例加载器过滤，避免给 Fabric 实例挑到 Forge 版本。
+/// 未知 loader 不加参数（交给 gameVersion 过滤），与资源中心筛选的映射表一致。
+fn cf_dep_files_url(id: &str, game_version: Option<&str>, loader: Option<&str>) -> String {
+    let mut url = cf_files_url(id, None, game_version);
+    if let Some(lid) = loader.and_then(|l| map_cf_loader(l).and_then(|v| v.into_iter().next())) {
+        url.push_str(&format!("&modLoaderType={lid}"));
+    }
+    url
+}
+
 fn urlinterval(s: &str) -> String {
     // URL-encode path/query segment (source used Uri.EscapeDataString).
     s.as_bytes()
@@ -3058,6 +3071,43 @@ impl StrIfEmpty for String {
 // Dependency resolution recursion
 // =====================================================================
 
+/// 依赖解析选版本：根节点优先用指定 `version_id`，其余取「同 gameVersion + 同 loader」
+/// 的最新版。没有同 loader 的版本就返回 `None`——宁缺勿错，其它加载器的 jar 装进实例
+/// 只会让游戏启动报错（见 #440）。
+fn pick_mr_dependency<'a>(
+    versions: &'a [ProjectVersionInfo],
+    version_id: Option<&str>,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+    depth: i32,
+) -> Option<&'a ProjectVersionInfo> {
+    if let (Some(vid), 0) = (version_id, depth) {
+        return versions.iter().find(|v| v.id == vid);
+    }
+    versions
+        .iter()
+        .filter(|v| {
+            let gv_ok = game_version
+                .map(|g| {
+                    v.game_version_ids
+                        .as_ref()
+                        .map(|x| x.iter().any(|e| e == g))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(true);
+            let l_ok = loader
+                .map(|l| {
+                    v.loaders
+                        .as_ref()
+                        .map(|x| x.is_empty() || x.iter().any(|x| x == l))
+                        .unwrap_or(true)
+                })
+                .unwrap_or(true);
+            gv_ok && l_ok
+        })
+        .max_by_key(|v| &v.published_at)
+}
+
 fn resolve_mr_deps<'a>(
     mr: &'a (dyn qomicex_core::api::expansion::ModrinthSource + Send + Sync),
     project_id: &'a str,
@@ -3087,34 +3137,7 @@ fn resolve_mr_deps<'a>(
 
         // Pick the target version: explicit version id at root, otherwise the
         // newest matching game version/loader (source uses MaxBy PublishedAt).
-        let best = if let (Some(vid), 0) = (version_id, depth) {
-            versions.iter().find(|v| v.id == vid)
-        } else {
-            versions
-                .iter()
-                .filter(|v| {
-                    let gv_ok = game_version
-                        .map(|g| {
-                            v.game_version_ids
-                                .as_ref()
-                                .map(|x| x.iter().any(|e| e == g))
-                                .unwrap_or(false)
-                        })
-                        .unwrap_or(true);
-                    let l_ok = loader
-                        .map(|l| {
-                            v.loaders
-                                .as_ref()
-                                .map(|x| x.is_empty() || x.iter().any(|x| x == l))
-                                .unwrap_or(true)
-                        })
-                        .unwrap_or(true);
-                    gv_ok && l_ok
-                })
-                .max_by_key(|v| &v.published_at)
-                .or_else(|| versions.iter().max_by_key(|v| &v.published_at))
-        };
-        let best = match best {
+        let best = match pick_mr_dependency(&versions, version_id, game_version, loader, depth) {
             Some(b) => b,
             None => return result,
         };
@@ -3179,11 +3202,13 @@ fn resolve_mr_deps<'a>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_cf_deps<'a>(
     http: &'a reqwest::Client,
     mod_id: &'a str,
     file_id: Option<&'a str>,
     game_version: Option<&'a str>,
+    loader: Option<&'a str>,
     api_key: &'a str,
     visited: &'a mut std::collections::HashSet<String>,
     depth: i32,
@@ -3216,6 +3241,7 @@ fn resolve_cf_deps<'a>(
                     &dep_id,
                     None,
                     game_version,
+                    loader,
                     api_key,
                     &mut *visited,
                     depth + 1,
@@ -3255,11 +3281,16 @@ fn resolve_cf_deps<'a>(
             .unwrap_or("")
             .to_string();
 
-        let files_body =
-            match cf_get_raw(http, &cf_files_url(mod_id, None, game_version), api_key).await {
-                Some(b) => b,
-                None => return result,
-            };
+        let files_body = match cf_get_raw(
+            http,
+            &cf_dep_files_url(mod_id, game_version, loader),
+            api_key,
+        )
+        .await
+        {
+            Some(b) => b,
+            None => return result,
+        };
         let files = files_body.get("data").and_then(|d| d.as_array()).cloned();
         let files = match files {
             Some(f) if !f.is_empty() => f,
@@ -3327,6 +3358,7 @@ fn resolve_cf_deps<'a>(
                     &dep_id,
                     None,
                     game_version,
+                    loader,
                     api_key,
                     &mut *visited,
                     depth + 1,
@@ -3896,6 +3928,56 @@ mod favorites_tests {
 
         let minimal: FavoriteFolder = serde_json::from_str(r#"{"id":"x","name":"y"}"#).unwrap();
         assert_eq!(minimal.created_at, "");
+    }
+
+    // =================================================================
+    // #440 依赖解析按实例加载器过滤
+    // =================================================================
+
+    fn mr_version(id: &str, published: &str, loader: &str) -> ProjectVersionInfo {
+        ProjectVersionInfo {
+            id: id.to_string(),
+            project_id: "proj".to_string(),
+            name: id.to_string(),
+            version_number: None,
+            game_version_ids: Some(vec!["1.20.1".to_string()]),
+            loaders: Some(vec![loader.to_string()]),
+            changelog: None,
+            published_at: published.to_string(),
+            download_count: 0,
+            version_type: None,
+            files: None,
+            dependencies_infos: None,
+        }
+    }
+
+    /// 同 loader 的版本存在时选它；只有别的加载器版本时返回 None（宁缺勿错），
+    /// 不再回退到「任意 loader 最新版」。
+    #[test]
+    fn mr_dependency_requires_same_loader() {
+        let versions = vec![
+            mr_version("forge-new", "2026-01-02T00:00:00Z", "forge"),
+            mr_version("fabric-old", "2026-01-01T00:00:00Z", "fabric"),
+        ];
+        let picked = pick_mr_dependency(&versions, None, Some("1.20.1"), Some("fabric"), 1)
+            .expect("同 loader 版本应命中");
+        assert_eq!(picked.id, "fabric-old");
+
+        let only_forge = vec![mr_version("forge-new", "2026-01-02T00:00:00Z", "forge")];
+        assert!(
+            pick_mr_dependency(&only_forge, None, Some("1.20.1"), Some("fabric"), 1).is_none(),
+            "没有同 loader 版本时不应拿别的加载器顶替"
+        );
+    }
+
+    /// CF 依赖文件列表必须带 `modLoaderType`；未知 loader 不加（交给 gameVersion）。
+    #[test]
+    fn cf_dep_files_url_filters_by_instance_loader() {
+        let fabric = cf_dep_files_url("123", Some("1.20.1"), Some("Fabric"));
+        assert!(fabric.contains("gameVersion=1.20.1"), "got {fabric}");
+        assert!(fabric.contains("modLoaderType=4"), "got {fabric}");
+        assert!(!cf_dep_files_url("123", None, Some("bogus")).contains("modLoaderType"));
+        assert!(!cf_dep_files_url("123", None, None).contains("modLoaderType"));
     }
 
     // =================================================================
