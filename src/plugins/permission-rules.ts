@@ -15,6 +15,12 @@ export const CONTRIBUTION_PERMISSIONS = [
   'hook:register',
 ] as const
 
+/**
+ * 实例运行时资源 / 端口探测的权限 scope（backend-guard.ts 的特权路由表定义）。
+ * 两者都只读本机状态，变更后即时生效，不需要重载插件。
+ */
+export { RUNTIME_READ_PERMISSION, NET_PROBE_PERMISSION } from './backend-guard.ts'
+
 /** 两次配置之间的贡献类权限是否发生变化（变化需要重载插件）。 */
 export function contributionPermissionsChanged(
   before: PluginPermissionConfig | undefined,
