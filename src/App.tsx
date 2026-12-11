@@ -705,9 +705,11 @@ Console - Qomicex Launcher ======================================`)
       document.documentElement.classList.toggle('light', resolved === 'light')
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window')
-        // system 模式必须把窗口主题交还系统：钉成固定值后 WebView2 的
-        // prefers-color-scheme 会冻结，媒体查询收不到变化。
-        void getCurrentWindow().setTheme(mode === 'system' ? null : resolved)
+        // Windows/macOS 上 system 必须把窗口主题交还系统：钉成固定值后 WebView2 的
+        // prefers-color-scheme 会冻结，媒体查询收不到变化。Linux 例外：tao 的
+        // SetTheme(None) 会置 prefer-dark=false，WebKitGTK 随即将配色改成浅色。
+        const handsThemeToSystem = mode === 'system' && !navigator.userAgent.includes('Linux')
+        void getCurrentWindow().setTheme(handsThemeToSystem ? null : resolved)
       } catch { /* 非 Tauri 环境忽略 */ }
     }
     function setTheme(theme: AppSettings['theme']) {
