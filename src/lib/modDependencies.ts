@@ -56,7 +56,10 @@ import type { ModDependency, ModMetadata } from '../types/index.ts'
  * - `quilt_loader`：Quilt Loader 自身 `quilt.mod.json` 的 `id`；它另通过 `provides`
  *   声明 `fabricloader`（https://github.com/QuiltMC/quilt-loader/blob/master/src/main/resources/quilt.mod.json）；
  * - `forge` / `neoforge`：各自加载器的 mod id；
- * - `javafml` / `lowcodefml` / `modlauncher`：随 Forge 系加载器一同提供的语言/加载组件。
+ * - `javafml` / `lowcodefml` / `modlauncher`：随 Forge 系加载器一同提供的语言/加载组件；
+ * - `fml`：旧版 Forge（1.7.10 及更早）的 FML 平台 id，GTNH 实例的模组元数据里普遍声明；
+ * - `mcp`：MCP（Mod Coder Pack）开发环境 id，老模组（1.7.10 为主）会把它写成强制依赖，
+ *   实际运行时由加载器映射，不需要真实 jar。
  *
  * 🚫 **不要把「模组 / API 的 id」放进来**（PR #177 评审指出后修正）：
  * - `fabric` 是 **1.19.2 之前旧版 Fabric API 的 mod id**（1.19.2 起改为 `fabric-api`，
@@ -78,6 +81,25 @@ const PLATFORM_PROVIDED_IDS: ReadonlySet<string> = new Set([
   'javafml',
   'lowcodefml',
   'modlauncher',
+  'fml',
+  'mcp',
+])
+
+/**
+ * 历史模组的「依赖 id → 实际提供方 mod id」别名。
+ *
+ * 只收录在真实实例（GTNH 2.7.x）上验证过的条目：老模组把前置声明成打包前的名字，
+ * 而提供方 jar 里注册的是另一个 id，静态扫描无法自动关联。
+ * - `cofhlib`：由 `CoFHCore` 内嵌提供，jar 里没有独立的 cofhlib 元数据；
+ * - `malisiscore`：由 `malisisdoors` 内嵌提供；
+ * - `tc4tweaks`：提供方 mod id 是 `tc4tweak`（少一个 s）。
+ *
+ * 仅用于缺失判定，不修改依赖卡片上显示的 id。
+ */
+const LEGACY_MOD_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['cofhlib', 'cofhcore'],
+  ['malisiscore', 'malisisdoors'],
+  ['tc4tweaks', 'tc4tweak'],
 ])
 
 /**
@@ -159,8 +181,11 @@ function isConnectorExtrasFileName(stem: string): boolean {
 }
 
 /**
- * 文件名兜底匹配：老模组（只有 `mcmod.info`）解析不出 mod id，此时代 jar 名判断
- * 依赖是否可能已被满足，避免「装了前置却报缺失」的误报。
+ * 文件名兜底匹配：模组 jar 的元数据可能与依赖声明的名字不一致（老模组只有
+ * `mcmod.info`、内嵌 mod 只有 jar 名可查，如 GTNH 的
+ * `AdvancedSolarPanel-1.7.10-3.5.1.jar` 注册的 id 是
+ * `AdvancedSolarPanel_1.7.10_Edition`），因此所有启用模组都参与文件名兜底，
+ * 不只是没有 mod id 的匿名 jar。
  *
  * 只认**版本后缀**形态：`{dep}` 或 `{dep}-{version}` / `{dep}_{version}`，
  * 且 `{version}` 必须以数字开头（如 `flywheel-0.6.10`）。这是 CurseForge /
@@ -218,13 +243,11 @@ export function computeMissingDependencies(
   }
 
   /**
-   * 无 mod id 的启用模组：仅参与文件名兜底匹配。
-   * 有 mod id 的模组不进这个集合——它的身份已经由 id 权威表达，
-   * 再拿文件名匹配只会放大误报面。
+   * 所有启用模组的文件名主干：参与文件名兜底匹配。
+   * 元数据的 mod id 与 jar 名不一致时（如 GTNH 的 AdvancedSolarPanel），
+   * 只有文件名还留着依赖声明的 slug，因此不再只限无 mod id 的 jar。
    */
-  const anonymousStems = enabled
-    .filter((m) => !m.modId?.trim())
-    .map((m) => fileStemLower(m.fileName))
+  const enabledStems = enabled.map((m) => fileStemLower(m.fileName))
 
   // FFAPI 只有在启用时才提供 Fabric 环境（禁用 = 不会加载）；且只有 Forge/NeoForge
   // 实例会跑 Connector。不能检测 Connector 自己的 mod id：它的 jar 没有模组元数据。
@@ -270,9 +293,8 @@ export function computeMissingDependencies(
     }
   }
 
-  const isSatisfied = (depId: string): boolean => {
-    const id = depId.trim().toLowerCase()
-    if (!id) return true // 空 id 视为无效声明，不报（后端已过滤，防御性保留）
+  /** 某个（已小写归一化的）id 是否已被启用模组或平台提供。 */
+  const isProvidedId = (id: string): boolean => {
     if (PLATFORM_PROVIDED_IDS.has(id)) return true
     if (providedIds.has(id)) return true
     // Connector 的虚拟 id 由它的 locator 在运行时注册，静态扫描看不到，只在 Forge/NeoForge 实例放行。
@@ -281,7 +303,26 @@ export function computeMissingDependencies(
     if (connectorExtrasPresent && CONNECTOR_EXTRAS_VIRTUAL_IDS.has(id)) return true
     // FFAPI 实例：Fabric API 依赖按 FFAPI 的另一种命名再匹配一次，且只认 FFAPI 自己提供的 id。
     if (ffapiPresent && connectorAliases(id).some((alias) => ffapiIds.has(alias))) return true
-    return anonymousStems.some((stem) => fileNameMayProvide(stem, id))
+    return enabledStems.some((stem) => fileNameMayProvide(stem, id))
+  }
+
+  const isSatisfied = (depId: string): boolean => {
+    const raw = depId.trim()
+    if (!raw) return true // 空 id 视为无效声明，不报（后端已过滤，防御性保留）
+    // GTNH 的 FML 元数据会把多个前置写成 `a|b|c`，任一段存在即可启动。
+    // 局限：这是宽松兼容规则，复合声明中其余段的真实缺失会被一并放行。
+    if (raw.includes('|')) {
+      return raw
+        .split('|')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .some(isSatisfied)
+    }
+    const id = raw.toLowerCase()
+    if (isProvidedId(id)) return true
+    // 历史别名：`cofhlib` 等旧前置名对应到实际提供方的 mod id。
+    const alias = LEGACY_MOD_ALIASES.get(id)
+    return alias !== undefined && isProvidedId(alias)
   }
 
   const result = new Map<string, ModDependency[]>()
