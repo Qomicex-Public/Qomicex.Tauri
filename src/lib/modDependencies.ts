@@ -94,13 +94,17 @@ const FFAPI_MOD_IDS: ReadonlySet<string> = new Set(['fabric_api', 'fabric-api'])
  * 依赖方（如 `continuity`）在自己的元数据里把 `connectormod` 声明为强制依赖，该 id
  * 由 Connector 的 `IModLocator` 在运行时注册；Connector jar 本身没有模组元数据，
  * 静态扫描里既没有它的 modId 也没有 provides，所以只能靠 jar 文件名识别「装了 Connector」。
- * 1.20.x 的 1.x 用 `connectormod`，新版用 `connector`，Extras 是独立组件。
+ * 1.20.x 的 1.x 用 `connectormod`，新版用 `connector`。
  */
-const CONNECTOR_VIRTUAL_IDS: ReadonlySet<string> = new Set([
-  'connectormod',
-  'connector',
-  'connector_extras',
+const CONNECTOR_VIRTUAL_IDS: ReadonlySet<string> = new Set(['connectormod', 'connector'])
+
+/**
+ * Connector Extras 是独立 jar，只在装了它时才提供这两个 id；不能因为装了 Connector
+ * 本体就放行 Extras 依赖。
+ */
+const CONNECTOR_EXTRAS_VIRTUAL_IDS: ReadonlySet<string> = new Set([
   'connectorextras',
+  'connector_extras',
 ])
 
 /**
@@ -132,15 +136,26 @@ function fileStemLower(fileName: string): string {
 
 /**
  * 文件名是否是 Connector 本体：`Connector-1.0.0-beta.49+1.20.1.jar`、
- * `sinytra-connector-<ver>`、`connector_extras-<ver>` 都算，`disconnected` /
- * `connectorio-api` 不算——`connector` 之后必须是结尾或分隔符。
+ * `sinytra-connector-<ver>` 都算，`disconnected` / `connectorio-api` /
+ * `connector-extras` 不算——`connector` 之后必须是结尾，或分隔符 + 版本号。
  */
 function isConnectorFileName(stem: string): boolean {
   const rest = stem.startsWith('sinytra-') ? stem.slice('sinytra-'.length) : stem
   if (!rest.startsWith('connector')) return false
   const tail = rest.slice('connector'.length)
-  if (tail === '' || tail === 'extras' || tail === '-extras') return true
-  return tail[0] === '-' || tail[0] === '_' || tail[0] === '+'
+  if (tail === '') return true
+  if (tail[0] !== '-' && tail[0] !== '_' && tail[0] !== '+') return false
+  const after = tail.slice(1)
+  return after.length > 0 && after.charCodeAt(0) >= 0x30 && after.charCodeAt(0) <= 0x39
+}
+
+/** 文件名是否是 Connector Extras：`ConnectorExtras-1.11.2+1.20.1.jar` 等连写/分隔写法。 */
+function isConnectorExtrasFileName(stem: string): boolean {
+  return (
+    stem.startsWith('connectorextras') ||
+    stem.startsWith('connector-extras') ||
+    stem.startsWith('connector_extras')
+  )
 }
 
 /**
@@ -216,16 +231,25 @@ export function computeMissingDependencies(
   const ffapiPresent =
     connectorLoader && enabled.some((m) => FFAPI_MOD_IDS.has(m.modId?.trim().toLowerCase() ?? ''))
 
-  // Connector 本身没有 modId，只能从「启用中的 jar 文件名」或它别名的声明里识别。
+  /** 模组是否通过 modId / providesIds 声明了指定 id 组中的任一 id。 */
+  const declaresAny = (m: ModMetadata, ids: ReadonlySet<string>): boolean => {
+    if (ids.has(m.modId?.trim().toLowerCase() ?? '')) return true
+    return (m.providesIds ?? []).some((p) => ids.has(p?.trim().toLowerCase() ?? ''))
+  }
+
+  // Connector 本体没有 modId，只能从文件名或它别名的声明里识别；Extras 是独立 jar。
   const connectorPresent =
     connectorLoader &&
-    enabled.some((m) => {
-      const id = m.modId?.trim().toLowerCase() ?? ''
-      if (CONNECTOR_VIRTUAL_IDS.has(id)) return true
-      if ((m.providesIds ?? []).some((p) => CONNECTOR_VIRTUAL_IDS.has(p?.trim().toLowerCase() ?? '')))
-        return true
-      return isConnectorFileName(fileStemLower(m.fileName))
-    })
+    enabled.some(
+      (m) => declaresAny(m, CONNECTOR_VIRTUAL_IDS) || isConnectorFileName(fileStemLower(m.fileName)),
+    )
+  const connectorExtrasPresent =
+    connectorLoader &&
+    enabled.some(
+      (m) =>
+        declaresAny(m, CONNECTOR_EXTRAS_VIRTUAL_IDS) ||
+        isConnectorExtrasFileName(fileStemLower(m.fileName)),
+    )
 
   /**
    * FFAPI 实际提供的 id：只认 FFAPI 自己声明的 `provides`（`fabric` / `fabric-api`）
@@ -253,6 +277,8 @@ export function computeMissingDependencies(
     if (providedIds.has(id)) return true
     // Connector 的虚拟 id 由它的 locator 在运行时注册，静态扫描看不到，只在 Forge/NeoForge 实例放行。
     if (connectorPresent && CONNECTOR_VIRTUAL_IDS.has(id)) return true
+    // Extras 是独立 jar：只装 Connector 本体时，Extras 依赖仍应报缺失。
+    if (connectorExtrasPresent && CONNECTOR_EXTRAS_VIRTUAL_IDS.has(id)) return true
     // FFAPI 实例：Fabric API 依赖按 FFAPI 的另一种命名再匹配一次，且只认 FFAPI 自己提供的 id。
     if (ffapiPresent && connectorAliases(id).some((alias) => ffapiIds.has(alias))) return true
     return anonymousStems.some((stem) => fileNameMayProvide(stem, id))

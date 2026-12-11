@@ -82,11 +82,13 @@ issue #363：Forge/NeoForge 整合包用信雅互联（Sinytra Connector）加�
 仍被误报。修正：
 
 - `src/lib/modDependencies.ts` 增加 `CONNECTOR_VIRTUAL_IDS`（`connectormod` /
-  `connector` / `connector_extras` / `connectorextras`）；仅 Forge/NeoForge 实例里，
-  启用中的模组（modId / providesIds 或 jar 文件名 `connector[-_+]…` / `sinytra-connector`）
-  命中任一即视为 Connector 存在，这些虚拟 id 判定为已满足。
-- 文件名匹配要求 `connector` 之后是结尾或 `-` `_` `+`，`disconnected` / `connectorio-api`
-  不算。
+  `connector`）与 `CONNECTOR_EXTRAS_VIRTUAL_IDS`（`connectorextras` /
+  `connector_extras`），两组分别判定：仅 Forge/NeoForge 实例里，启用中的模组
+  （modId / providesIds 或 jar 文件名）命中哪一组才放行哪一组；Extras 是独立 jar，
+  只装 Connector 本体不放行 Extras 依赖。
+- 文件名匹配：Connector 本体要求 `connector` 之后是结尾或 `-` `_` `+` + 版本号，
+  `disconnected` / `connectorio-api` / `connector-extras` 不算；Extras 认
+  `connectorextras*` / `connector-extras*` / `connector_extras*`。
 - `fabric_api` 仍要求 FFAPI 真实存在，不放宽；Fabric/Quilt 实例不套用。
 
 ## 修订记录

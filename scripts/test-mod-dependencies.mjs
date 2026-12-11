@@ -186,18 +186,37 @@ try {
     'continuity-3.0.0+1.20.1.forge.jar': ['connectormod', 'fabric_api'],
   })
 
-  // 虚拟 id 的多种拼法都由 Connector 满足。
+  // Extras 是独立 jar：只装 Connector 本体时，Extras 的虚拟 id 仍应报缺失。
+  const needsExtras = mod('extras-dep.jar', 'extras_dep', [
+    dep('connector'),
+    dep('connector_extras'),
+    dep('connectorextras'),
+  ])
+  check('只装 Connector 不放行 Extras', missingOf([connectorJar, needsExtras]), {
+    'extras-dep.jar': ['connector_extras', 'connectorextras'],
+  })
+
+  // 连写文件名 `ConnectorExtras-1.11.2+1.20.1.jar` 与带 modId 的 Extras 都要认。
   check(
-    'connector / connector_extras / connectorextras 均视为已提供',
+    'Connector + Extras 文件名 → 全部放行',
+    missingOf([connectorJar, mod('ConnectorExtras-1.11.2+1.20.1.jar', ''), needsExtras]),
+    {},
+  )
+  check(
+    'Extras 通过 modId 提供',
+    missingOf([connectorJar, mod('extras.jar', 'connectorextras'), needsExtras]),
+    {},
+  )
+
+  // Extras 被禁用 = 不加载，不能放行。
+  check(
+    'Extras 禁用仍报缺失',
     missingOf([
       connectorJar,
-      mod('extras-dep.jar', 'extras_dep', [
-        dep('connector'),
-        dep('connector_extras'),
-        dep('connectorextras'),
-      ]),
+      mod('ConnectorExtras-1.11.2+1.20.1.jar.disabled', '', [], [], false),
+      needsExtras,
     ]),
-    {},
+    { 'extras-dep.jar': ['connector_extras', 'connectorextras'] },
   )
 
   // 文件名误匹配防护：不是所有名字里带 connector 的 jar 都是 Connector。
