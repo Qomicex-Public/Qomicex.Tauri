@@ -342,6 +342,25 @@ const html = await __PLUGIN_API__.callPlugin('top.qomicex.markdown', 'renderMark
 - 支持跨沙箱 iframe：主窗口 `window.__pluginRegistry` 统一中转，按插件 id 路由到目标 window 本地执行
 - 权限：`registerMethod` → `config:write`，`callPlugin` → `network:fetch`
 
+### 后台常驻任务（contributes.backgroundTasks）
+
+插件可在 manifest 声明固定间隔任务，启动器在插件激活后读取并调度；应用运行期间离开插件页不影响执行：
+
+```jsonc
+"permissions": ["background:run", "config:write"],
+"contributes": {
+  "backgroundTasks": [
+    { "id": "daily-backup", "intervalSeconds": 3600, "method": "runBackup" }
+  ]
+}
+```
+
+- 方法由插件经 `registerMethod` 注册，启动器到点以 `callPlugin(pluginId, method)` 调用。
+- 必须声明 `background:run`；用户关闭该权限后任务不注册、插件也不再保活。
+- 间隔下限 30 秒；每插件最多 16 个任务，`id` 重复只保留第一个，非法项告警后跳过。
+- 单个任务独立计时，同一任务不重入；方法未就绪时告警一次并跳过本轮，后续间隔继续。
+- 应用重启后插件重新激活并按 manifest 重新注册，**不补跑**关闭期间错过的轮次。
+
 ### 依赖插件详细写法
 
 **① 提供方插件 manifest（如 MarkdownLib）：**

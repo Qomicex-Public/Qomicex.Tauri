@@ -33,6 +33,7 @@ hello-plugin/
 | `entry.theme` | `dist/theme.css` | 注入启动器全局的主题 CSS |
 | `contributes.menuItems` | 侧边栏菜单 | `action: "page"` 跳转插件页；`action: "overlay"` 打开悬浮窗 |
 | `contributes.overlay` | 悬浮窗配置 | `file` 指向悬浮窗 HTML |
+| `contributes.backgroundTasks` | 后台任务 | 固定间隔调用插件 `registerMethod` 注册的方法，需 `background:run` 权限 |
 
 > `entry.frontend` / `contributes.overlay.file` 是**相对插件安装根目录**的路径。`.qplugin` 里 `manifest.json` 在 zip 根，其余文件平铺；本项目 Vite 输出到 `dist/`，打包时 `index.html`/`overlay.html`/`theme.css` 都提升到 zip 根，故路径写作 `dist/...`。
 
@@ -74,6 +75,32 @@ pwsh ./scripts/build.ps1 0.2.0
 | writeText / writeBytes / deleteFile | `filesystem:write` |
 | download.* | `download:manage` |
 | listPlugins | `plugin:list` |
+
+## 后台常驻任务
+
+声明 `background:run` 权限与 `contributes.backgroundTasks` 后，插件激活时启动器会隐藏挂载 iframe（页面切换不销毁），并按固定间隔调用插件方法：
+
+```jsonc
+// manifest.json
+"permissions": ["background:run", "config:write"],
+"contributes": {
+  "backgroundTasks": [
+    { "id": "hourly-ping", "intervalSeconds": 3600, "method": "hello.backgroundTick" }
+  ]
+}
+```
+
+```ts
+// 插件前端：方法在 iframe 执行时注册
+window.__PLUGIN_API__?.registerMethod('hello.backgroundTick', () => {
+  console.log('background tick')
+})
+```
+
+- 间隔下限 30 秒；每插件最多 16 个任务，`id` 重复只保留第一个。
+- 方法未注册/插件未就绪时启动器告警一次并跳过本次，下一间隔继续。
+- 任务只在启动器运行期间执行；应用重启后插件重新激活并按 manifest 重新注册，**不补跑**错过的轮次。
+- 禁用插件立即停止该插件的全部任务；用户关闭 `background:run` 权限同样停止。
 
 ## 常见问题
 

@@ -17,7 +17,8 @@
     "plugin:list",
     "shell:execute",
     "filesystem:read",
-    "filesystem:write"
+    "filesystem:write",
+    "background:run"
   ],
   "dependencies": [
     { "id": "hello-plugin-core", "optional": true }
@@ -38,6 +39,9 @@
       "height": 480,
       "minimizable": true,
       "resizable": true
-    }
+    },
+    "backgroundTasks": [
+      { "id": "hourly-ping", "intervalSeconds": 3600, "method": "hello.backgroundTick" }
+    ]
   }
 }
