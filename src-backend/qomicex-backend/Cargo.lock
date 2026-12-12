@@ -4041,6 +4041,7 @@ dependencies = [
  "indexmap",
  "jni 0.21.1",
  "md-5",
+ "qomicex-platform",
  "regex",
  "reqwest 0.12.28",
  "serde",
@@ -4073,6 +4074,16 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "qomicex-platform"
+version = "0.1.0"
+source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=47d324a6a77a32edf970d9c431292f6dba5688c3#47d324a6a77a32edf970d9c431292f6dba5688c3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
 ]
 
 [[package]]
