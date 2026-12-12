@@ -1350,6 +1350,7 @@ fn map_platform(platform: &str) -> ApiResult<JavaPlatform> {
         "windows" => Ok(JavaPlatform::Windows),
         "linux" => Ok(JavaPlatform::Linux),
         "macos" => Ok(JavaPlatform::MacOS),
+        "android" => Ok(JavaPlatform::Android),
         _ => Err(ApiError::bad_request(
             "JAVA_DOWNLOAD_PLATFORM_INVALID",
             "不支持的操作系统平台",
@@ -1371,6 +1372,8 @@ fn map_architecture(arch: &str) -> ApiResult<JavaArchitecture> {
 fn host_platform() -> String {
     if cfg!(windows) {
         "windows".into()
+    } else if cfg!(target_os = "android") {
+        "android".into()
     } else if cfg!(target_os = "linux") {
         "linux".into()
     } else if cfg!(target_os = "macos") {
