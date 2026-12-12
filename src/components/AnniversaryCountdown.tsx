@@ -5,16 +5,18 @@
  * 周年倒计时：周年时刻前 10 分钟显示。
  *
  * 挂在顶部居中，装饰性元素，不拦截指针事件。
+ *
+ * 状态由 Layout 传入而非自己调 hook：Layout 也要 `justReached` 驱动特效层庆祝，
+ * 两处各自调 hook 会各建一个定时器算同一时刻。
  */
 
 import { PartyPopper } from 'lucide-react'
-import { formatCountdown, useAnniversaryStatus } from '../hooks/useAnniversaryStatus.ts'
+import { formatCountdown, type AnniversaryStatus } from '../hooks/useAnniversaryStatus.ts'
 import { useI18n } from '../i18n/index.tsx'
 
-export function AnniversaryCountdown() {
+export function AnniversaryCountdown({ status }: { status: AnniversaryStatus }) {
   const { t } = useI18n()
-  const { decorationsEnabled, countingDown, justReached, remainingMs } =
-    useAnniversaryStatus()
+  const { decorationsEnabled, countingDown, justReached, remainingMs } = status
 
   if (!decorationsEnabled) return null
 

@@ -110,7 +110,7 @@ function DebugEffects() {
 }
 
 export default function Layout() {
-  const { justReached } = useAnniversaryStatus()
+  const anniversary = useAnniversaryStatus()
   const [bg, setBg] = useState('')
   const [bgFailed, setBgFailed] = useState(false)
   const [opacity, setOpacity] = useState(() => getSettings().bgOverlayOpacity ?? 78)
@@ -234,9 +234,9 @@ export default function Layout() {
       <DebugEffects />
       <PluginEventBridge />
       <GlobalDropInstaller />
-      <FestivalEffects celebrate={justReached} />
+      <FestivalEffects celebrate={anniversary.justReached} />
       <FestivalBanner />
-      <AnniversaryCountdown />
+      <AnniversaryCountdown status={anniversary} />
       {bg && renderBg && (
         <>
           {bgType === 'video' ? (
