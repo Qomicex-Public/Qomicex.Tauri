@@ -201,6 +201,18 @@ pub fn embedded_router() -> (SharedState, Router) {
     (state, router)
 }
 
+/// 嵌入宿主在 `embedded_router()` 之后调用：启动依赖 shutdown 的常驻服务
+/// （当前为同步调度器）。必须在 tokio 运行时内调用。
+pub fn spawn_background_services(
+    state: &SharedState,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        crate::services::sync::service::scheduler_loop(state.sync.clone(), state, shutdown).await;
+    })
+}
+
 async fn run_server_inner(capture_io: bool, install_panic_hook: bool) -> Result<(), String> {
     let mut startup = Startup::begin();
 
@@ -399,16 +411,7 @@ async fn run_server_inner(capture_io: bool, install_panic_hook: bool) -> Result<
     // 启动时先做一次 journal 自愈（回滚上次被强杀的写入），
     // 因此必须在 `app_ready` 之后、进程退出之前运行。
     {
-        let state = state.clone();
-        let sync_shutdown = shutdown_rx.clone();
-        let task = tokio::spawn(async move {
-            crate::services::sync::service::scheduler_loop(
-                state.sync.clone(),
-                state,
-                sync_shutdown,
-            )
-            .await;
-        });
+        let task = spawn_background_services(&state, shutdown_rx.clone());
         shutdown_guard.track(&task);
     }
 
