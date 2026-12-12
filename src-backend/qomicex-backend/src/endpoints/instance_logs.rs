@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::error::{ApiError, ApiResult};
+use crate::middleware::mobile_token::MobileToken;
 use crate::services::game_log::GameLogEntry;
 use crate::state::SharedState;
 use crate::util::origin::is_local_origin;
@@ -183,12 +184,18 @@ fn mpsc_stream(
 }
 
 /// GET /logs-view/{id} — 独立日志页（自包含 HTML，直连后端 SSE）。
-async fn log_view_page(AxumPath(instance_id): AxumPath<String>) -> ApiResult<Html<String>> {
+///
+/// 移动端该页面本身也受 token 保护：页面用 `?token=` 打开，内联脚本里的
+/// `EventSource` 必须带上同一个 token（`EventSource` 不能设置请求头）。
+async fn log_view_page(
+    token: Option<axum::Extension<MobileToken>>,
+    AxumPath(instance_id): AxumPath<String>,
+) -> ApiResult<Html<String>> {
     let id = instance_id.trim().to_string();
     if id.is_empty() {
         return Err(ApiError::bad_request("BAD_REQUEST", "instance id required"));
     }
-    let page = log_page_html(&id);
+    let page = log_page_html(&id, token.map(|axum::Extension(MobileToken(t))| t));
     Ok(Html(page))
 }
 
@@ -214,7 +221,10 @@ struct ExportLogsResponse {
 }
 
 /// 构建自包含的日志页 HTML。使用 `textContent` 渲染日志行以避免注入。
-fn log_page_html(instance_id: &str) -> String {
+///
+/// `token` 是中间件校验通过的值（本进程自己生成的随机串），仍按 JSON 字面量
+/// 转义后嵌进脚本，避免以后 token 形态变化时破坏 `<script>`。
+fn log_page_html(instance_id: &str, token: Option<String>) -> String {
     format!(
         r#"<!doctype html>
 <html lang="zh-CN">
@@ -251,6 +261,7 @@ fn log_page_html(instance_id: &str) -> String {
   <div id="log"></div>
 <script>
   var id = {id_json};
+  var token = {token_json};
   var logEl = document.getElementById('log');
   var statusEl = document.getElementById('status');
   function append(stream, ts, text) {{
@@ -261,7 +272,8 @@ fn log_page_html(instance_id: &str) -> String {
     requestAnimationFrame(function () {{ logEl.scrollTop = logEl.scrollHeight; }});
   }}
   function reset() {{ logEl.textContent = ''; }}
-  var es = new EventSource('/api/instance/' + encodeURIComponent(id) + '/logs/stream');
+  var es = new EventSource('/api/instance/' + encodeURIComponent(id) + '/logs/stream'
+    + (token ? '?token=' + encodeURIComponent(token) : ''));
   es.onopen = function () {{ statusEl.textContent = '● 已连接'; statusEl.className = 'status ok'; }};
   es.onmessage = function (e) {{
     try {{
@@ -282,6 +294,7 @@ fn log_page_html(instance_id: &str) -> String {
 </body>
 </html>"#,
         id_json = serde_json::to_string(instance_id).unwrap_or_else(|_| "\"\"".to_string()),
+        token_json = serde_json::to_string(&token).unwrap_or_else(|_| "null".to_string()),
     )
 }
 

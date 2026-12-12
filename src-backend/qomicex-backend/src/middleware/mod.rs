@@ -2,4 +2,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod error_log;
+pub mod mobile_token;
 pub mod not_found;
