@@ -20,8 +20,11 @@ mod test_support;
 mod util;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use state::{AppState, DEFAULT_PORT};
+use axum::Router;
+
+use state::{AppState, SharedState, DEFAULT_PORT};
 
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;
@@ -186,6 +189,28 @@ pub async fn run_server() {
 /// `Err` 返回，不退出宿主进程。
 pub async fn run_server_embedded() -> Result<(), String> {
     run_server_inner(false, false).await
+}
+
+/// 进程内嵌入入口（移动端 Tauri，见 ADR-146）：构建共享状态与完整路由，由宿主自行
+/// bind 与 serve，后端不接管进程级生命周期（panic hook、stdout 捕获、父进程看护）。
+///
+/// `AppState::build()` 会 spawn 日志转发与崩溃监控等常驻任务，必须在 tokio 运行时内调用。
+pub fn embedded_router() -> (SharedState, Router) {
+    let state: SharedState = Arc::new(AppState::build());
+    let router = app::build_router(state.clone());
+    (state, router)
+}
+
+/// 嵌入宿主在 `embedded_router()` 之后调用：启动依赖 shutdown 的常驻服务
+/// （当前为同步调度器）。必须在 tokio 运行时内调用。
+pub fn spawn_background_services(
+    state: &SharedState,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        crate::services::sync::service::scheduler_loop(state.sync.clone(), state, shutdown).await;
+    })
 }
 
 async fn run_server_inner(capture_io: bool, install_panic_hook: bool) -> Result<(), String> {
@@ -386,16 +411,7 @@ async fn run_server_inner(capture_io: bool, install_panic_hook: bool) -> Result<
     // 启动时先做一次 journal 自愈（回滚上次被强杀的写入），
     // 因此必须在 `app_ready` 之后、进程退出之前运行。
     {
-        let state = state.clone();
-        let sync_shutdown = shutdown_rx.clone();
-        let task = tokio::spawn(async move {
-            crate::services::sync::service::scheduler_loop(
-                state.sync.clone(),
-                state,
-                sync_shutdown,
-            )
-            .await;
-        });
+        let task = spawn_background_services(&state, shutdown_rx.clone());
         shutdown_guard.track(&task);
     }
 
@@ -446,5 +462,23 @@ mod startup_tests {
         });
         assert!(out.contains("event=app_ready"), "{out}");
         assert!(!out.contains("app_start_failed"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod embedded_router_tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    /// 嵌入路由不绑定端口也能把请求走完（#478 PR1）。
+    #[tokio::test]
+    async fn health_is_served_without_binding_a_port() {
+        let (_state, app) = super::embedded_router();
+        let response = app
+            .oneshot(Request::get("/api/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }
