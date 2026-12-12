@@ -177,11 +177,23 @@ export function FestivalEffects({ celebrate = false }: { celebrate?: boolean }) 
     function resize() {
       if (!canvas) return
       dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const prevW = width
+      const prevH = height
       width = window.innerWidth
       height = window.innerHeight
       canvas.width = Math.round(width * dpr)
       canvas.height = Math.round(height * dpr)
       ctx!.setTransform(dpr, 0, 0, dpr, 0, 0)
+      // 画布清空后旧粒子坐标落在新视口外会看不见：按比例重映射而不是重新播种，
+      // 保留原有飘落节奏（重新播种会让所有雪花瞬间回到顶部）。
+      if (prevW > 0 && prevH > 0) {
+        const sx = width / prevW
+        const sy = height / prevH
+        for (const f of flakes) {
+          f.x *= sx
+          f.y *= sy
+        }
+      }
     }
 
     function seedFlakes() {
@@ -416,6 +428,9 @@ export function FestivalEffects({ celebrate = false }: { celebrate?: boolean }) 
         s.festivalEffects !== false && id !== null && readMotion().enabled
       if (!enabled) {
         festivalId = null
+        // 特效已停用：同步清掉庆祝触发器，否则 celebrate 仍会往空池写粒子，
+        // 期间也没有 rAF 把它们画出来。
+        celebrateRef.current = null
         stop()
         return
       }
@@ -444,10 +459,11 @@ export function FestivalEffects({ celebrate = false }: { celebrate?: boolean }) 
     resize()
     sync()
     celebrateRef.current = () => {
-      if (document.hidden) return
+      // 特效层已停用（festivalId 为 null）时不播：没有 rAF 会画这些粒子。
+      if (document.hidden || !festivalId) return
       for (let i = 0; i < 9; i++) {
         window.setTimeout(() => {
-          if (document.hidden) return
+          if (document.hidden || !festivalId) return
           explode(
             width * (0.1 + Math.random() * 0.8),
             height * (0.12 + Math.random() * 0.4),

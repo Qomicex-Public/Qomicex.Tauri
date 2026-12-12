@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * 周年倒计时与装饰开关（标题栏徽标 / 侧边栏角标 / 倒计时共用）。
+ * 周年倒计时与装饰开关（顶部横幅 / 倒计时 / 祝福语共用）。
  *
  * 周年时刻固定为本地时间 2027-01-01T00:00:00（项目 2026-01-01 开始）。
  * 装饰统一跟随 `festivalEffects` 开关，避免与特效层两套判定。
@@ -38,8 +38,12 @@ export function useAnniversaryStatus(): AnniversaryStatus {
   const [remainingMs, setRemainingMs] = useState(
     () => ANNIVERSARY_AT.getTime() - Date.now(),
   )
-  /** 上一次采样时是否仍在未来；用于检测「未来 → 已过」的翻转。 */
-  const wasFutureRef = useRef(true)
+  /**
+   * 上一次采样时是否仍在未来；用于检测「未来 → 已过」的翻转。
+   *
+   * 初值按当前时刻判定：应用在周年时刻之后才启动时不应补播庆祝（那不是「刚过」）。
+   */
+  const wasFutureRef = useRef(ANNIVERSARY_AT.getTime() > Date.now())
   const [justReached, setJustReached] = useState(false)
 
   useEffect(() => {
@@ -56,10 +60,10 @@ export function useAnniversaryStatus(): AnniversaryStatus {
   const countingDown =
     remainingMs > 0 && remainingMs <= COUNTDOWN_WINDOW_MS
 
-  // 周年时刻前 30 秒起逐帧级刷新，保证归零瞬间的高光不迟到；此前只在倒计时窗口内
-  // 逐秒刷新，避免全年空转定时器。
+  // 只在倒计时窗口内逐秒刷新，避免全年空转定时器。justReached 置位后不再需要
+  // 定时器（祝福语常驻到会话结束），依赖它重建只是为了让归零那一刻的翻转被采样到。
   useEffect(() => {
-    if (!countingDown && !justReached) return
+    if (!countingDown) return
     const tick = () => {
       const next = ANNIVERSARY_AT.getTime() - Date.now()
       setRemainingMs(next)
@@ -68,9 +72,9 @@ export function useAnniversaryStatus(): AnniversaryStatus {
         setJustReached(true)
       }
     }
-    const interval = window.setInterval(tick, 1000)
+    const interval = window.setInterval(tick, 250)
     return () => window.clearInterval(interval)
-  }, [countingDown, justReached])
+  }, [countingDown])
 
   return {
     festivalId,
