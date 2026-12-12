@@ -12,6 +12,10 @@ edition = "2021"
 description = "Qomicex standalone HTTP backend (Rust rewrite of Qomicex.Launcher.Backend.Neo)"
 license = "GPL-3.0-or-later"
 
+[lib]
+name = "qomicex_backend"
+path = "src/lib.rs"
+
 [[bin]]
 name = "qomicex-backend"
 path = "src/main.rs"
