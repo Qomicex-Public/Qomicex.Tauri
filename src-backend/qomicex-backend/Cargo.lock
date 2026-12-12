@@ -4054,7 +4054,6 @@ dependencies = [
  "tokio-util",
  "toml 0.8.23",
  "uuid",
- "winreg 0.52.0",
  "zip",
 ]
 
@@ -4079,11 +4078,12 @@ dependencies = [
 [[package]]
 name = "qomicex-platform"
 version = "0.1.0"
-source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=47d324a6a77a32edf970d9c431292f6dba5688c3#47d324a6a77a32edf970d9c431292f6dba5688c3"
+source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=1c24699c3a654234ec4151ba5fa2f5e9fb1ce66b#1c24699c3a654234ec4151ba5fa2f5e9fb1ce66b"
 dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.19",
+ "winreg 0.52.0",
 ]
 
 [[package]]
