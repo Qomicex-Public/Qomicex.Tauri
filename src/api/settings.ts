@@ -78,6 +78,14 @@ export interface AppSettings {
   cardBorderWidth?: number
   /** 对话框透明度（0-100，100 = 不透明，默认 75）；所有组件材质通用 */
   dialogOpacity?: number
+  /** 节日主题：'auto' = 按日期自动（默认）；'off' = 全关；也可为某个节日 id（预览/调试） */
+  festivalTheme?: string
+  /** 节日特效层（雪花等）开关；缺失 = 开启（默认开），与配色解耦 */
+  festivalEffects?: boolean
+  /** 节日特效粒子密度（0-100，默认 50） */
+  festivalEffectsIntensity?: number
+  /** 已确认「节日主题会覆盖自定义配色」；缺失 = 未确认，首次命中时弹确认框 */
+  festivalOverrideConfirmed?: boolean
   /** 是否已完成首次启动初始化向导；false/缺失 = 显示向导 */
   initialized?: boolean
   /** 自动上报严重错误日志（崩溃类恶性 bug）；缺失 = 开启（默认开） */

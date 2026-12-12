@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "new-year",
+  "name": "元旦",
+  "type": "color",
+  "scheme": "dark",
+  "colors": {
+    "background": "235 30% 7%",
+    "foreground": "210 30% 95%",
+    "card": "235 26% 11%",
+    "card-foreground": "210 30% 95%",
+    "popover": "235 26% 11%",
+    "popover-foreground": "210 30% 95%",
+    "primary": "200 90% 60%",
+    "primary-foreground": "235 30% 7%",
+    "secondary": "235 20% 16%",
+    "secondary-foreground": "210 30% 95%",
+    "muted": "235 14% 20%",
+    "muted-foreground": "215 16% 62%",
+    "accent": "235 20% 16%",
+    "accent-foreground": "210 30% 95%",
+    "destructive": "0 84% 60%",
+    "destructive-foreground": "210 30% 95%",
+    "border": "235 16% 24%",
+    "input": "235 16% 24%",
+    "ring": "200 90% 60%"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "christmas",
+  "name": "圣诞",
+  "type": "color",
+  "scheme": "dark",
+  "colors": {
+    "background": "355 35% 8%",
+    "foreground": "30 30% 96%",
+    "card": "355 30% 12%",
+    "card-foreground": "30 30% 96%",
+    "popover": "355 30% 12%",
+    "popover-foreground": "30 30% 96%",
+    "primary": "140 62% 45%",
+    "primary-foreground": "30 30% 96%",
+    "secondary": "355 24% 17%",
+    "secondary-foreground": "30 30% 96%",
+    "muted": "355 16% 21%",
+    "muted-foreground": "20 14% 64%",
+    "accent": "355 24% 17%",
+    "accent-foreground": "30 30% 96%",
+    "destructive": "0 72% 55%",
+    "destructive-foreground": "30 30% 96%",
+    "border": "355 18% 25%",
+    "input": "355 18% 25%",
+    "ring": "140 62% 45%"
+  }
+}

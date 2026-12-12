@@ -47,6 +47,7 @@ import type { LangChoice } from '../i18n/lang.ts'
 import { cn } from '../lib/utils.ts'
 import { normalizeHex, THEME_COLOR_MODE_BACKGROUND } from '../lib/themeColor.ts'
 import { applySettingsToDom } from '../lib/applySettingsToDom.ts'
+import { FESTIVALS, nextFestival, resolveActiveFestival } from '../theme/festivals.ts'
 import { logError, logWarn } from '../lib/frontendLog.ts'
 import { MEDIA_PLAYBACK_SUPPORTED } from '../lib/mediaSupport.ts'
 import type { SystemInfo, JavaDownloadVendorInfo, DownloadTask } from '../types/index.ts'
@@ -98,12 +99,19 @@ const THEME_COLOR_PRESETS: { value: string; label: string }[] = [
   { value: '#f5c2e7', label: 'Pink' },
   { value: '#f9e2af', label: 'Yellow' },
 ]
+/** 主题预设（Catppuccin）。 */
 const THEME_PRESETS: { value: AppSettings['themePreset']; label: string }[] = [
   { value: 'latte', label: 'Catppuccin Latte' },
   { value: 'frappe', label: 'Catppuccin Frappé' },
   { value: 'macchiato', label: 'Catppuccin Macchiato' },
   { value: 'mocha', label: 'Catppuccin Mocha' },
 ]
+
+/** 节日预览里的日期格式（本地日期，`YYYY-MM-DD`）。 */
+function formatFestivalDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
 
 // 关于页 credits 数据 → i18n key 映射（credits.ts 数据对象保持中文，渲染处查表翻译）
 const SERVICE_DESC_KEYS: Record<string, string> = {
@@ -995,6 +1003,10 @@ export default function Settings() {
   }
 
   const validCount = runtimes.filter((j) => j.state === 'Valid').length
+
+  /** 节日预览：当前生效与下一次生效的节日（纯日期判定，不写 DOM）。 */
+  const activeFestivalId = resolveActiveFestival()
+  const upcomingFestival = nextFestival()
 
   const isWindows = !navigator.userAgent.includes('Mac') && !navigator.userAgent.includes('Linux')
   const isMacos = navigator.userAgent.includes('Mac')
@@ -2320,6 +2332,77 @@ export default function Settings() {
                         </Button>
                       </Tooltip>
                     </div>
+                  }
+                />
+              </SettingSection>
+
+              <SettingSection title={t('festival.title')} icon={<Palette className="h-4 w-4" />}>
+                <SettingRow
+                  label={t('festival.mode')}
+                  description={t('festival.modeDesc')}
+                  control={
+                    <Select
+                      value={settings.festivalTheme ?? 'auto'}
+                      onChange={(v) => update('festivalTheme', v as string)}
+                      className="w-56"
+                    >
+                      <SelectOption value="auto">{t('festival.modeAuto')}</SelectOption>
+                      <SelectOption value="off">{t('festival.modeOff')}</SelectOption>
+                      {FESTIVALS.map((f) => (
+                        <SelectOption key={f.id} value={f.id}>
+                          {t(`festival.names.${f.id}`)}
+                        </SelectOption>
+                      ))}
+                    </Select>
+                  }
+                />
+
+                <SettingRow
+                  label={t('festival.effects')}
+                  description={t('festival.effectsDesc')}
+                  control={
+                    <Switch
+                      checked={settings.festivalEffects !== false}
+                      onCheckedChange={(c) => update('festivalEffects', c === true)}
+                    />
+                  }
+                />
+
+                {settings.festivalEffects !== false && (
+                  <SettingRow
+                    label={t('festival.intensity')}
+                    control={
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={settings.festivalEffectsIntensity ?? 50}
+                          onChange={(e) => update('festivalEffectsIntensity', Number(e.target.value))}
+                          className="w-40"
+                        />
+                        <span className="w-10 text-right text-xs tabular-nums">
+                          {settings.festivalEffectsIntensity ?? 50}
+                        </span>
+                      </div>
+                    }
+                  />
+                )}
+
+                <SettingRow
+                  label={t('festival.preview')}
+                  control={
+                    <span className="text-xs text-muted-foreground">
+                      {activeFestivalId
+                        ? t(`festival.names.${activeFestivalId}`)
+                        : t('festival.previewNone')}
+                      {upcomingFestival && !activeFestivalId
+                        ? ` · ${t('festival.previewNext', {
+                            name: t(`festival.names.${upcomingFestival.id}`),
+                            date: formatFestivalDate(upcomingFestival.date),
+                          })}`
+                        : ''}
+                    </span>
                   }
                 />
               </SettingSection>

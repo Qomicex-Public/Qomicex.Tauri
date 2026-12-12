@@ -54,6 +54,7 @@ import { restoreSavedTheme } from './theme/index.ts'
 
 import { loadCustomRuntimes, scanRuntimes, getRuntimes, hasAnyRuntimes } from './stores/javaStore.ts'
 import { SplashScreen } from './components/SplashScreen.tsx'
+import { FestivalThemeController } from './components/FestivalThemeController.tsx'
 import { InitialSetupWizard } from './components/InitialSetupWizard.tsx'
 import { usePluginStore, collectInstalledPlugins, buildUpdatesMap } from './stores/pluginStore.ts'
 import { useUpdaterStore } from './stores/updaterStore.ts'
@@ -497,6 +498,7 @@ function AppContent() {
       <BrowserRouter>
         <RunningNotifyBridge />
         <TaskCompletionNotifier />
+        <FestivalThemeController />
         {/* 进度流等到后端就绪再连：冷启动时 IPC 通道尚未建立，失败后会每 1s 空转重连 */}
         {backendState === 'ready' && <ProgressStreamBridge />}
         {/* 外部唤起（qomicex-launcher:// 深链，issue #127）：须在 Router 内（用 navigate）

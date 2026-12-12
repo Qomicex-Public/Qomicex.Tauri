@@ -274,6 +274,19 @@ pub struct SettingsResponse {
     /// 对话框透明度（0-100，100 = 不透明）。所有组件材质通用；`None` = 前端默认 75。
     #[serde(default)]
     pub dialog_opacity: Option<i32>,
+    /// 节日主题：`"auto"` = 按日期自动；`"off"` = 全关；也可为某个节日 id（预览/调试）。
+    /// `None`/缺失 = `"auto"`。前端经 `document.documentElement[data-festival]` 应用。
+    #[serde(default)]
+    pub festival_theme: Option<String>,
+    /// 节日特效层（雪花等）开关。`None`/缺失 = 开启；与配色解耦，可单独关闭。
+    #[serde(default)]
+    pub festival_effects: Option<bool>,
+    /// 节日特效粒子密度（0-100）。`None`/缺失 = 前端默认 50。
+    #[serde(default)]
+    pub festival_effects_intensity: Option<i32>,
+    /// 用户已确认「节日主题会覆盖自定义配色」。`None`/缺失 = 未确认，首次命中时弹确认框。
+    #[serde(default)]
+    pub festival_override_confirmed: Option<bool>,
     /// 是否已完成首次启动初始化向导。`Some(false)` = 新安装待初始化；
     /// 老配置文件缺失该字段时在 [`load_settings`] 中视为已初始化（`Some(true)`），
     /// 避免老用户升级后被迫重走向导。
@@ -430,6 +443,10 @@ impl Default for SettingsResponse {
             card_border_color: None,
             card_border_width: None,
             dialog_opacity: None,
+            festival_theme: None,
+            festival_effects: None,
+            festival_effects_intensity: None,
+            festival_override_confirmed: None,
             initialized: Some(false),
             // 全新安装直接落地新默认值，标记为已迁移：这样用户之后主动选 15 会被尊重。
             download_timeout_migrated: Some(true),
@@ -461,6 +478,8 @@ pub const CF_FETCH_CONCURRENCY_RANGE: (i32, i32) = (1, 20);
 pub const CF_CACHE_TTL_SECONDS_RANGE: (i32, i32) = (0, 3600);
 /// 「下载超时」（秒）的取值范围：0 = 不设总超时；与前端 Settings 页面 min/max 一致。
 pub const DOWNLOAD_TIMEOUT_RANGE: (i32, i32) = (0, 120);
+/// 节日特效粒子密度（0-100）的取值范围：与前端 Settings 页面 min/max 一致。
+pub const FESTIVAL_EFFECTS_INTENSITY_RANGE: (i32, i32) = (0, 100);
 /// issue #133 之前的默认值。该值从未影响任何行为，仅用于识别「用户没动过这一项」。
 const LEGACY_DEFAULT_DOWNLOAD_TIMEOUT: i32 = 15;
 
@@ -481,6 +500,13 @@ impl SettingsResponse {
         // 否则会以负时长形式传入前端超时计算（issue #133）。
         let (lo, hi) = DOWNLOAD_TIMEOUT_RANGE;
         self.download_timeout = self.download_timeout.clamp(lo, hi);
+        // 特效密度直接决定粒子数量：越界值会让 Canvas 分配天文数字的粒子。
+        if let Some(v) = self.festival_effects_intensity.as_mut() {
+            *v = (*v).clamp(
+                FESTIVAL_EFFECTS_INTENSITY_RANGE.0,
+                FESTIVAL_EFFECTS_INTENSITY_RANGE.1,
+            );
+        }
     }
 
     /// 导出 CurseForge 拉取服务的配置。取值已按 [`Self::clamp_numeric_ranges`] 的

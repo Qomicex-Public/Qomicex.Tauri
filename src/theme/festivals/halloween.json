@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "halloween",
+  "name": "万圣节",
+  "type": "color",
+  "scheme": "dark",
+  "colors": {
+    "background": "268 35% 6%",
+    "foreground": "35 30% 95%",
+    "card": "268 30% 10%",
+    "card-foreground": "35 30% 95%",
+    "popover": "268 30% 10%",
+    "popover-foreground": "35 30% 95%",
+    "primary": "28 95% 55%",
+    "primary-foreground": "268 35% 6%",
+    "secondary": "268 22% 15%",
+    "secondary-foreground": "35 30% 95%",
+    "muted": "268 16% 19%",
+    "muted-foreground": "280 12% 63%",
+    "accent": "268 22% 15%",
+    "accent-foreground": "35 30% 95%",
+    "destructive": "0 84% 60%",
+    "destructive-foreground": "35 30% 95%",
+    "border": "268 18% 23%",
+    "input": "268 18% 23%",
+    "ring": "28 95% 55%"
+  }
+}
