@@ -29,6 +29,7 @@
     "test:game-window": "node scripts/test-game-window.mjs",
     "test:mod-deps": "node scripts/test-mod-dependencies.mjs",
     "test:plugin-theme-sync": "node scripts/test-plugin-theme-sync.mjs",
+    "test:festival-calendar": "node --experimental-strip-types src/theme/festival-selfcheck.ts",
     "test:plugin-sandbox-host": "node scripts/test-plugin-sandbox-host.mjs",
     "test:plugin-l4-registry": "node scripts/test-plugin-l4-registry.mjs",
     "test:plugin-l4-bridge-init": "node scripts/test-plugin-l4-bridge-init.mjs",
