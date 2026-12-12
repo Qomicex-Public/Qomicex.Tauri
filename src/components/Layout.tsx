@@ -19,6 +19,7 @@ import GlobalDropInstaller from './GlobalDropInstaller.tsx'
 import { FestivalEffects } from './FestivalEffects.tsx'
 import { FestivalBanner } from './FestivalBanner.tsx'
 import { AnniversaryCountdown } from './AnniversaryCountdown.tsx'
+import { useAnniversaryStatus } from '../hooks/useAnniversaryStatus.ts'
 import { useI18n } from '../i18n/index.tsx'
 import { setThemeBackground } from '../lib/themeColor.ts'
 import { applyScrollContainment } from '@qomicex/plugin-ui'
@@ -109,6 +110,7 @@ function DebugEffects() {
 }
 
 export default function Layout() {
+  const { justReached } = useAnniversaryStatus()
   const [bg, setBg] = useState('')
   const [bgFailed, setBgFailed] = useState(false)
   const [opacity, setOpacity] = useState(() => getSettings().bgOverlayOpacity ?? 78)
@@ -232,7 +234,7 @@ export default function Layout() {
       <DebugEffects />
       <PluginEventBridge />
       <GlobalDropInstaller />
-      <FestivalEffects />
+      <FestivalEffects celebrate={justReached} />
       <FestivalBanner />
       <AnniversaryCountdown />
       {bg && renderBg && (

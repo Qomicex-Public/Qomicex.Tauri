@@ -13,9 +13,30 @@ import { useI18n } from '../i18n/index.tsx'
 
 export function AnniversaryCountdown() {
   const { t } = useI18n()
-  const { decorationsEnabled, countingDown, remainingMs } = useAnniversaryStatus()
+  const { decorationsEnabled, countingDown, justReached, remainingMs } =
+    useAnniversaryStatus()
 
-  if (!decorationsEnabled || !countingDown) return null
+  if (!decorationsEnabled) return null
+
+  // 归零后保留祝福语，直到用户重启或节日结束。
+  if (justReached) {
+    return (
+      <div
+        className="pointer-events-none fixed inset-x-0 top-12 z-[7] flex justify-center"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="flex items-center gap-2 rounded-full border border-primary/40 bg-primary/15 px-5 py-2 shadow-lg backdrop-blur-sm">
+          <PartyPopper className="h-5 w-5 text-primary" />
+          <span className="text-base font-semibold text-primary">
+            {t('festival.anniversaryTitle')}
+          </span>
+        </div>
+      </div>
+    )
+  }
+
+  if (!countingDown) return null
 
   return (
     <div

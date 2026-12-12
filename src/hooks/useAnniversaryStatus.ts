@@ -8,7 +8,7 @@
  * 装饰统一跟随 `festivalEffects` 开关，避免与特效层两套判定。
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getSettings, onSettingsChange } from '../api/settings.ts'
 import { resolveFestivalPreference } from '../theme/festival-apply.ts'
 import type { FestivalId } from '../theme/festivals.ts'
@@ -28,6 +28,8 @@ export interface AnniversaryStatus {
   countingDown: boolean
   /** 距周年时刻的毫秒数；已过则为 0。 */
   remainingMs: number
+  /** 周年时刻刚过（本次会话内观察到归零）：触发庆祝高光。 */
+  justReached: boolean
 }
 
 export function useAnniversaryStatus(): AnniversaryStatus {
@@ -36,6 +38,9 @@ export function useAnniversaryStatus(): AnniversaryStatus {
   const [remainingMs, setRemainingMs] = useState(
     () => ANNIVERSARY_AT.getTime() - Date.now(),
   )
+  /** 上一次采样时是否仍在未来；用于检测「未来 → 已过」的翻转。 */
+  const wasFutureRef = useRef(true)
+  const [justReached, setJustReached] = useState(false)
 
   useEffect(() => {
     function sync() {
@@ -51,20 +56,28 @@ export function useAnniversaryStatus(): AnniversaryStatus {
   const countingDown =
     remainingMs > 0 && remainingMs <= COUNTDOWN_WINDOW_MS
 
-  // 只在倒计时窗口内逐秒刷新，避免全年空转一个定时器。
+  // 周年时刻前 30 秒起逐帧级刷新，保证归零瞬间的高光不迟到；此前只在倒计时窗口内
+  // 逐秒刷新，避免全年空转定时器。
   useEffect(() => {
-    if (!countingDown) return
-    const timer = window.setInterval(() => {
-      setRemainingMs(ANNIVERSARY_AT.getTime() - Date.now())
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [countingDown])
+    if (!countingDown && !justReached) return
+    const tick = () => {
+      const next = ANNIVERSARY_AT.getTime() - Date.now()
+      setRemainingMs(next)
+      if (wasFutureRef.current && next <= 0) {
+        wasFutureRef.current = false
+        setJustReached(true)
+      }
+    }
+    const interval = window.setInterval(tick, 1000)
+    return () => window.clearInterval(interval)
+  }, [countingDown, justReached])
 
   return {
     festivalId,
     decorationsEnabled,
     countingDown,
     remainingMs: Math.max(0, remainingMs),
+    justReached,
   }
 }
 
