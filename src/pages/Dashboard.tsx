@@ -16,6 +16,7 @@ import type { WidgetId, WidgetLayoutItem } from './dashboard/context.tsx'
 import { WidgetGrid, type WidgetEntry } from './dashboard/WidgetGrid.tsx'
 import { WatermarkWidget, AccountWidget, InstanceWidget, AnnouncementWidget } from './dashboard/widgets.tsx'
 import { CustomWidget } from './dashboard/custom/CustomWidget.tsx'
+import { AnniversaryCard } from './dashboard/AnniversaryCard.tsx'
 import { useCustomWidgetStore } from './dashboard/custom/store.ts'
 
 function DashboardContent() {
@@ -86,6 +87,7 @@ function DashboardContent() {
 
   return (
     <>
+      <AnniversaryCard />
       <div className="mb-2 flex justify-end">
         {!editing && (
           <button

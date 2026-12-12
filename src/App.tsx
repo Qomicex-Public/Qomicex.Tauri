@@ -16,6 +16,7 @@ import ResourceCenter from './pages/ResourceCenter.tsx'
 import ResourceDetailPage from './pages/ResourceDetail.tsx'
 import Connect from './pages/Connect.tsx'
 import Settings from './pages/Settings.tsx'
+import YearInReview from './pages/YearInReview.tsx'
 import RunningInstances from './pages/RunningInstances.tsx'
 import PluginPage from './pages/PluginPage.tsx'
 import PluginWebviewPage from './pages/PluginWebviewPage.tsx'
@@ -524,6 +525,7 @@ function AppContent() {
                   <Route path="/resource-center/:resourceId" element={<ResourceDetailPage />} />
                   <Route path="/connect" element={<Connect />} />
                   <Route path="/settings" element={<Settings />} />
+                  <Route path="/year-in-review" element={<YearInReview />} />
                   <Route path="/running" element={<RunningInstances />} />
                   <Route path="/log-analysis" element={<LogAnalysis />} />
                   <Route path="/plugins/p/:pluginId" element={<PluginPage />} />
