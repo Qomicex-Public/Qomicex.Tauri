@@ -8,7 +8,7 @@
 //! 无法设置请求头）。
 
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -28,7 +28,14 @@ pub async fn require_token(State(token): State<String>, mut req: Request, next: 
         .get(TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned)
-        .or_else(|| req.uri().query().and_then(|q| query_param(q, TOKEN_QUERY)));
+        .or_else(|| {
+            // query token 只允许 GET（SSE / <img> / <a>）；写操作必须走 Header。
+            if req.method() == Method::GET {
+                req.uri().query().and_then(|q| query_param(q, TOKEN_QUERY))
+            } else {
+                None
+            }
+        });
     match provided {
         Some(provided) if constant_time_eq(provided.as_bytes(), token.as_bytes()) => {
             req.extensions_mut().insert(MobileToken(provided));

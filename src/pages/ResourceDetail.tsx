@@ -469,7 +469,7 @@ export default function ResourceDetailPage() {
   }, [source, resourceId, category, instance, detail, notify, t, prompt])
 
   const handleFtbExportJson = useCallback(async (versionId: string, versionName: string) => {
-    const exportUrl = apiUrl(`/api/resources/ftb/${resourceId}/export?versionId=${encodeURIComponent(versionId)}`)
+    const exportUrl = apiUrl(`/resources/ftb/${resourceId}/export?versionId=${encodeURIComponent(versionId)}`)
     const fileName = `${detail?.title || 'modpack'}-${versionName}.json`
     try {
       const targetPath = await save({ defaultPath: fileName })
