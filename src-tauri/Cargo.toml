@@ -50,10 +50,13 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_Graphics_Gdi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -79,8 +82,5 @@ semver = "1"
 
 # 移动端进程内后端（ADR-146）：不打包 connector，也用不着 sidecar 专用依赖。
 [target.'cfg(target_os = "android")'.dependencies]
-# TODO(#535): Android 必须保留联机；这里暂时剥离 connector 只是因为 Tauri 的
-# wasmtime 锁与 easytier 依赖冲突（rand 0.8.8 被 yank、serde/async-trait 版本）。
-# PR3 出 APK 前必须解决并改回默认 feature，不能把无联机版本发出去。
-qomicex-backend = { path = "../src-backend/qomicex-backend", default-features = false }
+qomicex-backend = { path = "../src-backend/qomicex-backend" }
 uuid = { version = "1", features = ["v4"] }
