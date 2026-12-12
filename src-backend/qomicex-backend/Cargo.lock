@@ -4078,7 +4078,7 @@ dependencies = [
 [[package]]
 name = "qomicex-platform"
 version = "0.1.0"
-source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=1c24699c3a654234ec4151ba5fa2f5e9fb1ce66b#1c24699c3a654234ec4151ba5fa2f5e9fb1ce66b"
+source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=7f105b268c2f084cdb2180f0d27d96e1a92fe738#7f105b268c2f084cdb2180f0d27d96e1a92fe738"
 dependencies = [
  "serde",
  "serde_json",
