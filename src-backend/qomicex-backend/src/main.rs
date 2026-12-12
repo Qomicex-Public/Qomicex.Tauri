@@ -175,6 +175,9 @@ async fn main() {
     crate::services::trace::ensure_sinks();
     init_tracing();
     crate::services::trace::start_io_capture();
+    // 活动日志目录解析与保留轮转：解析数据目录会读 env + bootstrap 文件，
+    // 只在启动时做一次，不放进写入热路径。
+    crate::services::activity_log::init();
 
     startup.stage("state");
     let state = AppState::build();

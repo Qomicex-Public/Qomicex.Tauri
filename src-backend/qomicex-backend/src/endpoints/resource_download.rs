@@ -165,6 +165,28 @@ fn extract_intents() -> &'static Mutex<HashMap<TaskId, ExtractIntent>> {
     INTENTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 年度统计用的资源类目登记：`task_id -> cat`。
+///
+/// `DownloadTask` 不带资源类型，而类目只在 `start` 的请求上下文里已知（`req.category`
+/// 归一后的 `cat`），故入队时登记、由 `ensure_watcher` 的 `Completed` 分支取走。
+/// `/download-to` 无 `category` 字段，无法可靠归类，不登记即不计入。
+fn stat_categories() -> &'static Mutex<HashMap<TaskId, String>> {
+    static CATEGORIES: OnceLock<Mutex<HashMap<TaskId, String>>> = OnceLock::new();
+    CATEGORIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 资源类目 → 年度统计的 `kind`。
+fn stat_kind(cat: &str) -> &'static str {
+    match cat {
+        "resourcepacks" => "resourcepack",
+        "shaderpacks" => "shaderpack",
+        "datapacks" => "datapack",
+        "saves" => "save",
+        "screenshots" => "screenshot",
+        _ => "mod",
+    }
+}
+
 /// 解压意图的两种形态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExtractIntent {
@@ -383,6 +405,11 @@ fn ensure_watcher(manager: Arc<DownloadManager>, generation: u64) {
                         // 这里必须在上面的快照更新之前抢走 Completed，否则会先被写成
                         // completed，解压失败也来不及反映。
                         if state == TaskState::Completed {
+                            // 必须在取解压意图之前计数：saves 类目走 spawn_extract 后
+                            // `continue` 跳过快照更新，写在其后会永远不计数。
+                            if let Some(cat) = stat_categories().lock().unwrap().remove(&id) {
+                                crate::services::activity_log::record_download(stat_kind(&cat), 1);
+                            }
                             let intent = extract_intents().lock().unwrap().remove(&id);
                             if let Some(intent) = intent {
                                 // 进入解压前先把快照收到「下载 100%、速度 0」：下载已
@@ -406,6 +433,7 @@ fn ensure_watcher(manager: Arc<DownloadManager>, generation: u64) {
                             // 任务滞留在 map 里（这些 id 虽然不会复用，但残留会一直占用
                             // 内存，且语义上是「永远不会执行的意图」）。
                             extract_intents().lock().unwrap().remove(&id);
+                            stat_categories().lock().unwrap().remove(&id);
                         }
                         let status = status_of(state).to_string();
                         let error = if state == TaskState::Failed {
@@ -608,6 +636,10 @@ async fn start(
     };
 
     let file_name = req.file_name.clone();
+    stat_categories()
+        .lock()
+        .unwrap()
+        .insert(id, cat.to_string());
     {
         let mut reg = task_registry().lock().unwrap();
         prune_terminal_snapshots(&mut reg);

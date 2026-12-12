@@ -84,7 +84,7 @@ async fn reconcile(tracker: &LaunchTracker, instances: &InstanceService) {
             },
         );
         if accepted {
-            settle_play_time(instances, &instance_id, ps.started_at);
+            settle_play_time(instances, &instance_id, ps.started_at, "normal");
             tracing::warn!(
                 instance = %instance_id,
                 pid = ps.process_id,
@@ -184,7 +184,12 @@ async fn handle_exit(
         return;
     }
 
-    settle_play_time(instances, &instance_id, ps.started_at);
+    settle_play_time(
+        instances,
+        &instance_id,
+        ps.started_at,
+        if crashed { "crash" } else { "normal" },
+    );
     tracing::info!(
         instance = %instance_id,
         code,
@@ -195,11 +200,35 @@ async fn handle_exit(
 }
 
 /// 结算游玩时长（对应 C# WaitForExit 后的 PlayTime 累加）；兜底路径复用。
-pub fn settle_play_time(instances: &InstanceService, instance_id: &str, started_at: DateTime<Utc>) {
-    let elapsed = (Utc::now() - started_at).num_minutes().max(1);
+///
+/// `exit_kind` 由调用方给出：三个调用点的退出语义不同（reconcile 拿不到真实退出码、
+/// handle_exit 有进程退出码、进度查询兜底是事件总线失效），本函数无从推断。
+pub fn settle_play_time(
+    instances: &InstanceService,
+    instance_id: &str,
+    started_at: DateTime<Utc>,
+    exit_kind: &str,
+) {
+    let now = Utc::now();
+    let elapsed = (now - started_at).num_minutes().max(1);
     if let Some(mut updated) = instances.get_by_id(instance_id) {
         updated.play_time += elapsed;
-        updated.last_played = Some(Utc::now().to_rfc3339());
+        updated.last_played = Some(now.to_rfc3339());
+        crate::services::activity_log::record_session(
+            &crate::services::activity_log::SessionRecord {
+                started_at: started_at.to_rfc3339(),
+                ended_at: now.to_rfc3339(),
+                instance_id: instance_id.to_string(),
+                instance_name: updated.name.clone(),
+                game_version: updated.game_version.clone(),
+                loader: updated.loader.clone(),
+                loader_version: updated.loader_version.clone(),
+                modpack_name: updated.modpack_name.clone(),
+                launch_via: crate::services::activity_log::take_launch_via(instance_id),
+                exit_kind: exit_kind.to_string(),
+                duration_sec: (now - started_at).num_seconds().max(0),
+            },
+        );
         if let Err(e) = instances.update(instance_id, updated) {
             tracing::warn!(error = %e, "结算游玩时长后写实例配置失败");
         }

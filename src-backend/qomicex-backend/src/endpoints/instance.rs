@@ -1333,6 +1333,7 @@ async fn launch_instance(
                     },
                 );
                 tracker.track(&instance_id, pid);
+                crate::services::activity_log::mark_launch_via(&instance_id, "instance");
                 game_log.register(&instance_id, pid);
                 tracker.set_progress(
                     &instance_id,
@@ -1423,6 +1424,7 @@ async fn launch_progress(
                     &state.instance,
                     &instance_id,
                     ps.started_at,
+                    "normal",
                 );
                 return Ok(Json(LaunchProgress {
                     stage: "completed".to_string(),

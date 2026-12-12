@@ -799,6 +799,12 @@ impl InstallTracker {
                         f.current_file.clear();
                         f.finish_steps(true);
                     });
+                    // 年度统计的实例数：一次 install / modpack 完成 = 新增一个实例。
+                    // modpack-update 是更新已有实例、resource 已由资源下载按类目计入，
+                    // 两者都不记，否则重复计数。
+                    if matches!(kind_owned.as_str(), "install" | "modpack") {
+                        crate::services::activity_log::record_download("instance", 1);
+                    }
                     tracing::info!(instance = %id_owned, kind = %kind_owned, "install: completed");
                 }
                 _ => {

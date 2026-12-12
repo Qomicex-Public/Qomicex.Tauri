@@ -1097,6 +1097,7 @@ async fn host_instance(
                     return;
                 }
                 tracker.track(&starting_id, pid);
+                crate::services::activity_log::mark_launch_via(&starting_id, "connector");
                 crate::services::hardware::apply_priority(
                     pid,
                     instance_clone.process_priority.as_deref(),

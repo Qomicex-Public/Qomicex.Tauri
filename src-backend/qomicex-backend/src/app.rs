@@ -51,6 +51,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(endpoints::sync::router())
         .merge(endpoints::world_view::router())
         .merge(endpoints::widgets::router())
+        .merge(endpoints::year_review::router())
         .route("/ping", get(|| async { "pong" })); // 通用存活探针
 
     let app = Router::new()
