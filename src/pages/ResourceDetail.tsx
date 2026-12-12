@@ -23,7 +23,7 @@ import { Badge } from '../components/ui'
 import { Tooltip } from '../components/ui'
 import { useMessageBox } from '../components/ui'
 import { Skeleton } from '../components/ui'
-import { get, post, API_BASE, ApiError } from '../api/client.ts'
+import { get, post, apiUrl, ApiError } from '../api/client.ts'
 import { getResourceDetail, getResourceVersionDownloads, getResourceVersions, getResourceDependencies, startCurseForgeVersionFetch, getCurseForgeVersionFetchProgress, getCurseForgeVersionFetchResult } from '../api/resource.ts'
 import { lookupChineseEntry } from '../api/mcmod.ts'
 import type { McmodLookupResult } from '../api/mcmod.ts'
@@ -469,7 +469,7 @@ export default function ResourceDetailPage() {
   }, [source, resourceId, category, instance, detail, notify, t, prompt])
 
   const handleFtbExportJson = useCallback(async (versionId: string, versionName: string) => {
-    const exportUrl = `${API_BASE}/api/resources/ftb/${resourceId}/export?versionId=${encodeURIComponent(versionId)}`
+    const exportUrl = apiUrl(`/resources/ftb/${resourceId}/export?versionId=${encodeURIComponent(versionId)}`)
     const fileName = `${detail?.title || 'modpack'}-${versionName}.json`
     try {
       const targetPath = await save({ defaultPath: fileName })

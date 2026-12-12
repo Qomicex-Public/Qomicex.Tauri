@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { API_BASE } from './client.ts'
+import { apiFetch, apiUrl } from './client.ts'
 import type { WorldInfo, WorldBlockInfo } from '../types/index.ts'
 
 /**
@@ -24,11 +24,11 @@ export function openWorld(
  */
 export async function closeWorld(instanceId: string, key?: string): Promise<void> {
   const suffix = key ? `?key=${encodeURIComponent(key)}` : ''
-  await fetch(`${API_BASE}/instance/${instanceId}/world/close${suffix}`, { method: 'POST' })
+  await apiFetch(`/instance/${instanceId}/world/close${suffix}`, { method: 'POST' })
 }
 
 async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await apiFetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -100,7 +100,9 @@ export function tileUrlTemplate(
   const f = `water=${flags.water ? 1 : 0}&shade=${flags.shading ? 1 : 0}&alt=${
     flags.altitude ? 1 : 0
   }`
-  return `${API_BASE}/instance/${instanceId}/world/tile/${key}/${dim}/{z}/{x}/{y}?ymax=${yPart}&${f}`
+  return apiUrl(
+    `/instance/${instanceId}/world/tile/${key}/${dim}/{z}/{x}/{y}?ymax=${yPart}&${f}`,
+  )
 }
 
 
@@ -121,7 +123,7 @@ export async function probeBlock(
   const yPart = ymax >= maxY ? '4294967295' : String(ymax)
   const path =
     `/instance/${instanceId}/world/probe/${key}/${dim}/${x}/${z}?ymax=${yPart}`
-  const res = await fetch(`${API_BASE}${path}`)
+  const res = await apiFetch(path)
   if (!res.ok) throw new WorldApiError('WORLD_PROBE_FAILED', `探测失败 (${res.status})`, res.status)
   return (await res.json()) as WorldBlockInfo
 }

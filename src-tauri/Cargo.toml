@@ -27,7 +27,7 @@ tauri-plugin-process = "2"
 # Windows/Linux 上深链是「新进程带 URL 参数启动」，没有单实例就只会多开一个窗口。
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
-rfd = { version = "0.16", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "tokio"] }
 serde = { version = "1", features = ["derive"] }
 log = { version = "0.4", features = ["std"] }
 serde_json = "1"
@@ -50,10 +50,13 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_Graphics_Gdi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -77,3 +80,7 @@ windows-core = "0.61"
 [dev-dependencies]
 semver = "1"
 
+# 移动端进程内后端（ADR-146）：不打包 connector，也用不着 sidecar 专用依赖。
+[target.'cfg(target_os = "android")'.dependencies]
+qomicex-backend = { path = "../src-backend/qomicex-backend" }
+uuid = { version = "1", features = ["v4"] }

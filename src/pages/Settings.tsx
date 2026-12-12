@@ -59,7 +59,7 @@ import {
 import { getRuntimes, addRuntime, removeRuntime, scanRuntimes, loadCustomRuntimes, useJavaRuntimes } from '../stores/javaStore.ts'
 import { addTask } from '../stores/downloadStore.ts'
 import { getSystemInfo } from '../api/system.ts'
-import { ApiError, get, API_BASE } from '../api/client.ts'
+import { ApiError, get, apiFetch, apiUrl } from '../api/client.ts'
 import { invoke } from '@tauri-apps/api/core'
 import { openUrl, revealItemInDir, openPath } from '@tauri-apps/plugin-opener'
 import { DEFAULT_SETTINGS, saveSettings as apiSaveSettings, loadSettings as apiLoadSettings, getSettings, clearCache, clearCurseForgeCache, clearNeoForgeCache, clearFtbCache, clearModsListCache, clearModUpdatesCache, clearModpackTemp, getCacheStats, setDataDir, getSystemFonts } from '../api/settings.ts'
@@ -1088,7 +1088,7 @@ export default function Settings() {
 
   async function handleOpenBackgrounds() {
     try {
-      await fetch(`${API_BASE}/settings/open-backgrounds`, { method: 'POST' })
+      await apiFetch('/settings/open-backgrounds', { method: 'POST' })
     } catch (e) {
       // 用户点了按钮却没有任何反应；复用 dialogs.common.openFailed，不新增翻译 key。
       notify(t('dialogs.common.openFailed'), 'error')
@@ -2577,7 +2577,7 @@ export default function Settings() {
                         >
                           <BackgroundPreview
                             name={name}
-                            url={`${API_BASE}/settings/backgrounds/${encodeURIComponent(name)}`}
+                            url={apiUrl(`/settings/backgrounds/${encodeURIComponent(name)}`)}
                             generation={backgroundsGeneration}
                             index={index}
                             className="h-full w-full object-cover transition-opacity group-hover:opacity-80"

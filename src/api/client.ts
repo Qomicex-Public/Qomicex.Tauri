@@ -3,9 +3,41 @@
 
 export let API_BASE = 'http://127.0.0.1:5000/api'
 
-/** IPC 探测成功后由 initApiTransport 调用；ESM live binding 对全部导入方生效 */
-export function setApiBase(base: string) {
+let apiToken: string | null = null
+
+/**
+ * IPC 探测成功后由 initApiTransport 调用；ESM live binding 对全部导入方生效。
+ *
+ * 移动端（ADR-146）后端在进程内、带 token：`setApiBase(base, token)` 之后
+ * `request()` 注入请求头，`apiUrl()` 给浏览器原生请求补 query token。
+ */
+export function setApiBase(base: string, token?: string) {
   API_BASE = base
+  apiToken = token ?? null
+}
+
+/** 当前传输 token（桌面 / 浏览器调试为 null）。 */
+export function getApiToken(): string | null {
+  return apiToken
+}
+
+/**
+ * 浏览器原生请求（`<img src>` / `EventSource` / `<a href>` / iframe）用：
+ * 这类请求无法设置请求头，只能把 token 拼进 query。
+ */
+export function apiUrl(path: string): string {
+  const url = `${API_BASE}${path}`
+  if (!apiToken) return url
+  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(apiToken)}`
+}
+
+/** 需要自己 `fetch`（二进制 / 表单 / keepalive）时用：按 header 注入 token。 */
+export function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const url = `${API_BASE}${path}`
+  if (!apiToken) return fetch(url, init)
+  const headers = new Headers(init?.headers)
+  headers.set('X-QML-Token', apiToken)
+  return fetch(url, { ...init, headers })
 }
 
 /**
@@ -150,7 +182,11 @@ async function request<T>(path: string, options?: RequestOptions): Promise<T> {
   let res: Response
   try {
     res = await fetch(url, {
-      headers: { 'Content-Type': 'application/json', ...options?.headers },
+      headers: {
+        'Content-Type': 'application/json',
+        ...options?.headers,
+        ...(apiToken ? { 'X-QML-Token': apiToken } : {}),
+      },
       signal: controller.signal,
       ...init,
     })

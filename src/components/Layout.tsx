@@ -8,7 +8,7 @@ import { TitleBar } from './TitleBar.tsx'
 import ScrollToTop from './ScrollToTop.tsx'
 import { getSettings, saveSettings, onSettingsChange } from '../api/settings.ts'
 import { applySettingsToDom } from '../lib/applySettingsToDom.ts'
-import { get, API_BASE } from '../api/client.ts'
+import { get, apiUrl } from '../api/client.ts'
 import { useMessageBox } from './ui'
 import { DebugProvider, useDebug } from './DebugContext.tsx'
 import LogOverlay from './LogOverlay.tsx'
@@ -150,7 +150,7 @@ export default function Layout() {
       }
     }
     if (seq !== bgResolveRef.current) return
-    const url = filename ? `${API_BASE}/settings/backgrounds/${encodeURIComponent(filename)}` : ''
+    const url = filename ? apiUrl(`/settings/backgrounds/${encodeURIComponent(filename)}`) : ''
     setBg(url)
     setBgFailed(false)
     setThemeBackground(url)

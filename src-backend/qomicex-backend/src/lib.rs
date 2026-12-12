@@ -26,6 +26,10 @@ use axum::Router;
 
 use state::{AppState, SharedState, DEFAULT_PORT};
 
+/// 移动宿主（ADR-146）用 `qomicex_backend::axum::serve` 自己 bind 与服务；
+/// 重导出避免宿主再引入一份可能版本不同的 axum。
+pub use axum;
+
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     // 默认只开 info 级业务日志；tower_http 请求日志已由 TraceLayer 按 >=400 过滤，
@@ -198,6 +202,14 @@ pub async fn run_server_embedded() -> Result<(), String> {
 pub fn embedded_router() -> (SharedState, Router) {
     let state: SharedState = Arc::new(AppState::build());
     let router = app::build_router(state.clone());
+    (state, router)
+}
+
+/// 移动端进程内嵌入入口（ADR-146）：路由用 CORS 白名单 + `token` 校验包住，
+/// 其余与 [`embedded_router`] 相同。token 由宿主生成并交给前端，不从环境变量读。
+pub fn embedded_router_with_token(token: String) -> (SharedState, Router) {
+    let state: SharedState = Arc::new(AppState::build());
+    let router = app::mobile_router(state.clone(), token);
     (state, router)
 }
 
@@ -471,6 +483,8 @@ mod embedded_router_tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
+    const TEST_TOKEN: &str = "test-token";
+
     /// 嵌入路由不绑定端口也能把请求走完（#478 PR1）。
     #[tokio::test]
     async fn health_is_served_without_binding_a_port() {
@@ -480,5 +494,145 @@ mod embedded_router_tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    /// 移动端路由：header token 与 query token 都放行，缺失/错误都 401（#478 PR2）。
+    #[tokio::test]
+    async fn mobile_router_requires_the_token() {
+        let (_state, app) = super::embedded_router_with_token(TEST_TOKEN.to_string());
+        let status = |builder: Request<Body>| {
+            let app = app.clone();
+            async move { app.oneshot(builder).await.unwrap().status() }
+        };
+
+        assert_eq!(
+            status(
+                Request::get("/api/health")
+                    .header("x-qml-token", TEST_TOKEN)
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(
+                Request::get(format!("/api/health?token={TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(Request::get("/api/health").body(Body::empty()).unwrap()).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status(
+                Request::get("/api/health")
+                    .header("x-qml-token", "wrong")
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        // 401 也必须带 CORS 头，否则移动端 WebView 读不到状态码。
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/api/health")
+                    .header("origin", "http://tauri.localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("http://tauri.localhost")
+        );
+    }
+
+    /// CORS 预检（无 token）必须放行并回白名单头；日志页把 token 带进 EventSource。
+    #[tokio::test]
+    async fn mobile_router_preflight_and_log_page_carry_the_token() {
+        let (_state, app) = super::embedded_router_with_token(TEST_TOKEN.to_string());
+
+        let preflight = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/api/health")
+                    .header("origin", "http://tauri.localhost")
+                    .header("access-control-request-method", "GET")
+                    .header("access-control-request-headers", "x-qml-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), StatusCode::OK);
+        let allowed_headers = preflight
+            .headers()
+            .get("access-control-allow-headers")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(allowed_headers.contains("x-qml-token"), "{allowed_headers}");
+
+        let page = app
+            .oneshot(
+                Request::get(format!("/logs-view/demo?token={TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let html = axum::body::to_bytes(page.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&html);
+        assert!(
+            html.contains(&format!("var token = \"{TEST_TOKEN}\"")),
+            "日志页必须把 token 传给 EventSource: {html}"
+        );
+    }
+
+    /// 真实 TCP 上跑一遍（等价 Tauri 宿主的 bind + serve 路径）。
+    #[tokio::test]
+    async fn mobile_router_serves_over_real_tcp() {
+        let (_state, app) = super::embedded_router_with_token(TEST_TOKEN.to_string());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("axum server error");
+        });
+
+        let client = reqwest::Client::new();
+        let ok = client
+            .get(format!("http://{addr}/api/health"))
+            .header("x-qml-token", TEST_TOKEN)
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(ok.status(), 200);
+        let unauthorized = client
+            .get(format!("http://{addr}/api/health"))
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(unauthorized.status(), 401);
+
+        server.abort();
     }
 }

@@ -16,7 +16,7 @@ import { usePluginStore, collectInstalledPlugins, buildUpdatesMap } from '../sto
 import type { PluginInfo } from '../plugins/types.ts'
 import { PluginPermissionPanel } from './PluginPermissionPanel.tsx'
 import { setPluginState as apiSetPluginState, rollbackPlugin } from '../api/plugins.ts'
-import { API_BASE } from '../api/client.ts'
+import { apiFetch } from '../api/client.ts'
 import { uploadFile } from '../api/ipc.ts'
 import { checkStoreUpdates, installStorePlugin, type StoreUpdateEntry } from '../api/pluginStore.ts'
 
@@ -60,7 +60,7 @@ export default function PluginStoreManage() {
       if (!(await msgConfirm(t('settings.plugins.uninstallConfirm')))) return
       deactivatePlugin(id)
       try {
-        const res = await fetch(`${API_BASE}/plugins/${id}`, { method: 'DELETE' })
+        const res = await apiFetch(`/plugins/${id}`, { method: 'DELETE' })
         if (!res.ok) throw new Error('Uninstall failed')
         setUpdates((prev) => {
           const next = { ...prev }

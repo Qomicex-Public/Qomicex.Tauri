@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { get, post, put, del, API_BASE, ApiError } from './client.ts'
+import { get, post, put, del, apiFetch, ApiError } from './client.ts'
 import { uploadFile } from './ipc.ts'
 import { MODPACK_REQUEST_TIMEOUT_MS } from './drop-install.ts'
 import { hookable } from '../plugins/hookable.ts'
@@ -215,7 +215,7 @@ export async function setGameSetting(id: string, name: string, value: string): P
 }
 
 export async function exportDiagnostics(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/instance/${id}/export-diagnostics`, { method: 'POST' })
+  const res = await apiFetch(`/instance/${id}/export-diagnostics`, { method: 'POST' })
   if (!res.ok) throw new ApiError({ code: 'EXPORT_DIAGNOSTICS_FAILED', message: '导出诊断报告失败', detail: null, traceId: '', timestamp: new Date().toISOString(), status: res.status })
   const blob = await res.blob()
   const disposition = res.headers.get('content-disposition')
@@ -405,7 +405,7 @@ export async function cancelExportTask(taskId: string): Promise<void> {
 
 /** 下载导出任务产物（仅未传 targetPath 的任务；取走后任务清理）。 */
 export async function downloadExportTask(taskId: string): Promise<{ blob: Blob; filename: string }> {
-  const res = await fetch(`${API_BASE}/modpack/export/task/${encodeURIComponent(taskId)}/download`)
+  const res = await apiFetch(`/modpack/export/task/${encodeURIComponent(taskId)}/download`)
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
     throw new Error(err.message || err.error || `导出下载失败 (${res.status})`)
