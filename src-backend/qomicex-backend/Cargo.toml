@@ -1,7 +1,8 @@
 [features]
 default = ["connector"]
-# 联机中继（qomicex-connector：EasyTier P2P 房间、踢人审批）。桌面 sidecar 全量启用；
-# 移动端进程内后端不打包 connector，用 `--no-default-features` 剥离，见 ADR-146。
+# 联机中继（qomicex-connector：EasyTier P2P 房间、踢人审批）。
+# 默认启用；桌面 sidecar 与 Android 进程内后端都保留联机。
+# `--no-default-features` 仅作按需 opt-out（例如验证后端主体能否脱离 connector 编译）。
 connector = ["dep:qomicex-connector"]
 # Mirrors the C# LICENSE_REQUIRED build flag: only when enabled is the closed
 # license core (Ed25519 verify + remote check) compiled in.

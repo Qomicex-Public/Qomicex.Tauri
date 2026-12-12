@@ -79,5 +79,5 @@ semver = "1"
 
 # 移动端进程内后端（ADR-146）：不打包 connector，也用不着 sidecar 专用依赖。
 [target.'cfg(target_os = "android")'.dependencies]
-qomicex-backend = { path = "../src-backend/qomicex-backend", default-features = false }
+qomicex-backend = { path = "../src-backend/qomicex-backend" }
 uuid = { version = "1", features = ["v4"] }
