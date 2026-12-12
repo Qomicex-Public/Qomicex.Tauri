@@ -35,9 +35,34 @@ fn init_tracing() {
         .with_env_filter(filter)
         .with_writer(crate::services::trace::TraceWriter::default())
         .event_format(crate::services::log_format::UnifiedFormat)
-        .init();
+        .try_init()
+        .ok();
     // 桥接 `log` crate 事件 → tracing：connector 的 log::info/warn/error! 自动进日志体系。
     tracing_log::LogTracer::init().ok();
+}
+
+/// 本次 run_server 启动的后台任务与关闭信号。
+///
+/// 宿主丢弃 future 时不会执行函数尾部代码；Drop 里发 shutdown 并 abort 已登记
+/// 任务，避免 TCP / 信号 / 调度器继续运行。
+struct ShutdownGuard {
+    tx: tokio::sync::watch::Sender<bool>,
+    tasks: Vec<tokio::task::AbortHandle>,
+}
+
+impl ShutdownGuard {
+    fn track(&mut self, handle: &tokio::task::JoinHandle<()>) {
+        self.tasks.push(handle.abort_handle());
+    }
+}
+
+impl Drop for ShutdownGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(true);
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
 }
 
 /// 启动阶段跟踪：正常结束走 [`Startup::ready`]；中途 panic / 提前返回时 `Drop`
@@ -147,8 +172,23 @@ fn log_app_starting(state: &AppState, port: u16, pipe: Option<&str>, tcp_enabled
     );
 }
 
-/// 启动 HTTP 后端并阻塞到 shutdown 完成。二进制入口与嵌入式调用方共用此函数。
+/// 启动 HTTP 后端并阻塞到 shutdown 完成。二进制入口使用这个版本：
+/// 安装 tracing / 接管 stdout/stderr / 注册进程级 panic hook。
 pub async fn run_server() {
+    if let Err(error) = run_server_inner(true, true).await {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+/// 嵌入式入口：复用宿主已安装的 tracing subscriber，不接管 stdout/stderr，
+/// 也不安装进程级 panic hook。宿主需自行处理崩溃上报与 IO；启动失败以
+/// `Err` 返回，不退出宿主进程。
+pub async fn run_server_embedded() -> Result<(), String> {
+    run_server_inner(false, false).await
+}
+
+async fn run_server_inner(capture_io: bool, install_panic_hook: bool) -> Result<(), String> {
     let mut startup = Startup::begin();
 
     // 控制台代码页默认 936 (GBK)，UTF-8 中文日志输出到控制台会乱码；
@@ -174,15 +214,19 @@ pub async fn run_server() {
     // （stdout/stderr 捕获）。注册晚了一步，这批最早的启动事件就静默丢失。
     crate::services::trace::ensure_sinks();
     init_tracing();
-    crate::services::trace::start_io_capture();
+    if capture_io {
+        crate::services::trace::start_io_capture();
+    }
 
     startup.stage("state");
     let state = AppState::build();
-    // 注册进程级 panic hook（后端崩溃 → 自动上报严重错误日志）。
-    crate::services::error_report::install_panic_hook(
-        state.settings.clone(),
-        state.http_client.clone(),
-    );
+    if install_panic_hook {
+        // 注册进程级 panic hook（后端崩溃 → 自动上报严重错误日志）。
+        crate::services::error_report::install_panic_hook(
+            state.settings.clone(),
+            state.http_client.clone(),
+        );
+    }
 
     let port = std::env::var("QOMICEX_PORT")
         .ok()
@@ -232,6 +276,10 @@ pub async fn run_server() {
     // 避免双开场景下 tcp_task 结束后 pipe_task 永久挂起（进程无法退出）。
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let shutdown_for_pipe = shutdown_rx.clone();
+    let mut shutdown_guard = ShutdownGuard {
+        tx: shutdown_tx.clone(),
+        tasks: Vec::new(),
+    };
 
     // 离线账户皮肤服务：独立监听 127.0.0.1 动态端口，不依赖主 TCP 监听
     // （release 用 QOMICEX_NO_TCP=1 关掉主监听）。失败只影响皮肤，不阻断启动。
@@ -246,28 +294,36 @@ pub async fn run_server() {
     // （见 services/parent_watch.rs）。
     {
         let tx = shutdown_tx.clone();
-        crate::services::parent_watch::spawn_guard(move || {
-            tracing::warn!("父进程已退出，后端随之关闭");
-            let _ = tx.send(true);
-        });
+        crate::services::parent_watch::spawn_guard_with_shutdown(
+            move || {
+                tracing::warn!("父进程已退出，后端随之关闭");
+                let _ = tx.send(true);
+            },
+            shutdown_rx.clone(),
+        );
     }
 
     // Ctrl-C 也并入同一条 shutdown 通道：无 TCP 时 main 等的是 shutdown 而不是
     // ctrl_c 本身（见下方），若这里不联动，Ctrl-C 就再也无法让后端退出。
     {
         let tx = shutdown_tx.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             if tokio::signal::ctrl_c().await.is_ok() {
                 let _ = tx.send(true);
             }
         });
+        shutdown_guard.track(&task);
     }
 
     startup.stage("listen");
     let tcp_task = if tcp_enabled {
-        let listener = tokio::net::TcpListener::bind(&addr)
-            .await
-            .unwrap_or_else(|e| panic!("绑定后端监听地址 {addr} 失败: {e}"));
+        let listener = match tokio::net::TcpListener::bind(&addr).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                startup.fail("listen");
+                return Err(format!("绑定后端监听地址 {addr} 失败: {error}"));
+            }
+        };
         tracing::info!("qomicex-backend listening on http://{addr}");
         let app = app.clone();
         let shutdown_for_tcp = shutdown_rx.clone();
@@ -285,6 +341,10 @@ pub async fn run_server() {
     } else {
         None
     };
+
+    if let Some(task) = tcp_task.as_ref() {
+        shutdown_guard.track(task);
+    }
 
     let listen = match (tcp_enabled, pipe_name.as_deref()) {
         (true, Some(p)) => format!("http://{addr} + ipc:{p}"),
@@ -312,9 +372,13 @@ pub async fn run_server() {
             }
         })
     });
+    if let Some(task) = pipe_task.as_ref() {
+        shutdown_guard.track(task);
+    }
     if has_ipc && ipc_ready_rx.await.is_err() {
         startup.fail("listen");
-        std::process::exit(1);
+        let _ = shutdown_tx.send(true);
+        return Err("qipc server failed to bind".to_string());
     }
     startup.ready(&listen);
 
@@ -324,7 +388,7 @@ pub async fn run_server() {
     {
         let state = state.clone();
         let sync_shutdown = shutdown_rx.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             crate::services::sync::service::scheduler_loop(
                 state.sync.clone(),
                 state,
@@ -332,6 +396,7 @@ pub async fn run_server() {
             )
             .await;
         });
+        shutdown_guard.track(&task);
     }
 
     drop(app);
@@ -352,6 +417,7 @@ pub async fn run_server() {
     if let Some(t) = pipe_task {
         t.await.ok();
     }
+    Ok(())
 }
 
 #[cfg(test)]

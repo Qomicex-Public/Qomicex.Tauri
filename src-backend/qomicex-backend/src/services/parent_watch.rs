@@ -111,6 +111,33 @@ where
     });
 }
 
+/// 与 [`spawn_guard`] 相同，但服务关闭后线程随之退出。
+///
+/// 嵌入式宿主可能在 Ctrl-C 后继续运行；没有这个信号，看护线程会一直每秒
+/// 检查父进程。
+pub fn spawn_guard_with_shutdown<F>(on_parent_gone: F, shutdown: tokio::sync::watch::Receiver<bool>)
+where
+    F: Fn() + Send + 'static,
+{
+    const INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+    if expected_parent_pid().is_none() {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        std::thread::sleep(INTERVAL);
+        if *shutdown.borrow() {
+            return;
+        }
+        if !parent_alive() {
+            on_parent_gone();
+            return;
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

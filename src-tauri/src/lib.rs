@@ -181,7 +181,7 @@ fn extract_sidecar_dlls(base: &std::path::Path) {
     }
 }
 
-#[cfg(all(desktop, not(windows)))]
+#[cfg(all(desktop, unix))]
 fn extract_sidecar_dlls(_base: &std::path::Path) {}
 
 #[cfg(desktop)]

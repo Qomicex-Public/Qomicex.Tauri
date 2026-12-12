@@ -120,7 +120,7 @@ Technic 列表接口只返回 id/name/slug/url/iconUrl，导致简介、作者�
 边界漂移。现改为先补全完整候选集，按 download_count 降序、同值
 按 id 排序，再切片。
 
-验证：cargo test --bin qomicex-backend；cargo fmt --check。
+验证：cargo test --manifest-path src-backend/qomicex-backend/Cargo.toml；cargo fmt --check。
 
 Refs: #197
 ```
