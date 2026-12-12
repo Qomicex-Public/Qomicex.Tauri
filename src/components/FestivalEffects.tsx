@@ -31,15 +31,18 @@ interface Particle {
   alpha: number
 }
 
-/** 强度 0-100 → 粒子数上限。50 约 60 颗，100 约 120 颗。 */
+/** 强度 0-100 → 粒子数上限。50 约 90 颗，100 约 180 颗。 */
 function particleCount(intensity: number): number {
-  return Math.round((Math.min(100, Math.max(0, intensity)) / 100) * 120)
+  return Math.round((Math.min(100, Math.max(0, intensity)) / 100) * 180)
 }
 
 /** 粒子形态：万圣节飘橙色火星，其余节日飘雪。 */
 function effectKind(id: FestivalId): 'snow' | 'spark' {
   return id === 'halloween' ? 'spark' : 'snow'
 }
+
+const SNOW_COLOR = '255, 255, 255'
+const SPARK_COLOR = '255, 150, 60'
 
 export function FestivalEffects() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -68,9 +71,9 @@ export function FestivalEffects() {
           x: Math.random() * canvas!.width,
           y: Math.random() * canvas!.height,
           vx: (Math.random() - 0.5) * 0.6,
-          vy: 0.4 + Math.random() * 1.1,
-          r: 1 + Math.random() * 2.2,
-          alpha: 0.35 + Math.random() * 0.5,
+          vy: 0.5 + Math.random() * 1.3,
+          r: 1.6 + Math.random() * 2.6,
+          alpha: 0.5 + Math.random() * 0.45,
         })
       }
     }
@@ -84,25 +87,30 @@ export function FestivalEffects() {
       }
       ctx!.clearRect(0, 0, canvas!.width, canvas!.height)
       const spark = effectKind(festivalId) === 'spark'
+      const rgb = spark ? SPARK_COLOR : SNOW_COLOR
 
       for (const p of particles) {
-        p.x += p.vx
+        p.x += p.vx + Math.sin(p.y * 0.012 + p.r) * 0.35
         p.y += spark ? -p.vy : p.vy
-        if (p.y > canvas!.height + 4) {
-          p.y = -4
+        if (p.y > canvas!.height + 8) {
+          p.y = -8
           p.x = Math.random() * canvas!.width
-        } else if (p.y < -4) {
-          p.y = canvas!.height + 4
+        } else if (p.y < -8) {
+          p.y = canvas!.height + 8
           p.x = Math.random() * canvas!.width
         }
-        if (p.x > canvas!.width + 4) p.x = -4
-        else if (p.x < -4) p.x = canvas!.width + 4
+        if (p.x > canvas!.width + 8) p.x = -8
+        else if (p.x < -8) p.x = canvas!.width + 8
+
+        // 光晕：外圈大半径低透明度，让粒子在深色 UI 上有体积感
+        ctx!.beginPath()
+        ctx!.arc(p.x, p.y, p.r * 2.6, 0, Math.PI * 2)
+        ctx!.fillStyle = `rgba(${rgb}, ${p.alpha * 0.18})`
+        ctx!.fill()
 
         ctx!.beginPath()
         ctx!.arc(p.x, p.y, p.r, 0, Math.PI * 2)
-        ctx!.fillStyle = spark
-          ? `rgba(255, 140, 50, ${p.alpha})`
-          : `rgba(255, 255, 255, ${p.alpha})`
+        ctx!.fillStyle = `rgba(${rgb}, ${p.alpha})`
         ctx!.fill()
       }
       rafId = window.requestAnimationFrame(step)
@@ -158,10 +166,12 @@ export function FestivalEffects() {
   }, [])
 
   return (
+    // z-[5]：高于背景图与遮罩层（z-0）、低于内容层（z-10）。放 z-0 会被
+    // Layout 的 bg-background/50 半透明层盖住，雪花几乎不可见。
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-0 h-full w-full"
+      className="pointer-events-none fixed inset-0 z-[5] h-full w-full"
     />
   )
 }

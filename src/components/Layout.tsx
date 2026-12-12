@@ -17,6 +17,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { PluginEventBridge } from './PluginEventBridge.tsx'
 import GlobalDropInstaller from './GlobalDropInstaller.tsx'
 import { FestivalEffects } from './FestivalEffects.tsx'
+import { FestivalBanner } from './FestivalBanner.tsx'
 import { useI18n } from '../i18n/index.tsx'
 import { setThemeBackground } from '../lib/themeColor.ts'
 import { applyScrollContainment } from '@qomicex/plugin-ui'
@@ -231,6 +232,7 @@ export default function Layout() {
       <PluginEventBridge />
       <GlobalDropInstaller />
       <FestivalEffects />
+      <FestivalBanner />
       {bg && renderBg && (
         <>
           {bgType === 'video' ? (
