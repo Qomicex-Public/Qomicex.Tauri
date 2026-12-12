@@ -14,7 +14,6 @@ import { useSlotContent } from '../plugins/slots.tsx'
 import { useSidebarOrderStore } from '../stores/sidebarOrderStore.ts'
 import { pluginEntryIds, sortByStoredOrder } from '../lib/sidebar-order.ts'
 import { getSettings } from '../api/settings.ts'
-import { useAnniversaryStatus } from '../hooks/useAnniversaryStatus.ts'
 import { SidebarExpansionContext, loadSidebarExpanded, saveSidebarExpanded, useSidebarExpanded } from './sidebarExpansion.tsx'
 
 export interface NavLinkDef {
@@ -131,7 +130,6 @@ function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string;
 export default function Sidebar() {
   const hasRunning = useHasRunningInstances()
   const { t } = useI18n()
-  const { festivalId, decorationsEnabled } = useAnniversaryStatus()
   const [expanded, setExpanded] = useState(() => loadSidebarExpanded())
   const links = NAV_LINKS.map(l => ({ ...l, label: t(`layout.sidebar.${l.key}`) }))
   const order = useSidebarOrderStore((s) => s.order)
@@ -204,15 +202,8 @@ export default function Sidebar() {
       )}
     >
       <div className="flex w-full flex-col items-center border-b border-border pb-3 pt-[18px]">
-        <div className="relative flex h-8 w-8 items-center justify-center">
+        <div className="flex h-8 w-8 items-center justify-center">
           <img src="/logo.svg" alt="Qomicex" className="h-full w-full rounded-lg object-cover" />
-          {/* 节日角标：装饰性小圆点，跟随 festivalEffects 开关。 */}
-          {decorationsEnabled && festivalId && (
-            <span
-              aria-hidden="true"
-              className="absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-card bg-primary"
-            />
-          )}
         </div>
       </div>
 
