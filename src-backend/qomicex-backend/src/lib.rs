@@ -20,8 +20,11 @@ mod test_support;
 mod util;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use state::{AppState, DEFAULT_PORT};
+use axum::Router;
+
+use state::{AppState, SharedState, DEFAULT_PORT};
 
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;
@@ -186,6 +189,16 @@ pub async fn run_server() {
 /// `Err` 返回，不退出宿主进程。
 pub async fn run_server_embedded() -> Result<(), String> {
     run_server_inner(false, false).await
+}
+
+/// 进程内嵌入入口（移动端 Tauri，见 ADR-146）：构建共享状态与完整路由，由宿主自行
+/// bind 与 serve，后端不接管进程级生命周期（panic hook、stdout 捕获、父进程看护）。
+///
+/// `AppState::build()` 会 spawn 日志转发与崩溃监控等常驻任务，必须在 tokio 运行时内调用。
+pub fn embedded_router() -> (SharedState, Router) {
+    let state: SharedState = Arc::new(AppState::build());
+    let router = app::build_router(state.clone());
+    (state, router)
 }
 
 async fn run_server_inner(capture_io: bool, install_panic_hook: bool) -> Result<(), String> {
@@ -446,5 +459,23 @@ mod startup_tests {
         });
         assert!(out.contains("event=app_ready"), "{out}");
         assert!(!out.contains("app_start_failed"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod embedded_router_tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    /// 嵌入路由不绑定端口也能把请求走完（#478 PR1）。
+    #[tokio::test]
+    async fn health_is_served_without_binding_a_port() {
+        let (_state, app) = super::embedded_router();
+        let response = app
+            .oneshot(Request::get("/api/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }
