@@ -14,6 +14,9 @@ use tauri::{Emitter, Manager};
 mod logger;
 #[cfg(desktop)]
 mod curseforge_dl;
+// 移动端进程内后端宿主（ADR-146）：无 sidecar，路由跑在启动器进程里。
+#[cfg(mobile)]
+mod backend_host;
 mod deep_link;
 mod dialog_cmd;
 #[cfg(target_os = "windows")]
@@ -396,6 +399,11 @@ pub fn run() {
             );
     }
 
+    #[cfg(mobile)]
+    {
+        builder = builder.manage(backend_host::MobileBackendState::default());
+    }
+
     let app = builder
         .manage(deep_link::PendingDeepLink::default())
         .manage(deep_link::DeepLinkRegistration::default())
@@ -453,6 +461,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             webkit::webkit_compat_active,
+            #[cfg(mobile)]
+            backend_host::backend_base_url,
             #[cfg(desktop)]
             curseforge_dl::open_blocked_download_window,
             #[cfg(desktop)]
@@ -512,9 +522,15 @@ pub fn run() {
                 }
             }
         }
-        // 移动端没有后端子进程，退出时无事可做。
-        #[cfg(not(desktop))]
-        let _ = (app_handle, event);
+        // 移动端：后端在本进程内，退出时发 shutdown，让 axum 与同步调度器收尾。
+        #[cfg(mobile)]
+        {
+            if let tauri::RunEvent::Exit = event {
+                app_handle
+                    .state::<backend_host::MobileBackendState>()
+                    .shutdown();
+            }
+        }
     });
 }
 

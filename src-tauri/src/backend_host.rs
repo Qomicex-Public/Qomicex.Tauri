@@ -1,0 +1,156 @@
+// Copyright (C) 2026 Qomicex Launcher Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! 移动端进程内后端宿主（ADR-146）：token 生成、回环监听、生命周期与前端入口。
+//!
+//! 只在 mobile 编译；桌面 sidecar 逻辑见 `lib.rs` 的 `spawn_backend`。
+
+use std::time::Duration;
+
+use qomicex_backend::axum;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::{watch, Mutex};
+
+/// 健康检查窗口。bind 之后路由通常已就绪；超时即判启动失败，不返回半可用 URL。
+const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_millis(500);
+
+struct RunningBackend {
+    base_url: String,
+    token: String,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl RunningBackend {
+    fn endpoint(&self) -> BackendEndpoint {
+        BackendEndpoint {
+            base_url: self.base_url.clone(),
+            token: self.token.clone(),
+        }
+    }
+}
+
+/// 懒初始化状态。`init` 只用于串行化首次启动 —— 并发 invoke 不能起两个服务。
+#[derive(Default)]
+pub struct MobileBackendState {
+    running: std::sync::Mutex<Option<RunningBackend>>,
+    init: Mutex<()>,
+}
+
+impl MobileBackendState {
+    fn endpoint(&self) -> Option<BackendEndpoint> {
+        self.running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(RunningBackend::endpoint)
+    }
+
+    /// `RunEvent::Exit` 时通知 axum graceful shutdown 与后台服务。不等待完成：
+    /// 进程马上就结束，这里只避免任务在退出瞬间继续写盘。
+    pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.running.lock() {
+            if let Some(running) = guard.take() {
+                let _ = running.shutdown_tx.send(true);
+            }
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendEndpoint {
+    base_url: String,
+    token: String,
+}
+
+/// 前端 `initApiTransport` 在移动端调用：返回进程内后端的 base URL 与 token。
+#[tauri::command]
+pub async fn backend_base_url(
+    state: tauri::State<'_, MobileBackendState>,
+) -> Result<BackendEndpoint, String> {
+    if let Some(endpoint) = state.endpoint() {
+        return Ok(endpoint);
+    }
+    let _init = state.init.lock().await;
+    if let Some(endpoint) = state.endpoint() {
+        return Ok(endpoint);
+    }
+    let running = start().await?;
+    let endpoint = running.endpoint();
+    *state.running.lock().unwrap() = Some(running);
+    Ok(endpoint)
+}
+
+async fn start() -> Result<RunningBackend, String> {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let (state, router) = qomicex_backend::embedded_router_with_token(token.clone());
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|e| format!("绑定回环端口失败: {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("读取监听地址失败: {e}"))?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let mut serve_rx = shutdown_rx.clone();
+    let serve = tokio::spawn(async move {
+        let result = axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                if !*serve_rx.borrow() {
+                    let _ = serve_rx.changed().await;
+                }
+            })
+            .await;
+        if let Err(error) = result {
+            log::error!("[backend-host] axum serve failed: {error}");
+        }
+    });
+    let services = qomicex_backend::spawn_background_services(&state, shutdown_rx);
+
+    if let Err(error) = probe_health(addr, &token).await {
+        let _ = shutdown_tx.send(true);
+        serve.abort();
+        services.abort();
+        return Err(error);
+    }
+
+    Ok(RunningBackend {
+        base_url: format!("http://{addr}"),
+        token,
+        shutdown_tx,
+    })
+}
+
+/// 手写一次 HTTP/1.1 GET：只验证路由在服务，不值得为此引入 HTTP 客户端依赖。
+async fn probe_health(addr: std::net::SocketAddr, token: &str) -> Result<(), String> {
+    let attempt = async {
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .map_err(|e| format!("健康检查连接失败: {e}"))?;
+        let request = format!(
+            "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nX-QML-Token: {token}\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|e| format!("健康检查写入失败: {e}"))?;
+        let mut response = Vec::new();
+        stream
+            .read_to_end(&mut response)
+            .await
+            .map_err(|e| format!("健康检查读取失败: {e}"))?;
+        let text = String::from_utf8_lossy(&response);
+        if text.split_whitespace().nth(1) == Some("200") {
+            Ok(())
+        } else {
+            Err(format!(
+                "健康检查返回: {}",
+                text.lines().next().unwrap_or("")
+            ))
+        }
+    };
+    tokio::time::timeout(HEALTH_CHECK_TIMEOUT, attempt)
+        .await
+        .map_err(|_| "健康检查超时".to_string())?
+}
