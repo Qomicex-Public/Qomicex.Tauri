@@ -18,6 +18,7 @@ import { PluginEventBridge } from './PluginEventBridge.tsx'
 import GlobalDropInstaller from './GlobalDropInstaller.tsx'
 import { FestivalEffects } from './FestivalEffects.tsx'
 import { FestivalBanner } from './FestivalBanner.tsx'
+import { AnniversaryCountdown } from './AnniversaryCountdown.tsx'
 import { useI18n } from '../i18n/index.tsx'
 import { setThemeBackground } from '../lib/themeColor.ts'
 import { applyScrollContainment } from '@qomicex/plugin-ui'
@@ -233,6 +234,7 @@ export default function Layout() {
       <GlobalDropInstaller />
       <FestivalEffects />
       <FestivalBanner />
+      <AnniversaryCountdown />
       {bg && renderBg && (
         <>
           {bgType === 'video' ? (
