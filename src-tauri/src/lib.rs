@@ -1,58 +1,67 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// 桌面专用：后端 sidecar 由桌面启动器解压并拉起，移动端没有内嵌后端（issue #476）。
+#[cfg(desktop)]
 use std::io::{BufRead, BufReader};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[cfg(desktop)]
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 #[macro_use]
 mod logger;
+#[cfg(desktop)]
 mod curseforge_dl;
 mod deep_link;
 mod dialog_cmd;
 #[cfg(target_os = "windows")]
 mod dnd;
+// qomicex:// 协议处理器与 ipc 命令是桌面 sidecar 的传输通道；移动端无 sidecar。
+#[cfg(desktop)]
 mod ipc;
 // WASM 插件网关依赖 wasmtime，而 wasmtime 在 loongarch64 上不可用：
 // wasmtime-wasi 硬依赖 async feature → wasmtime-fiber，后者的栈切换是平台相关
 // 汇编，cfg_if 白名单里没有 loongarch64，直接 compile_error!。上游未支持
 // （bytecodealliance/wasmtime#9612 同源问题），故该架构上整体排除插件网关，
 // 其余功能不受影响。
-#[cfg(not(target_arch = "loongarch64"))]
+#[cfg(all(desktop, not(target_arch = "loongarch64")))]
 mod plugin_gateway;
+#[cfg(desktop)]
 mod updater;
 mod webkit;
 
-#[cfg(all(windows, not(debug_assertions)))]
+#[cfg(all(desktop, windows, not(debug_assertions)))]
 const BACKEND: &[u8] = include_bytes!("../binaries/backend.exe");
-#[cfg(all(unix, not(debug_assertions)))]
+#[cfg(all(desktop, unix, not(debug_assertions)))]
 const BACKEND: &[u8] = include_bytes!("../binaries/backend");
 
-#[cfg(debug_assertions)]
+#[cfg(all(desktop, debug_assertions))]
 const BACKEND: &[u8] = &[];
 
 // easytier 的 faketcp 在 Windows 需要 npcap 的 Packet.dll，必须与后端 exe 同目录
 // （缺失时 qomicex-backend.exe 以 0xC0000135 退出）。随后端一并嵌入并解压。
-#[cfg(all(windows, not(debug_assertions)))]
+#[cfg(all(desktop, windows, not(debug_assertions)))]
 const PACKET_DLL: &[u8] = include_bytes!("../binaries/Packet.dll");
-#[cfg(not(all(windows, not(debug_assertions))))]
+#[cfg(all(desktop, not(all(windows, not(debug_assertions)))))]
 const PACKET_DLL: &[u8] = &[];
 
 // easytier TUN 模式（管理员运行）在 Windows 需要 wintun.dll（运行时动态加载）。
-#[cfg(all(windows, not(debug_assertions)))]
+#[cfg(all(desktop, windows, not(debug_assertions)))]
 const WINTUN_DLL: &[u8] = include_bytes!("../binaries/wintun.dll");
-#[cfg(not(all(windows, not(debug_assertions))))]
+#[cfg(all(desktop, not(all(windows, not(debug_assertions)))))]
 const WINTUN_DLL: &[u8] = &[];
 
-#[cfg(windows)]
+#[cfg(all(desktop, windows))]
 const BACKEND_EXE: &str = "qomicex-backend.exe";
-#[cfg(unix)]
+#[cfg(all(desktop, unix))]
 const BACKEND_EXE: &str = "qomicex-backend";
 
+#[cfg(desktop)]
 struct BackendChild(Mutex<Option<std::process::Child>>);
 
+#[cfg(desktop)]
 pub(crate) fn user_temp_dir() -> std::path::PathBuf {
     #[cfg(unix)]
     {
@@ -79,6 +88,7 @@ pub(crate) fn user_temp_dir() -> std::path::PathBuf {
     }
 }
 
+#[cfg(desktop)]
 fn extract_backend() -> Option<std::path::PathBuf> {
     let base = user_temp_dir();
     let _ = std::fs::create_dir_all(&base);
@@ -116,6 +126,7 @@ fn extract_backend() -> Option<std::path::PathBuf> {
 /// spawn 之间只有毫秒级，一小时足以区分。
 const PID_COPY_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(3600);
 
+#[cfg(desktop)]
 fn sweep_pid_copies(base: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(base) else {
         return;
@@ -147,6 +158,7 @@ fn sweep_pid_copies(base: &std::path::Path) {
 /// 记录后端退出方式：正常退出/崩溃打退出码（Windows 崩溃码高位为 1，如
 /// 0xC0000409），Unix 上被信号杀死时 `code()` 为 `None`，交给 `Debug` 输出信号，
 /// 不要把 `None` 伪造成 `0xFFFFFFFF`。
+#[cfg(desktop)]
 fn log_backend_exit(status: std::process::ExitStatus) {
     match status.code() {
         Some(code) => tauri_log!("backend", "exited: code={code} (0x{:08X})", code as u32),
@@ -155,7 +167,7 @@ fn log_backend_exit(status: std::process::ExitStatus) {
 }
 
 /// 写出后端运行时需要的同目录 DLL（Windows：Packet.dll + wintun.dll）。
-#[cfg(windows)]
+#[cfg(all(desktop, windows))]
 fn extract_sidecar_dlls(base: &std::path::Path) {
     if !PACKET_DLL.is_empty() {
         if let Err(e) = std::fs::write(base.join("Packet.dll"), PACKET_DLL) {
@@ -169,9 +181,10 @@ fn extract_sidecar_dlls(base: &std::path::Path) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(desktop, unix))]
 fn extract_sidecar_dlls(_base: &std::path::Path) {}
 
+#[cfg(desktop)]
 fn spawn_backend(app: &tauri::App, pipe_name: &Option<String>) {
     if std::env::var("QOMICEX_LAUNCHER_MANAGED").is_ok() {
         tauri_log!("backend", "launcher-managed, skipping spawn");
@@ -335,6 +348,7 @@ pub fn run() {
         tauri_log!("debug", "CDP 调试端口开放: {port}（--debug 模式）");
     }
     // 管道名来源优先级：显式 env > release 内嵌后端默认启用；debug 占位/外部管理回落 None（前端走 HTTP）
+    #[cfg(desktop)]
     let pipe_name: Option<String> = std::env::var("QOMICEX_IPC_PIPE").ok().or_else(|| {
         if BACKEND.len() >= 1024 {
             Some(ipc::pipe_name_for_pid(std::process::id()))
@@ -342,6 +356,7 @@ pub fn run() {
             None
         }
     });
+    #[cfg(desktop)]
     let pipe_shared = std::sync::Arc::new(std::sync::Mutex::new(pipe_name.clone()));
 
     let mut builder = tauri::Builder::default();
@@ -363,20 +378,27 @@ pub fn run() {
         }));
     }
 
-    let app = builder
+    let mut builder = builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_process::init())
-        .manage(BackendChild(Mutex::new(None)))
+        .plugin(tauri_plugin_process::init());
+
+    #[cfg(desktop)]
+    {
+        builder = builder
+            .manage(BackendChild(Mutex::new(None)))
+            .manage(ipc::IpcPipe(pipe_shared.clone()))
+            .manage(ipc::StreamRegistry::default())
+            .register_asynchronous_uri_scheme_protocol(
+                "qomicex",
+                ipc::make_protocol_handler(pipe_shared),
+            );
+    }
+
+    let app = builder
         .manage(deep_link::PendingDeepLink::default())
         .manage(deep_link::DeepLinkRegistration::default())
-        .manage(ipc::IpcPipe(pipe_shared.clone()))
-        .manage(ipc::StreamRegistry::default())
-        .register_asynchronous_uri_scheme_protocol(
-            "qomicex",
-            ipc::make_protocol_handler(pipe_shared),
-        )
         .setup(move |app| {
             // 深链监听必须早于前端挂载：冷启动 URL 在此处取走并存入 PendingDeepLink，
             // 前端挂载时经 take_pending_deep_link 消费（事件在无接收方时会丢）。
@@ -411,9 +433,10 @@ pub fn run() {
                     }
                 });
             }
+            #[cfg(desktop)]
             spawn_backend(app, &pipe_name);
             // 插件网关在 loongarch64 上不编译（见文件顶部 mod 声明处的说明）。
-            #[cfg(not(target_arch = "loongarch64"))]
+            #[cfg(all(desktop, not(target_arch = "loongarch64")))]
             {
                 let mut runtime = plugin_gateway::loader::PluginRuntime::new().unwrap();
                 if let Err(e) = runtime.scan_and_load() {
@@ -430,7 +453,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             webkit::webkit_compat_active,
+            #[cfg(desktop)]
             curseforge_dl::open_blocked_download_window,
+            #[cfg(desktop)]
             curseforge_dl::close_blocked_download_window,
             dialog_cmd::pick_dialog,
             dialog_cmd::read_widget_file,
@@ -438,15 +463,25 @@ pub fn run() {
             dialog_cmd::read_widget_data_text,
             dialog_cmd::read_widget_binary,
             dialog_cmd::run_widget_command,
+            #[cfg(desktop)]
             ipc::ipc_ping,
+            #[cfg(desktop)]
             ipc::ipc_stream,
+            #[cfg(desktop)]
             ipc::ipc_stream_abort,
+            #[cfg(desktop)]
             updater::run_updater,
+            #[cfg(desktop)]
             updater::take_pending_update_notice,
+            #[cfg(desktop)]
             updater::take_pending_update_error,
+            #[cfg(desktop)]
             updater::update_auto_install_state,
+            #[cfg(desktop)]
             updater::stage_pending_update_install,
+            #[cfg(desktop)]
             updater::take_pending_update_install,
+            #[cfg(desktop)]
             updater::clear_pending_update_install,
             deep_link::take_pending_deep_link,
             deep_link::complete_deep_link,
@@ -457,27 +492,33 @@ pub fn run() {
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
-            let state = app_handle.state::<BackendChild>();
-            let mut guard = state.0.lock().unwrap();
-            let child = guard.take();
-            drop(guard);
-            if let Some(mut child) = child {
-                // 启动器退出前一刻后端已自行崩溃：状态已可取，先记退出码，别只写 killed。
-                match child.try_wait() {
-                    Ok(Some(status)) => log_backend_exit(status),
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        tauri_log!("backend", "killed");
+        #[cfg(desktop)]
+        {
+            if let tauri::RunEvent::Exit = event {
+                let state = app_handle.state::<BackendChild>();
+                let mut guard = state.0.lock().unwrap();
+                let child = guard.take();
+                drop(guard);
+                if let Some(mut child) = child {
+                    // 启动器退出前一刻后端已自行崩溃：状态已可取，先记退出码，别只写 killed。
+                    match child.try_wait() {
+                        Ok(Some(status)) => log_backend_exit(status),
+                        _ => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            tauri_log!("backend", "killed");
+                        }
                     }
                 }
             }
         }
+        // 移动端没有后端子进程，退出时无事可做。
+        #[cfg(not(desktop))]
+        let _ = (app_handle, event);
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
 

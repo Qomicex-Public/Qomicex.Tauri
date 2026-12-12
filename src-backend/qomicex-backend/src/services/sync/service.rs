@@ -302,6 +302,9 @@ pub async fn scheduler_loop(
                 let Some(permit) = sync.try_acquire_write() else {
                     continue;
                 };
+                if *shutdown.borrow() {
+                    return;
+                }
                 sync.mark_auto_run(std::time::Instant::now());
                 let ids = sync.start_sequence(
                     queue,
