@@ -33,7 +33,7 @@ export default function ScreenshotCard({ screenshot, instanceId, onRefresh, sele
   useEffect(() => {
     if (imgInited.current) return
     imgInited.current = true
-    import('../api/client.ts').then(mod => setImgSrc(`${mod.API_BASE}/instance/${instanceId}/files/screenshots/${encodeURIComponent(screenshot.fileName)}`))
+    import('../api/client.ts').then(mod => setImgSrc(mod.apiUrl(`/instance/${instanceId}/files/screenshots/${encodeURIComponent(screenshot.fileName)}`)))
   }, [screenshot.filePath, screenshot.fileName, instanceId])
 
   const handleDelete = useCallback(async () => {

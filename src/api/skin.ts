@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { get, post, put, del, API_BASE, ApiError } from './client.ts'
+import { get, post, put, del, apiFetch, apiUrl, ApiError } from './client.ts'
 import { uploadFile } from './ipc.ts'
 import type { SkinProfile, McCape, LibrarySkin, CatalogPage, PlayerLookup } from '../types/index.ts'
 import { cropHeadFromSkin } from '../lib/skin-avatar.ts'
@@ -19,7 +19,7 @@ export async function fetchAndCacheAvatar(uuid: string, type: string, server?: s
 
   const params = new URLSearchParams({ type })
   if (server) params.set('server', server)
-  const resp = await fetch(`${API_BASE}/skin/texture/${uuid}?${params}`)
+  const resp = await apiFetch(`/skin/texture/${uuid}?${params}`)
   if (!resp.ok) throw new Error('Failed to fetch skin texture')
   const skinBlob = await resp.blob()
   const headBlob = await cropHeadFromSkin(skinBlob, 64)
@@ -42,7 +42,7 @@ export async function getSkinProfile(uuid: string, type: string, server?: string
 export function getSkinTextureUrl(uuid: string, type: string, server?: string | null): string {
   const params = new URLSearchParams({ type })
   if (server) params.set('server', server)
-  return `${API_BASE}/skin/texture/${uuid}?${params}`
+  return apiUrl(`/skin/texture/${uuid}?${params}`)
 }
 
 export async function uploadSkin(uuid: string, file: File, type: string, server?: string | null, model?: string | null): Promise<void> {
@@ -54,7 +54,7 @@ export async function uploadSkin(uuid: string, file: File, type: string, server?
 }
 
 export async function saveSkinTo(uuid: string, path: string, type: string, server?: string | null): Promise<void> {
-  const resp = await fetch(`${API_BASE}/skin/save-to`, {
+  const resp = await apiFetch('/skin/save-to', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path, uuid, type, server }),
@@ -65,7 +65,7 @@ export async function saveSkinTo(uuid: string, path: string, type: string, serve
 export async function resetSkin(uuid: string, type: string, server?: string | null): Promise<void> {
   const params = new URLSearchParams({ type })
   if (server) params.set('server', server)
-  const resp = await fetch(`${API_BASE}/skin/upload/${uuid}?${params.toString()}`, { method: 'DELETE' })
+  const resp = await apiFetch(`/skin/upload/${uuid}?${params.toString()}`, { method: 'DELETE' })
   if (!resp.ok) throw new ApiError({ code: 'SKIN_RESET_FAILED', message: '重置失败', detail: null, traceId: '', timestamp: new Date().toISOString(), status: resp.status })
 }
 
@@ -76,7 +76,7 @@ export async function resetSkin(uuid: string, type: string, server?: string | nu
 export async function getCapeBlobUrl(uuid: string, type: string, server?: string | null): Promise<string | null> {
   const params = new URLSearchParams({ type })
   if (server) params.set('server', server)
-  const url = `${API_BASE}/skin/cape/${uuid}?${params.toString()}`
+  const url = apiUrl(`/skin/cape/${uuid}?${params.toString()}`)
   const resp = await fetch(url)
   return resp.ok ? url : null
 }
@@ -94,10 +94,9 @@ export async function getMcCapes(uuid: string): Promise<McCape[]> {
  * 与移动端后端 cropCape 语义一致。返回 blob URL；失败返回 null。
  */
 export async function getMcCapeImageUrl(uuid: string, capeId: string): Promise<string | null> {
-  const url = `${API_BASE}/skin/mc-cape/${uuid}/${capeId}`
   let blob: Blob
   try {
-    const resp = await fetch(url)
+    const resp = await apiFetch(`/skin/mc-cape/${uuid}/${capeId}`)
     if (!resp.ok) return null
     blob = await resp.blob()
   } catch {
@@ -126,13 +125,13 @@ export async function getMcCapeImageUrl(uuid: string, capeId: string): Promise<s
 
 /** 装备披风。 */
 export async function equipMcCape(uuid: string, capeId: string): Promise<void> {
-  const resp = await fetch(`${API_BASE}/skin/mc-capes/${uuid}/${capeId}`, { method: 'PUT' })
+  const resp = await apiFetch(`/skin/mc-capes/${uuid}/${capeId}`, { method: 'PUT' })
   if (!resp.ok) throw new Error(`装备失败 (${resp.status})`)
 }
 
 /** 卸下披风。 */
 export async function unequipMcCape(uuid: string, capeId: string): Promise<void> {
-  const resp = await fetch(`${API_BASE}/skin/mc-capes/${uuid}/${capeId}`, { method: 'DELETE' })
+  const resp = await apiFetch(`/skin/mc-capes/${uuid}/${capeId}`, { method: 'DELETE' })
   if (!resp.ok) throw new Error(`卸下失败 (${resp.status})`)
 }
 
@@ -178,12 +177,12 @@ export function deleteLibrarySkin(id: string): Promise<void> {
 }
 
 export function librarySkinTextureUrl(id: string): string {
-  return `${API_BASE}/skin/library/${encodeURIComponent(id)}/texture`
+  return apiUrl(`/skin/library/${encodeURIComponent(id)}/texture`)
 }
 
 /** 正版玩家官方纹理；不读本地覆盖，避免预览成自己上传的皮肤。 */
 export function getPlayerTextureUrl(uuid: string): string {
-  return `${API_BASE}/skin/player-texture/${encodeURIComponent(uuid)}`
+  return apiUrl(`/skin/player-texture/${encodeURIComponent(uuid)}`)
 }
 
 export function getCatalog(query: { source: string; sort?: string; tag?: string; keyword?: string; page?: number; after?: string }): Promise<CatalogPage> {
@@ -198,7 +197,7 @@ export function getCatalog(query: { source: string; sort?: string; tag?: string;
 }
 
 export function catalogSkinTextureUrl(source: string, id: string): string {
-  return `${API_BASE}/skin/catalog/texture?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}`
+  return apiUrl(`/skin/catalog/texture?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}`)
 }
 
 /** 在线玩家查询：昵称或 UUID → 官方皮肤信息（后端代查 Mojang）。 */

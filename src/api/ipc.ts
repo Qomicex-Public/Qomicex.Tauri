@@ -1,10 +1,13 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { API_BASE, setApiBase } from './client.ts'
+import { API_BASE, apiFetch, setApiBase } from './client.ts'
 
 /**
  * 传输层选择：
+ * - 移动端（ADR-146）：没有 sidecar，后端跑在启动器进程内。经 `backend_base_url`
+ *   命令拿回环 base URL 与 token，直接走 HTTP（SSE 用 fetch reader，不设
+ *   `__QOMICEX_IPC__`）。
  * - Tauri 内：端到端探测（fetch 协议 URL 的 /ping 断言 pong）成功后把 API_BASE
  *   切到 qomicex:// 协议地址。Windows origin 形态是 http://qomicex.localhost，
  *   其余平台 qomicex://localhost；两种候选都试，首个通过者胜出。
@@ -19,6 +22,11 @@ function ipcBaseCandidates(): string[] {
   return navigator.userAgent.includes('Windows')
     ? ['http://qomicex.localhost/api', 'qomicex://localhost/api']
     : ['qomicex://localhost/api', 'http://qomicex.localhost/api']
+}
+
+/** Android / iOS WebView：桌面没有这两个平台标识。 */
+function isMobileRuntime(): boolean {
+  return '__TAURI_INTERNALS__' in window && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
 }
 
 async function probeIpcBase(base: string): Promise<boolean> {
@@ -37,6 +45,19 @@ async function probeIpcBase(base: string): Promise<boolean> {
 /** 幂等：已解析直接返回；未解析时逐候选端到端尝试。由健康轮询每轮调用以重试。 */
 export async function initApiTransport(): Promise<void> {
   if (!('__TAURI_INTERNALS__' in window) || transportResolved) return
+  if (isMobileRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const endpoint = await invoke<{ baseUrl: string; token: string }>('backend_base_url')
+      setApiBase(`${endpoint.baseUrl}/api`, endpoint.token)
+      transportResolved = true
+      console.log('[ipc] transport switched to embedded backend:', API_BASE)
+    } catch (e) {
+      // 后端还没起来：不置 transportResolved，健康轮询下一轮重试。
+      console.error('[ipc] embedded backend unavailable:', e)
+    }
+    return
+  }
   for (const base of ipcBaseCandidates()) {
     if (await probeIpcBase(base)) {
       transportResolved = true
@@ -116,7 +137,7 @@ function httpStream(path: string, onChunk: (text: string) => void, opts?: Stream
   const controller = new AbortController()
   if (opts?.signal) opts.signal.addEventListener('abort', () => controller.abort(), { once: true })
   const done = (async () => {
-    const res = await fetch(`${API_BASE}${path}`, {
+    const res = await apiFetch(path, {
       method: opts?.method ?? 'GET',
       headers: withDefaultContentType(opts?.headers),
       body: opts?.body,
@@ -256,7 +277,7 @@ export async function uploadFile(path: string, file: File, fieldName = 'file'): 
   if (!isIpcMode()) {
     const fd = new FormData()
     fd.append(fieldName, file)
-    return fetch(`${API_BASE}${path}`, { method: 'POST', body: fd })
+    return apiFetch(path, { method: 'POST', body: fd })
   }
 
   const boundary = `----qomicex-ipc-${Math.random().toString(36).slice(2)}`

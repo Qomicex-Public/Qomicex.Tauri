@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { get, del, post, API_BASE } from './client.ts'
+import { get, del, post, apiFetch } from './client.ts'
 
 export interface LogEntry {
   path: string
@@ -98,7 +98,7 @@ async function flushFrontendLogs(): Promise<void> {
       [...groups.entries()].map(([level, lines]) => {
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), FRONTEND_LOG_TIMEOUT_MS)
-        return fetch(`${API_BASE}/logs/frontend`, {
+        return apiFetch('/logs/frontend', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ level, message: lines.join('\n') }),

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { get, del, post, put, ApiError, API_BASE } from './client.ts'
+import { get, del, post, put, ApiError, apiFetch } from './client.ts'
 import { uploadFile } from './ipc.ts'
 import type { FileEntry, ModMetadata, ModEnrichEntry, ModUpdateEntry, ResourcePackMetadata, ShaderMetadata, SaveMetadata, SaveSettings, ScreenshotMetadata, DataPackMetadata, ServerEntry, ServerState, LanGameEntry, SchematicAssetsBundle } from '../types/index.ts'
 
@@ -212,7 +212,7 @@ export async function importSchematic(instanceId: string, file: File): Promise<v
 
 /** 下载原理图原始字节（浏览器端解析 NBT）。 */
 export async function getSchematicBytes(instanceId: string, name: string): Promise<ArrayBuffer> {
-  const res = await fetch(`${API_BASE}/instance/${instanceId}/files/schematics/${encodeURIComponent(name)}/bytes`)
+  const res = await apiFetch(`/instance/${instanceId}/files/schematics/${encodeURIComponent(name)}/bytes`)
   if (!res.ok) throw await apiErrorFrom(res, 'SCHEMATIC_DOWNLOAD_FAILED', '下载原理图失败')
   return res.arrayBuffer()
 }

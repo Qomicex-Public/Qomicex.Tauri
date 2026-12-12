@@ -9,7 +9,7 @@ import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { getAccount, deleteAccount } from '../api/account.ts'
 import { getSkinProfile, uploadSkin, resetSkin, saveSkinTo, getCapeBlobUrl, getMcCapes, getMcCapeImageUrl, equipMcCape, unequipMcCape, invalidateAvatarCache } from '../api/skin.ts'
 import { save } from '@tauri-apps/plugin-dialog'
-import { API_BASE, ApiError } from '../api/client.ts'
+import { apiUrl, ApiError } from '../api/client.ts'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { SkinViewer3D } from '../components/SkinViewer3D.tsx'
 import { CapeManageDialog } from '../components/CapeManageDialog.tsx'
@@ -63,7 +63,7 @@ export default function AccountDetail() {
     }).catch(() => setLoading(false))
   }, [uuid])
 
-  const textureUrl = `${API_BASE}/skin/texture/${uuid}?type=${account?.loginMethod ?? 'Microsoft'}${account?.serverUrl ? `&server=${encodeURIComponent(account.serverUrl)}` : ''}&t=${skinVersion}`
+  const textureUrl = apiUrl(`/skin/texture/${uuid}?type=${account?.loginMethod ?? 'Microsoft'}${account?.serverUrl ? `&server=${encodeURIComponent(account.serverUrl)}` : ''}&t=${skinVersion}`)
 
   // 账号或纹理变化后，旧检测结果不再对应当前预览
   useEffect(() => {
