@@ -36,7 +36,7 @@ function particleCount(intensity: number): number {
   return Math.round((Math.min(100, Math.max(0, intensity)) / 100) * 120)
 }
 
-/** 各节日的粒子形态：圣诞与周年飘雪，春节与元旦放烟花，万圣节飘火星。 */
+/** 粒子形态：万圣节飘橙色火星，其余节日飘雪。 */
 function effectKind(id: FestivalId): 'snow' | 'spark' {
   return id === 'halloween' ? 'spark' : 'snow'
 }
@@ -76,8 +76,14 @@ export function FestivalEffects() {
     }
 
     function step() {
+      // sync() 可能在本帧排队期间把节日置空并 stop()，此时不能再续挂下一帧，
+      // 否则循环在「已禁用」状态下继续空转。
+      if (!festivalId) {
+        rafId = 0
+        return
+      }
       ctx!.clearRect(0, 0, canvas!.width, canvas!.height)
-      const spark = festivalId ? effectKind(festivalId) === 'spark' : false
+      const spark = effectKind(festivalId) === 'spark'
 
       for (const p of particles) {
         p.x += p.vx

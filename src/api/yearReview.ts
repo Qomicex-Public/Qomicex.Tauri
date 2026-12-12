@@ -10,11 +10,6 @@ export function getYearReview(year?: number): Promise<YearReviewRaw> {
   return get<YearReviewRaw>(`/year-review${query}`)
 }
 
-/** 有数据的年份列表（降序）。 */
-export function getYearReviewYears(): Promise<number[]> {
-  return get<number[]>('/year-review/years')
-}
-
 /** 清空本地活动日志。 */
 export function clearYearReviewData(): Promise<unknown> {
   return del('/year-review/data')

@@ -91,6 +91,8 @@ fn activity_dir() -> &'static Path {
     .as_path()
 }
 
+/// 追加一行。持 `WRITE_LOCK`：与读取、轮转互斥，否则 `prune_file` 的 rename
+/// 会让已打开的 append fd 指向被 unlink 的旧 inode，新记录静默丢失。
 fn append_line(path: &Path, line: &str) {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut file = match OpenOptions::new().create(true).append(true).open(path) {
@@ -109,7 +111,13 @@ fn append_line(path: &Path, line: &str) {
     }
 }
 
+/// 读全部非空行。持 `WRITE_LOCK` 避免读到 append 写了一半的行。
 fn read_lines(path: &Path) -> Vec<String> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    read_lines_unlocked(path)
+}
+
+fn read_lines_unlocked(path: &Path) -> Vec<String> {
     let Ok(file) = File::open(path) else {
         return Vec::new();
     };
@@ -128,8 +136,12 @@ fn read_records<T: DeserializeOwned>(path: &Path) -> Vec<T> {
 }
 
 /// 按保留窗口与条数上限重写文件。解析不出时间戳的行一律保留，避免 schema 演进时静默丢数据。
+///
+/// 整段持 `WRITE_LOCK`（`read_lines` 内部重入安全，锁不可重入故用 `read_lines_unlocked`）：
+/// 读 → 过滤 → rename 必须原子，否则期间 append 的记录会随旧 inode 一起丢失。
 fn prune_file(path: &Path, time_field: &str, cutoff: DateTime<Utc>) {
-    let lines = read_lines(path);
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let lines = read_lines_unlocked(path);
     if lines.is_empty() {
         return;
     }

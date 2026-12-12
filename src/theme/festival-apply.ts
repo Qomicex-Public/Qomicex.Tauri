@@ -40,11 +40,6 @@ for (const raw of [anniversary1, newYear, christmas, springFestival, halloween])
   palettes.set(theme.id as FestivalId, theme)
 }
 
-/** 取某节日的色板（已校验）；未知 id 返回 null。 */
-export function getFestivalPalette(id: string): ColorTheme | null {
-  return palettes.get(id as FestivalId) ?? null
-}
-
 /**
  * 应用节日主题；`id` 为 null 时清除。
  *
@@ -67,10 +62,6 @@ export function applyFestival(id: FestivalId | null): void {
   style.textContent = themeToCssBlock(palette, SELECTOR)
   if (!existing) document.head.appendChild(style)
   root.dataset.festival = id
-}
-
-export function clearFestival(): void {
-  applyFestival(null)
 }
 
 /**

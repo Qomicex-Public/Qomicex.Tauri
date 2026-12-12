@@ -34,7 +34,6 @@ struct YearReview {
 pub fn router() -> Router<SharedState> {
     Router::new()
         .route("/year-review", get(get_year_review))
-        .route("/year-review/years", get(get_years))
         .route("/year-review/data", delete(clear_data))
 }
 
@@ -81,22 +80,6 @@ async fn get_year_review(Query(q): Query<YearQuery>) -> ApiResult<Json<YearRevie
         downloads,
         collected_from: earliest,
     }))
-}
-
-async fn get_years() -> ApiResult<Json<Vec<i32>>> {
-    let mut years: Vec<i32> = activity_log::read_sessions()
-        .iter()
-        .filter_map(|s| record_year(&s.started_at))
-        .chain(
-            activity_log::read_downloads()
-                .iter()
-                .filter_map(|d| record_year(&d.completed_at)),
-        )
-        .collect();
-    years.sort_unstable();
-    years.dedup();
-    years.reverse();
-    Ok(Json(years))
 }
 
 async fn clear_data() -> ApiResult<Json<serde_json::Value>> {

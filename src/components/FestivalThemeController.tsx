@@ -20,23 +20,36 @@ export function FestivalThemeController() {
   const { t } = useI18n()
   /** 已弹过确认的节日 id：同一节日只问一次 */
   const askedRef = useRef<string | null>(null)
+  /** 用户拒绝覆盖的节日 id：本会话内不再应用，也不重复询问。 */
+  const declinedRef = useRef<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
 
     async function apply(s: ReturnType<typeof getSettings>) {
       const id = resolveFestivalPreference(s.festivalTheme)
+      if (id && declinedRef.current === id) {
+        applyFestival(null)
+        return
+      }
       // 用户有自定义 .qtheme 且尚未确认覆盖 → 先问，问之前不应用。
-      if (id && getActiveTheme() && !s.festivalOverrideConfirmed && askedRef.current !== id) {
-        askedRef.current = id
-        const ok = await confirm(t('festival.overrideConfirm'))
-        if (cancelled) return
-        if (!ok) {
-          applyFestival(null)
-          return
+      if (id && getActiveTheme() && !s.festivalOverrideConfirmed) {
+        // 同一节日只问一次：saveSettings 写回 confirmed 会经 onSettingsChange
+        // 重入本函数，此处靠 askedRef 挡住重复弹窗。
+        if (askedRef.current !== id) {
+          askedRef.current = id
+          const ok = await confirm(t('festival.overrideConfirm'))
+          if (cancelled) return
+          if (!ok) {
+            declinedRef.current = id
+            applyFestival(null)
+            return
+          }
+          // 不等待：落盘期间的 onSettingsChange 重入由 askedRef 挡住。
+          void saveSettings({ ...getSettings(), festivalOverrideConfirmed: true }).catch(
+            () => {},
+          )
         }
-        const latest = getSettings()
-        saveSettings({ ...latest, festivalOverrideConfirmed: true }).catch(() => {})
       }
       applyFestival(id)
     }
