@@ -19,7 +19,6 @@ pub mod install_tracker;
 pub mod instance;
 pub mod instance_config;
 pub mod instance_group;
-#[cfg(feature = "connector")]
 pub mod kick;
 pub mod launch_tracker;
 pub mod license;

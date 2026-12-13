@@ -13,3 +13,6 @@
 [submodule "Qomicex.Updater"]
 	path = Qomicex.Updater
 	url = https://github.com/Qomicex-Public/Qomicex.Updater.git
+[submodule "Qomicex.Platform"]
+	path = Qomicex.Platform
+	url = https://github.com/Qomicex-Public/Qomicex.Platform.git

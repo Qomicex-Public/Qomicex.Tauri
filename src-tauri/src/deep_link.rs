@@ -418,6 +418,9 @@ impl DeepLinkRegistration {
 ///
 /// 只记参数个数：argv 里就是深链原文，含房间码；`tauri_log!` 会同时落盘到
 /// `{BaseDir}/logs/qomicex-tauri.log` 并回显 stderr，记全文等于把房间码写进日志。
+///
+/// 仅桌面：single-instance 插件只在桌面注册，`unminimize` 等窗口方法在移动端不存在。
+#[cfg(desktop)]
 pub fn handle_second_instance(app: &AppHandle, argv: &[String]) {
     crate::tauri_log!("deep-link", "second instance: {} arg(s)", argv.len());
     if let Some(win) = app.get_webview_window("main") {

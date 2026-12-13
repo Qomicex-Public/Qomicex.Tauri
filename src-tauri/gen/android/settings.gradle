@@ -1,0 +1,5 @@
+include ':app'
+include ':qomicex-platform'
+project(':qomicex-platform').projectDir = new File('../../../Qomicex.Platform/android')
+
+apply from: 'tauri.settings.gradle'

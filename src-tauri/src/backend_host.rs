@@ -67,6 +67,7 @@ pub struct BackendEndpoint {
 /// 前端 `initApiTransport` 在移动端调用：返回进程内后端的 base URL 与 token。
 #[tauri::command]
 pub async fn backend_base_url(
+    app: tauri::AppHandle,
     state: tauri::State<'_, MobileBackendState>,
 ) -> Result<BackendEndpoint, String> {
     if let Some(endpoint) = state.endpoint() {
@@ -76,13 +77,27 @@ pub async fn backend_base_url(
     if let Some(endpoint) = state.endpoint() {
         return Ok(endpoint);
     }
-    let running = start().await?;
+    let running = start(&app).await?;
     let endpoint = running.endpoint();
     *state.running.lock().unwrap() = Some(running);
     Ok(endpoint)
 }
 
-async fn start() -> Result<RunningBackend, String> {
+/// 后端数据目录：Android 没有 `LocalAppData`，必须显式指向应用私有目录，
+/// 否则 `settings::resolve_base_dir()` 会落到不可写路径。
+fn prepare_home(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("解析应用数据目录失败: {error}"))?;
+    std::fs::create_dir_all(&data_dir).map_err(|error| format!("创建数据目录失败: {error}"))?;
+    std::env::set_var("QOMICEX_HOME", &data_dir);
+    Ok(())
+}
+
+async fn start(app: &tauri::AppHandle) -> Result<RunningBackend, String> {
+    prepare_home(app)?;
     let token = uuid::Uuid::new_v4().simple().to_string();
     let (state, router) = qomicex_backend::embedded_router_with_token(token.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))

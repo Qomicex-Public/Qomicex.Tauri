@@ -1,0 +1,101 @@
+name: Android
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-apk:
+    # fork PR 拿不到 QOMICEX_PAT，easytier 依赖拉不下来；与 backend-check 保持一致只跑同仓 PR。
+    if: |
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # ubuntu runner 已带 Android SDK；setup-android 会先装已下架的 `tools` 包并失败。
+      # sdkmanager 不在 PATH，按 SDK 根目录定位 cmdline-tools，并把路径写入 GITHUB_ENV。
+      - name: Install SDK and NDK
+        id: android
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(ls -d "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          NDK="$SDK_ROOT/ndk/27.2.12479018"
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+          } >> "$GITHUB_ENV"
+          echo "ndk=$NDK" >> "$GITHUB_OUTPUT"
+
+      - name: Add Android Rust target
+        run: rustup target add aarch64-linux-android
+
+      - name: Setup connector build deps
+        id: connector
+        uses: ./.github/actions/setup-connector-build
+        with:
+          pat: ${{ secrets.QOMICEX_PAT }}
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build debug APK (arm64)
+        env:
+          PROTOC: ${{ steps.connector.outputs.protoc-path }}
+          NDK: ${{ steps.android.outputs.ndk }}
+        run: |
+          LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          # Actions 的 env 键对连字符不可靠；用 env 命令注入，名称与本地完全一致。
+          ARGS="--target=aarch64-linux-android24 --sysroot=$LLVM/sysroot -isystem $LLVM/sysroot/usr/include -isystem $LLVM/sysroot/usr/include/aarch64-linux-android -isystem $LLVM/lib/clang/18/include"
+          echo "bindgen args: $ARGS"
+          env \
+            "NDK_HOME=$NDK" \
+            "ANDROID_NDK_HOME=$NDK" \
+            "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=$ARGS" \
+            "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=$ARGS" \
+            pnpm exec tauri android build --debug --apk --target aarch64
+
+      # connector 是产品能力，不允许被依赖裁剪悄悄去掉。
+      # cargo tree 对空依赖只 warning + exit 0，必须断言 stdout 非空。
+      - name: Assert connector is linked
+        run: |
+          tree="$(cargo tree --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android \
+            -e normal -i qomicex-connector)"
+          printf '%s\n' "$tree"
+          if [ -z "$tree" ]; then
+            echo "::error::qomicex-connector 不在 Android 依赖树中"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error

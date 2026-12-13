@@ -6212,7 +6212,7 @@ dependencies = [
  "chrono",
  "log",
  "qomicex-backend",
- "rfd 0.16.1",
+ "qomicex-platform",
  "semver",
  "serde",
  "serde_json",
@@ -6234,8 +6234,12 @@ dependencies = [
 [[package]]
 name = "qomicex-platform"
 version = "0.1.0"
-source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=7f105b268c2f084cdb2180f0d27d96e1a92fe738#7f105b268c2f084cdb2180f0d27d96e1a92fe738"
+source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=ba5522da79ed326ab9c0bbef5e2dda5e763cf34b#ba5522da79ed326ab9c0bbef5e2dda5e763cf34b"
 dependencies = [
+ "jni 0.21.1",
+ "log",
+ "raw-window-handle",
+ "rfd 0.16.1",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
