@@ -4600,6 +4600,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
+dependencies = [
+ "byteorder",
+ "crc",
+]
+
+[[package]]
 name = "lzma-rust2"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6103,6 +6113,7 @@ dependencies = [
  "iana-time-zone",
  "libc",
  "lz4_flex",
+ "lzma-rs",
  "md-5",
  "open",
  "pbkdf2 0.12.2",

@@ -3094,6 +3094,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
+dependencies = [
+ "byteorder",
+ "crc",
+]
+
+[[package]]
 name = "lzma-rust2"
 version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4131,6 +4141,7 @@ dependencies = [
  "iana-time-zone",
  "libc",
  "lz4_flex",
+ "lzma-rs",
  "md-5",
  "open",
  "pbkdf2 0.12.2",
@@ -4234,7 +4245,7 @@ dependencies = [
 [[package]]
 name = "qomicex-platform"
 version = "0.1.0"
-source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=3dfcda42fb5f92f4ddfc072fa5954a5d4a1d1a23#3dfcda42fb5f92f4ddfc072fa5954a5d4a1d1a23"
+source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=ba5522da79ed326ab9c0bbef5e2dda5e763cf34b#ba5522da79ed326ab9c0bbef5e2dda5e763cf34b"
 dependencies = [
  "jni 0.21.1",
  "log",
@@ -5501,7 +5512,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
