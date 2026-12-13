@@ -167,7 +167,6 @@ pub type ApiResult<T> = Result<T, ApiError>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "connector")]
     use crate::endpoints::connector::map_connector_error;
 
     /// 回归（issue #182）：联机 join/host 失败时真实报错（如「未在 EasyTier 网络
@@ -175,7 +174,6 @@ mod tests {
     /// CODE_TO_KEY 把 UPSTREAM_ERROR 翻译成通用文案「上游服务请求失败」并丢弃
     /// message → 用户无法排障。改用专属错误码 CONNECTOR_FAILED：不在前端映射表
     /// 中，displayMessage 回退后端 message，真实原因原样透出。
-    #[cfg(feature = "connector")]
     #[test]
     fn connector_error_uses_dedicated_code_and_keeps_message() {
         let err = map_connector_error(qomicex_connector::error::ScaffoldingError::CenterNotFound(
