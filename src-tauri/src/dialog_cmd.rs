@@ -1,11 +1,9 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use rfd::FileDialog;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::async_runtime;
 use tauri::Window;
 
 #[derive(Deserialize)]
@@ -24,33 +22,34 @@ pub struct FilterDef {
 }
 
 #[tauri::command]
-pub fn pick_dialog(window: Window, options: PickDialogOptions) -> Option<String> {
-    let _guard = async_runtime::handle().inner().enter();
-    let mut dialog = FileDialog::new().set_parent(&window);
-
-    if let Some(title) = &options.title {
-        dialog = dialog.set_title(title);
-    }
-    if let Some(path) = &options.default_path {
-        dialog = dialog.set_directory(&PathBuf::from(path));
-    }
-    if let Some(filters) = &options.filters {
-        for f in filters {
-            let exts: Vec<&str> = f.extensions.iter().map(|s| s.as_str()).collect();
-            dialog = dialog.add_filter(&f.name, &exts);
-        }
-    }
-
-    let result = if options.directory.unwrap_or(false) {
-        dialog.pick_folder()
-    } else if options.multiple.unwrap_or(false) {
-        let files = dialog.pick_files();
-        files.and_then(|v| v.into_iter().next())
-    } else {
-        dialog.pick_file()
+pub async fn pick_dialog(
+    window: Window,
+    options: PickDialogOptions,
+) -> Result<Option<String>, String> {
+    let platform = qomicex_platform::Platform::current().map_err(|error| error.to_string())?;
+    let dialog_options = qomicex_platform::DialogOptions {
+        title: options.title,
+        directory: options.directory.unwrap_or(false),
+        default_path: options.default_path.map(PathBuf::from),
+        filters: options
+            .filters
+            .unwrap_or_default()
+            .into_iter()
+            .map(|filter| qomicex_platform::FileFilter {
+                name: filter.name,
+                extensions: filter.extensions,
+            })
+            .collect(),
     };
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        platform.dialogs.pick(&dialog_options, Some(&window))
+    })
+    .await
+    .map_err(|error| format!("对话框任务失败: {error}"))?
+    .map_err(|error| error.to_string())?;
 
-    result.map(|p| p.to_string_lossy().to_string())
+    // `multiple` 由平台层按单选实现：调用方目前只消费第一个路径。
+    Ok(picked.map(|path| path.to_string_lossy().to_string()))
 }
 
 /// 自定义主页组件文件上限；XML 解析层仍限制 256KB，这里给文本数据留出余量。

@@ -1,0 +1,80 @@
+name: Android
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-apk:
+    # fork PR 拿不到 QOMICEX_PAT，easytier 依赖拉不下来；与 backend-check 保持一致只跑同仓 PR。
+    if: |
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install SDK and NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+
+      - name: Add Android Rust target
+        run: rustup target add aarch64-linux-android
+
+      - name: Setup connector build deps
+        id: connector
+        uses: ./.github/actions/setup-connector-build
+        with:
+          pat: ${{ secrets.QOMICEX_PAT }}
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build debug APK (arm64)
+        env:
+          PROTOC: ${{ steps.connector.outputs.protoc-path }}
+          NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
+          ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
+          BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android: >-
+            --target=aarch64-linux-android24
+            --sysroot=/usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+            -isystem /usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include
+            -isystem /usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/aarch64-linux-android
+            -isystem /usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/18/include
+        run: pnpm exec tauri android build --debug --apk --target aarch64
+
+      # connector 是产品能力，不允许被 --no-default-features 或依赖裁剪悄悄去掉。
+      - name: Assert connector is linked
+        run: |
+          cargo tree --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android \
+            -e normal -i qomicex-connector
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
