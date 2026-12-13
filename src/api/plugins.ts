@@ -2,25 +2,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { PluginInfo, PluginPermissionConfig } from '../plugins/types.ts'
-import { API_BASE, post } from './client.ts'
+import { API_BASE, apiFetch, post } from './client.ts'
 
 // 惰性求值：API_BASE 是活绑定（IPC 探测后才切换），模块级常量会捕获旧值
 const base = () => `${API_BASE}/plugins`
 
 export async function fetchPlugins(): Promise<PluginInfo[]> {
-  const res = await fetch(base())
+  const res = await apiFetch(base())
   if (!res.ok) throw new Error(`Failed to fetch plugins: ${res.status}`)
   return res.json()
 }
 
 export async function fetchPlugin(id: string): Promise<PluginInfo> {
-  const res = await fetch(`${base()}/${encodeURIComponent(id)}`)
+  const res = await apiFetch(`${base()}/${encodeURIComponent(id)}`)
   if (!res.ok) throw new Error(`Plugin ${id} not found`)
   return res.json()
 }
 
 export async function setPluginState(id: string, state: string): Promise<void> {
-  const res = await fetch(`${base()}/${encodeURIComponent(id)}/state`, {
+  const res = await apiFetch(`${base()}/${encodeURIComponent(id)}/state`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ state }),
@@ -30,12 +30,12 @@ export async function setPluginState(id: string, state: string): Promise<void> {
 }
 
 export async function rescanPlugins(): Promise<{ scanned: number }> {
-  const res = await fetch(`${base()}/rescan`, { method: 'POST' })
+  const res = await apiFetch(`${base()}/rescan`, { method: 'POST' })
   return res.json()
 }
 
 export async function fetchPluginPermissions(id: string): Promise<PluginPermissionConfig> {
-  const res = await fetch(`${base()}/${encodeURIComponent(id)}/permissions`)
+  const res = await apiFetch(`${base()}/${encodeURIComponent(id)}/permissions`)
   if (!res.ok) throw new Error(`Failed to fetch plugin permissions: ${res.status}`)
   return res.json()
 }
@@ -44,7 +44,7 @@ export async function savePluginPermissions(
   id: string,
   config: PluginPermissionConfig,
 ): Promise<PluginPermissionConfig> {
-  const res = await fetch(`${base()}/${encodeURIComponent(id)}/permissions`, {
+  const res = await apiFetch(`${base()}/${encodeURIComponent(id)}/permissions`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(config),
@@ -54,7 +54,7 @@ export async function savePluginPermissions(
 }
 
 export async function rollbackPlugin(id: string): Promise<PluginInfo> {
-  const res = await fetch(`${base()}/${encodeURIComponent(id)}/rollback`, { method: 'POST' })
+  const res = await apiFetch(`${base()}/${encodeURIComponent(id)}/rollback`, { method: 'POST' })
   if (!res.ok) throw new Error(`Plugin rollback failed: ${res.status}`)
   return res.json()
 }
