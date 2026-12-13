@@ -69,16 +69,18 @@ jobs:
       - name: Build debug APK (arm64)
         env:
           PROTOC: ${{ steps.connector.outputs.protoc-path }}
-          NDK_HOME: ${{ steps.android.outputs.ndk }}
-          ANDROID_NDK_HOME: ${{ steps.android.outputs.ndk }}
-          # GITHUB_ENV 不接受带连字符的变量名，必须用步骤 env 传给进程。
-          BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android: >-
-            --target=aarch64-linux-android24
-            --sysroot=${{ steps.android.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/sysroot
-            -isystem ${{ steps.android.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include
-            -isystem ${{ steps.android.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/aarch64-linux-android
-            -isystem ${{ steps.android.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/18/include
-        run: pnpm exec tauri android build --debug --apk --target aarch64
+          NDK: ${{ steps.android.outputs.ndk }}
+        run: |
+          LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          # Actions 的 env 键对连字符不可靠；用 env 命令注入，名称与本地完全一致。
+          ARGS="--target=aarch64-linux-android24 --sysroot=$LLVM/sysroot -isystem $LLVM/sysroot/usr/include -isystem $LLVM/sysroot/usr/include/aarch64-linux-android -isystem $LLVM/lib/clang/18/include"
+          echo "bindgen args: $ARGS"
+          env \
+            "NDK_HOME=$NDK" \
+            "ANDROID_NDK_HOME=$NDK" \
+            "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=$ARGS" \
+            "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=$ARGS" \
+            pnpm exec tauri android build --debug --apk --target aarch64
 
       # connector 是产品能力，不允许被依赖裁剪悄悄去掉。
       # cargo tree 对空依赖只 warning + exit 0，必须断言 stdout 非空。
