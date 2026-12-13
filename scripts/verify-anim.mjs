@@ -113,6 +113,14 @@ try {
   await page.evaluate(() => {
     for (const n of document.querySelectorAll('main [data-reveal]')) n.dataset.qmxOld = '1'
   })
+  const indicatorSample = () =>
+    page.evaluate(() => {
+      const el = document.querySelector('#sidebar-nav > span[aria-hidden]')
+      if (!el) return null
+      const cs = getComputedStyle(el)
+      return { transform: cs.transform, opacity: Number(cs.opacity) }
+    })
+  const indicatorBefore = await indicatorSample()
   await page.click('a[href="/instances"]')
   // 首帧必须在**页面内**捕获：`page.click` 只保证事件派发，React 还没提交新页面
   // 的 DOM；而「先 waitForFunction 再 sample」是两次浏览器往返，期间动画可能已经
@@ -143,6 +151,13 @@ try {
   const settled = await sample(page, 'main [data-reveal]')
   check('页面入场：700ms 后全部不透明', settled.every((s) => s.opacity > 0.99))
   check('页面入场：结束后无内联 transform 残留', settled.every((s) => !s.hasInlineTransform))
+
+  const indicatorAfter = await indicatorSample()
+  check(
+    '侧边栏指示器：路由切换后显示且位置已更新',
+    !!indicatorAfter && indicatorAfter.opacity > 0.99 && indicatorAfter.transform !== indicatorBefore?.transform,
+    `${JSON.stringify(indicatorBefore)} → ${JSON.stringify(indicatorAfter)}`,
+  )
 
   // --- 场景 2：列表入场（实例页：stub 没有数据，这里补两条版本记录） ---
   await page.route('**/api/versions/scan**', async (route) => {

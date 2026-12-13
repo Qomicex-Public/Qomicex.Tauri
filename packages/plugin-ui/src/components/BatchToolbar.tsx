@@ -39,9 +39,8 @@ export function BatchToolbar({ selectedCount, onClear, onSelectAll, children, cl
   // Portal 到 body：fixed 悬浮层不依赖祖先链。祖先若带 transform/filter/
   // will-change/contain 会劫持 fixed 的 containing block（如实例详情 tab 滚动
   // 容器的 translateZ(0)），导致工具栏随列表滚动而离开视口。
-  // 水平居中相对内容区而非视口：--sidebar-w 由 Sidebar 按展开态写入
-  // documentElement（收起 4rem / 展开 13rem）；left 动画时长与侧边栏
-  // .sidebar-expand-transition 保持一致，切换时工具栏平滑跟随。
+  // 水平居中相对内容区而非视口：--sidebar-w 由 Sidebar 写入
+  // documentElement（胶囊宽 4.25rem + 左边距 0.75rem）。
   // 回退值取 0：--sidebar-w 未定义时（组件被独立使用）不加偏移，保持视口居中。
   // 两条「减弱动效」路径各由一处负责，互不重叠：
   //   · host 的「界面动画」开关把 --anim-duration-multiplier 置 0，duration 的 calc 随之归零；

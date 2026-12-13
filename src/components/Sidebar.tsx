@@ -1,20 +1,19 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { Box, Compass, Download, FileText, Gamepad2, House, Menu, Network, Settings, User, type LucideIcon } from 'lucide-react'
-import { Button, Tooltip } from './ui'
+import { Box, Compass, Download, FileText, Gamepad2, House, Network, Settings, User, type LucideIcon } from 'lucide-react'
+import { Tooltip } from './ui'
 import { useHasRunningInstances } from '../stores/runningStore.ts'
 import { useI18n } from '../i18n/index.tsx'
 import { cn } from '../lib/utils.ts'
+import { gpuVars, readMotion, sec } from '../lib/motion.ts'
 import { useSlotContent } from '../plugins/slots.tsx'
 import { useSidebarOrderStore } from '../stores/sidebarOrderStore.ts'
 import { pluginEntryIds, sortByStoredOrder } from '../lib/sidebar-order.ts'
-import { getSettings } from '../api/settings.ts'
-import { SidebarExpansionContext, loadSidebarExpanded, saveSidebarExpanded, useSidebarExpanded } from './sidebarExpansion.tsx'
 
 export interface NavLinkDef {
   to: string
@@ -33,96 +32,67 @@ export const NAV_LINKS: readonly NavLinkDef[] = [
   { to: '/log-analysis', key: 'logAnalysis', icon: <FileText className="h-5 w-5" /> },
 ]
 
-/** 主导航列表 id；开关按钮的 aria-controls 指向它 */
+/** 主导航列表 id */
 const NAV_LIST_ID = 'sidebar-nav'
 
-/** 行内图标槽宽度：与收起态行宽一致，保证两种状态下图标 x 不变 */
-const ICON_SLOT = 'flex h-11 w-11 shrink-0 items-center justify-center'
+/**
+ * 胶囊侧边栏的图标块：固定 48px 圆角方块，只放图标，名称走 tooltip。
+ * 配色跟随主题表面：胶囊铺 --card（深色主题深、浅色主题浅），选中块用主题色
+ * --primary，图标走 muted-foreground / accent，与原侧边栏同一套 token。
+ * 选中块由列表内的滑动指示块绘制（见 Sidebar），链接本身只换图标色；
+ * 底部两项不在滑动列表内，选中时直接铺底。
+ */
+const TILE =
+  'relative z-10 flex h-12 w-12 items-center justify-center rounded-2xl anim-tap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
 
-/** 行文字：收起时被行宽裁掉，展开时占满剩余宽度 */
-const ROW_LABEL = 'min-w-0 flex-1 truncate whitespace-nowrap text-sm transition-opacity duration-200 anim-transition'
-
-/** 行选中指示条 */
-const ROW_INDICATOR = 'anim-indicator absolute left-0 top-1/2 w-0.5 -translate-y-1/2 rounded-r-full bg-primary'
+/** tooltip 用主题 popover 配色，只把圆角改成全圆角 */
+const TOOLTIP_CLASS = 'rounded-full border-border/60 bg-popover px-3 py-1 text-[13px] font-medium text-popover-foreground shadow-xl shadow-black/20'
 
 export function NavItem({ to, label, icon, end }: { to: string; label: string; icon: React.ReactNode; end?: boolean }) {
-  const { expanded } = useSidebarExpanded()
-
-  const link = (
-    <NavLink
-      to={to}
-      end={end}
-      aria-label={label}
-      className={({ isActive }) =>
-        cn(
-          'relative flex h-11 items-center overflow-hidden rounded-lg transition-colors duration-200 anim-transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-          expanded ? 'w-full' : 'w-11',
-          isActive
-            ? 'bg-primary/10 text-primary'
-            : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-        )
-      }
-    >
-      {({ isActive }) => (
-        <>
-          <span className={cn(ROW_INDICATOR, 'h-5', isActive ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
-          <span className={ICON_SLOT}>{icon}</span>
-          <span aria-hidden className={cn(ROW_LABEL, expanded ? 'opacity-100' : 'opacity-0')}>
-            {label}
-          </span>
-        </>
-      )}
-    </NavLink>
-  )
-
   return (
-    <li className="relative flex w-full justify-center">
-      {expanded ? link : <Tooltip content={label} side="right">{link}</Tooltip>}
+    <li className="flex w-full justify-center">
+      <Tooltip content={label} side="right" delay={150} className={TOOLTIP_CLASS}>
+        <NavLink
+          to={to}
+          end={end}
+          aria-label={label}
+          className={({ isActive }) =>
+            cn(TILE, isActive ? 'text-primary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground')
+          }
+        >
+          {icon}
+        </NavLink>
+      </Tooltip>
     </li>
   )
 }
 
 function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string; label: string; icon: LucideIcon; showPingDot?: boolean }) {
-  const { expanded } = useSidebarExpanded()
-
-  const link = (
-    <NavLink
-      to={to}
-      aria-label={label}
-      className={({ isActive }) =>
-        cn(
-          'relative flex h-9 items-center overflow-hidden rounded-lg transition-colors duration-200 anim-transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-          expanded ? 'w-full' : 'w-11',
-          isActive
-            ? 'bg-primary/10 text-primary'
-            : showPingDot
-              ? 'text-green-500 hover:bg-green-500/10'
-              : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-        )
-      }
-    >
-      {({ isActive }) => (
-        <>
-          <span className={cn(ROW_INDICATOR, 'h-4', isActive ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
-          <span className="flex h-9 w-11 shrink-0 items-center justify-center">
-            <span className="relative flex items-center justify-center">
-              <IconComp className="h-4 w-4" />
-              {showPingDot && (
-                <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-green-500 animate-ping" />
-              )}
-            </span>
-          </span>
-          <span aria-hidden className={cn(ROW_LABEL, expanded ? 'opacity-100' : 'opacity-0')}>
-            {label}
-          </span>
-        </>
-      )}
-    </NavLink>
-  )
-
   return (
-    <div className="relative flex w-full justify-center">
-      {expanded ? link : <Tooltip content={label} side="right">{link}</Tooltip>}
+    <div className="flex w-full justify-center">
+      <Tooltip content={label} side="right" delay={150} className={TOOLTIP_CLASS}>
+        <NavLink
+          to={to}
+          aria-label={label}
+          className={({ isActive }) =>
+            cn(
+              TILE,
+              isActive
+                ? 'bg-primary text-primary-foreground'
+                : showPingDot
+                  ? 'text-green-500 hover:bg-green-500/10'
+                  : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+            )
+          }
+        >
+          <span className="relative flex items-center justify-center">
+            <IconComp className="h-5 w-5" />
+            {showPingDot && (
+              <span className="absolute -right-1.5 -top-1.5 h-2 w-2 rounded-full bg-green-500 animate-ping" />
+            )}
+          </span>
+        </NavLink>
+      </Tooltip>
     </div>
   )
 }
@@ -130,51 +100,42 @@ function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string;
 export default function Sidebar() {
   const hasRunning = useHasRunningInstances()
   const { t } = useI18n()
-  const [expanded, setExpanded] = useState(() => loadSidebarExpanded())
+  const location = useLocation()
   const links = NAV_LINKS.map(l => ({ ...l, label: t(`layout.sidebar.${l.key}`) }))
   const order = useSidebarOrderStore((s) => s.order)
   const pluginRegistrations = useSlotContent('sidebar:bottom')
-  const navRef = useRef<HTMLUListElement>(null)
+  const navRef = useRef<HTMLElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  // 选中块在列表内的纵向位置；null 表示当前路由不在主导航里（选中块隐藏）。
+  const [indicatorY, setIndicatorY] = useState<number | null>(null)
+  // 首帧定位不带过渡，避免选中块从列表顶部滑下来；定位后下一帧再打开。
+  const [indicatorReady, setIndicatorReady] = useState(false)
 
-  // 切换回调同时更新 state 与 localStorage；不在 mount effect 里写入。
-  const applyExpanded = useCallback((next: boolean) => {
-    setExpanded(next)
-    saveSidebarExpanded(next)
+  // 侧边栏占位宽度暴露为 --sidebar-w（胶囊 4.25rem + 左边距 0.75rem），供 portal 到
+  // body 的悬浮层（如 BatchToolbar）相对内容区水平居中，而不是相对整个视口。
+  useEffect(() => {
+    document.documentElement.style.setProperty('--sidebar-w', '5rem')
+    return () => {
+      document.documentElement.style.removeProperty('--sidebar-w')
+    }
   }, [])
 
-  // 侧边栏宽度暴露为 --sidebar-w（w-16=4rem / w-52=13rem），供 portal 到 body 的
-  // 悬浮层（如 BatchToolbar）相对内容区水平居中，而不是相对整个视口。
-  useEffect(() => {
-    document.documentElement.style.setProperty('--sidebar-w', expanded ? '13rem' : '4rem')
-  }, [expanded])
-
-  const expansionValue = useMemo(
-    () => ({ expanded, setExpanded: applyExpanded }),
-    [expanded, applyExpanded]
-  )
-
-  const toggleLabel = expanded ? t('layout.sidebar.collapse') : t('layout.sidebar.expand')
-
-  // 侧边栏入场动画
+  // 胶囊入场：整条从左侧滑入；关闭动画时直接落终态，不写内联 opacity/transform。
   useEffect(() => {
     const el = navRef.current
     if (!el) return
+    const motion = readMotion()
+    if (!motion.enabled) return
 
-    const settings = getSettings()
-    if (!settings.animationsEnabled) return
-
-    const speed = settings.animationSpeed ?? 1
-    const children = Array.from(el.querySelectorAll('li'))
-
-    gsap.fromTo(children,
-      { opacity: 0, x: -8 },
+    gsap.fromTo(el,
+      { opacity: 0, x: -16 },
       {
         opacity: 1,
         x: 0,
-        duration: 0.25 / speed,
-        stagger: 0.03 / speed,
+        duration: sec(350, motion),
         ease: 'power3.out',
-        force3D: settings.gpuAcceleration !== false
+        ...gpuVars(motion),
+        clearProps: 'transform,opacity',
       }
     )
   }, [])
@@ -193,51 +154,61 @@ export default function Sidebar() {
     ],
     order,
   )
+  const entriesKey = entries.map((entry) => entry.id).join('\n')
+
+  // 选中块跟随当前路由的链接位置；顺序变化（设置里拖动排序）与窗口尺寸变化时重新量。
+  useLayoutEffect(() => {
+    const measure = () => {
+      const list = listRef.current
+      const active = list?.querySelector<HTMLElement>('[aria-current="page"]')
+      setIndicatorY(active ? active.offsetTop : null)
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [location.pathname, entriesKey])
+
+  useEffect(() => {
+    if (indicatorY === null || indicatorReady) return
+    const raf = requestAnimationFrame(() => setIndicatorReady(true))
+    return () => cancelAnimationFrame(raf)
+  }, [indicatorY, indicatorReady])
 
   return (
     <nav
-      className={cn(
-        'anim-transition sidebar-expand-transition flex shrink-0 flex-col items-center overflow-x-hidden border-r border-border/50 bg-card/80 shadow-xl shadow-black/20',
-        expanded ? 'w-52' : 'w-16'
-      )}
+      ref={navRef}
+      className="relative z-20 my-3 ml-3 flex w-[4.25rem] shrink-0 flex-col items-center rounded-[2rem] bg-card py-3 text-card-foreground shadow-2xl shadow-black/30 ring-1 ring-border/60 transition-colors duration-300 anim-transition"
     >
-      <div className="flex w-full flex-col items-center border-b border-border pb-3 pt-[18px]">
-        <div className="flex h-8 w-8 items-center justify-center">
-          <img src="/logo.svg" alt="Qomicex" className="h-full w-full rounded-lg object-cover" />
-        </div>
+      <div className="flex h-12 w-12 items-center justify-center">
+        <img src="/logo.svg" alt="Qomicex" className="h-9 w-9 rounded-xl object-cover" />
       </div>
 
-      <SidebarExpansionContext.Provider value={expansionValue}>
-        <div className="flex w-full justify-start px-2.5 py-2">
-          <span className={ICON_SLOT}>
-            <Tooltip content={toggleLabel} side="right">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="anim-transition"
-                onClick={() => applyExpanded(!expanded)}
-                aria-label={toggleLabel}
-                aria-expanded={expanded}
-                aria-controls={NAV_LIST_ID}
-              >
-                <Menu className="h-4 w-4" />
-              </Button>
-            </Tooltip>
-          </span>
-        </div>
+      <ul
+        id={NAV_LIST_ID}
+        ref={listRef}
+        className="relative mt-2 flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        <span
+          aria-hidden
+          className={cn(
+            'anim-indicator pointer-events-none absolute left-1/2 top-0 h-12 w-12 rounded-2xl bg-primary',
+            indicatorY === null ? 'opacity-0' : 'opacity-100'
+          )}
+          style={{
+            transform: `translate(-50%, ${indicatorY ?? 0}px)`,
+            ...(indicatorReady ? {} : { transition: 'none' }),
+          }}
+        />
+        {entries.map((entry) => (
+          <Fragment key={entry.id}>{entry.node}</Fragment>
+        ))}
+      </ul>
 
-        <ul id={NAV_LIST_ID} ref={navRef} className="flex w-full flex-1 flex-col items-center gap-0.5 px-2.5 py-2">
-          {entries.map((entry) => (
-            <Fragment key={entry.id}>{entry.node}</Fragment>
-          ))}
-        </ul>
-
-        <div className="flex w-full flex-col items-center border-t border-border px-2.5 py-2 pb-4 gap-1">
-          <BottomNavItem to="/running" label={t('layout.sidebar.running')} icon={Gamepad2} showPingDot={hasRunning} />
-          <BottomNavItem to="/settings" label={t('layout.sidebar.settings')} icon={Settings} />
-        </div>
-      </SidebarExpansionContext.Provider>
+      <div className="flex w-full flex-col items-center gap-1 px-2 pt-1">
+        <span aria-hidden className="mb-1 h-px w-6 bg-border" />
+        <BottomNavItem to="/running" label={t('layout.sidebar.running')} icon={Gamepad2} showPingDot={hasRunning} />
+        <BottomNavItem to="/settings" label={t('layout.sidebar.settings')} icon={Settings} />
+      </div>
     </nav>
   )
 }
