@@ -36,12 +36,28 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # ubuntu runner 已带 Android SDK；setup-android 会先装已下架的 `tools` 包并失败，
-      # 直接调用 runner 上的 sdkmanager 安装所需组件。
+      # ubuntu runner 已带 Android SDK；setup-android 会先装已下架的 `tools` 包并失败。
+      # sdkmanager 不在 PATH，按 SDK 根目录定位 cmdline-tools，并把路径写入 GITHUB_ENV。
       - name: Install SDK and NDK
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(ls -d "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          NDK="$SDK_ROOT/ndk/27.2.12479018"
+          LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+            echo "NDK_HOME=$NDK"
+            echo "ANDROID_NDK_HOME=$NDK"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android<<EOF"
+            echo "--target=aarch64-linux-android24 --sysroot=$LLVM/sysroot -isystem $LLVM/sysroot/usr/include -isystem $LLVM/sysroot/usr/include/aarch64-linux-android -isystem $LLVM/lib/clang/18/include"
+            echo "EOF"
+          } >> "$GITHUB_ENV"
 
       - name: Add Android Rust target
         run: rustup target add aarch64-linux-android
@@ -57,14 +73,6 @@ jobs:
       - name: Build debug APK (arm64)
         env:
           PROTOC: ${{ steps.connector.outputs.protoc-path }}
-          NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
-          ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
-          BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android: >-
-            --target=aarch64-linux-android24
-            --sysroot=/usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/sysroot
-            -isystem /usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include
-            -isystem /usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/aarch64-linux-android
-            -isystem /usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/18/include
         run: pnpm exec tauri android build --debug --apk --target aarch64
 
       # connector 是产品能力，不允许被依赖裁剪悄悄去掉。
