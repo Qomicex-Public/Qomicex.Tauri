@@ -1,19 +1,43 @@
 package com.tauri_app.qomicex_launcher
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import com.qomicex.platform.PlatformBridge
 
 class MainActivity : TauriActivity() {
+  private val notificationPermission =
+    registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (!granted) {
+        Log.w(TAG, "POST_NOTIFICATIONS 被拒绝：前台服务仍会运行，但通知不可见")
+      }
+    }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    requestNotificationPermission()
+  }
+
+  // 通知不授予只影响可见性，不阻断启动。
+  private fun requestNotificationPermission() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
   }
 
   // 平台选择器（SAF）需要 Activity 结果；非平台请求继续交给 Tauri 插件链。
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
     if (PlatformBridge.onActivityResult(requestCode, resultCode, data)) return
     super.onActivityResult(requestCode, resultCode, data)
+  }
+
+  private companion object {
+    const val TAG = "QomicexNotification"
   }
 }

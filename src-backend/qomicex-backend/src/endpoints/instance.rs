@@ -587,6 +587,12 @@ async fn create_instance(
         memory_mode: normalize_memory_mode(req.memory_mode)?,
         memory_expert_mode: req.memory_expert_mode,
         gc: normalize_gc(req.gc)?,
+        // Android 的 HOME 常为 `/`，字面量 `.minecraft` 经 home 展开会落到不可写路径。
+        #[cfg(target_os = "android")]
+        game_dir: req
+            .game_dir
+            .unwrap_or_else(crate::settings::default_game_dir),
+        #[cfg(not(target_os = "android"))]
         game_dir: req.game_dir.unwrap_or_else(|| ".minecraft".to_string()),
         ..Default::default()
     };

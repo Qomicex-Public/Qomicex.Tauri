@@ -1,13 +1,16 @@
 package com.tauri_app.qomicex_launcher
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
 import android.os.RemoteException
+import android.util.Log
 import com.qomicex.platform.PlatformBridge
 
 /**
@@ -51,6 +54,11 @@ class GameService : Service() {
     }
 
     private fun ensureForeground() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w(TAG, "POST_NOTIFICATIONS 未授予：前台服务继续运行，但通知不可见")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
@@ -71,5 +79,9 @@ class GameService : Service() {
             .setOngoing(true)
             .build()
         startForeground(0x5147, notification)
+    }
+
+    private companion object {
+        const val TAG = "QomicexGameService"
     }
 }
