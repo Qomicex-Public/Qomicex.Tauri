@@ -463,6 +463,8 @@ pub fn run() {
             webkit::webkit_compat_active,
             #[cfg(target_os = "android")]
             backend_host::backend_base_url,
+            #[cfg(all(target_os = "android", debug_assertions))]
+            backend_host::android_jvm_probe,
             #[cfg(desktop)]
             curseforge_dl::open_blocked_download_window,
             #[cfg(desktop)]

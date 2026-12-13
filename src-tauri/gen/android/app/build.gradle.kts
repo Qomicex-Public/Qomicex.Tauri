@@ -49,6 +49,7 @@ android {
         jvmTarget = "1.8"
     }
     buildFeatures {
+        aidl = true
         buildConfig = true
     }
 }

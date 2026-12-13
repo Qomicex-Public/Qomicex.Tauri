@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">"Qomicex Launcher"</string>
     <string name="main_activity_title">"Qomicex Launcher"</string>
+    <string name="game_service_channel">"游戏运行"</string>
+    <string name="game_service_title">"Minecraft 正在运行"</string>
 </resources>
