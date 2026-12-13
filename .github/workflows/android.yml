@@ -36,8 +36,8 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
+      # ubuntu runner 已带 Android SDK；setup-android 会先装已下架的 `tools` 包并失败，
+      # 直接调用 runner 上的 sdkmanager 安装所需组件。
       - name: Install SDK and NDK
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
@@ -67,11 +67,17 @@ jobs:
             -isystem /usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/18/include
         run: pnpm exec tauri android build --debug --apk --target aarch64
 
-      # connector 是产品能力，不允许被 --no-default-features 或依赖裁剪悄悄去掉。
+      # connector 是产品能力，不允许被依赖裁剪悄悄去掉。
+      # cargo tree 对空依赖只 warning + exit 0，必须断言 stdout 非空。
       - name: Assert connector is linked
         run: |
-          cargo tree --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android \
-            -e normal -i qomicex-connector
+          tree="$(cargo tree --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android \
+            -e normal -i qomicex-connector)"
+          printf '%s\n' "$tree"
+          if [ -z "$tree" ]; then
+            echo "::error::qomicex-connector 不在 Android 依赖树中"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
