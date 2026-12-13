@@ -15,7 +15,7 @@
 // 由此：插件贡献给宿主渲染的一切文案（菜单、安装方式、悬浮窗标题、进度标题、
 // 步骤标签…）都不再依赖启动器 i18n——那是启动器内置功能的命名空间。
 
-import { API_BASE } from '../api/client.ts'
+import { API_BASE, apiFetch } from '../api/client.ts'
 import { resolveLang } from '../i18n/lang.ts'
 import type { PluginManifest } from './types.ts'
 
@@ -29,7 +29,7 @@ type Bundle = Record<string, string>
 const bundleCache = new Map<string, Bundle>()
 
 function fetchJson(url: string): Promise<unknown | null> {
-  return fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null)
+  return apiFetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null)
 }
 
 /**

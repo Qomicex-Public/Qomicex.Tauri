@@ -5,7 +5,7 @@ import type { PluginInfo } from './types.ts'
 import { isPermissionGranted } from './permissions.ts'
 import { createPluginBridge } from './plugin-api.ts'
 import { injectCss, registerThemeSync, unregisterThemeSync, getThemeVarsCss, themeBridgeScript } from './plugin-css.ts'
-import { API_BASE } from '../api/client.ts'
+import { API_BASE, apiFetch, apiUrl } from '../api/client.ts'
 import { backendEndpointPermission, resolveBackendMethod } from './backend-guard.ts'
 import { applyThemeOverride, clearThemeOverride } from '../theme/override.ts'
 import { normalizeHex, THEME_COLOR_MODE_BACKGROUND } from '../lib/themeColor.ts'
@@ -60,7 +60,7 @@ const destroyedIframes = new WeakSet<HTMLIFrameElement>()
 
 export function getFileUrl(pluginId: string, frontend: string, path: string) {
   const base = frontend.split('/').slice(0, -1).join('/')
-  return `${API_BASE}/plugins/${pluginId}/files/${base ? base + '/' + path : path}`
+  return apiUrl(`${API_BASE}/plugins/${pluginId}/files/${base ? base + '/' + path : path}`)
 }
 
 function toAssetUrl(src: string, fileUrl: (p: string) => string): string {
@@ -472,7 +472,7 @@ async function loadSandboxContent(plugin: PluginInfo, iframe: HTMLIFrameElement,
   if (!entry) return
   try {
     const fileUrl = (p: string) => getFileUrl(plugin.manifest.id, entry, p)
-    const res = await fetch(fileUrl(entry.split('/').pop()!))
+    const res = await apiFetch(fileUrl(entry.split('/').pop()!))
     if (!res.ok) return
     let html = await res.text()
 
@@ -544,7 +544,7 @@ async function loadInlineContent(plugin: PluginInfo, container: HTMLDivElement) 
     const fileUrl = (p: string) => getFileUrl(plugin.manifest.id, entry, p)
     const fetchUrl = fileUrl(entry.split('/').pop()!)
     console.log('[sandbox] fetching inline', fetchUrl)
-    const res = await fetch(fetchUrl)
+    const res = await apiFetch(fetchUrl)
     if (!res.ok) {
       console.warn('[sandbox] inline fetch failed', plugin.manifest.id, res.status)
       return
