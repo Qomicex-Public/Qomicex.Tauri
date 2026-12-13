@@ -58,9 +58,15 @@ const slotSandboxes = new Map<string, SandboxInstance[]>()
 /// 及其整棵 DOM（#236）。用弱集合标记已销毁，供 onload 回调判定。
 const destroyedIframes = new WeakSet<HTMLIFrameElement>()
 
-export function getFileUrl(pluginId: string, frontend: string, path: string) {
+/** 插件文件在 API 下的相对路径；`apiFetch` 会自己拼 API_BASE。 */
+function getFilePath(pluginId: string, frontend: string, path: string) {
   const base = frontend.split('/').slice(0, -1).join('/')
-  return apiUrl(`${API_BASE}/plugins/${pluginId}/files/${base ? base + '/' + path : path}`)
+  return `/plugins/${pluginId}/files/${base ? base + '/' + path : path}`
+}
+
+/** 浏览器原生资源 URL（script/css/img）；必须带 query token。 */
+export function getFileUrl(pluginId: string, frontend: string, path: string) {
+  return apiUrl(getFilePath(pluginId, frontend, path))
 }
 
 function toAssetUrl(src: string, fileUrl: (p: string) => string): string {
@@ -472,7 +478,7 @@ async function loadSandboxContent(plugin: PluginInfo, iframe: HTMLIFrameElement,
   if (!entry) return
   try {
     const fileUrl = (p: string) => getFileUrl(plugin.manifest.id, entry, p)
-    const res = await apiFetch(fileUrl(entry.split('/').pop()!))
+    const res = await apiFetch(getFilePath(plugin.manifest.id, entry, entry.split('/').pop()!))
     if (!res.ok) return
     let html = await res.text()
 
@@ -542,7 +548,7 @@ async function loadInlineContent(plugin: PluginInfo, container: HTMLDivElement) 
   try {
     const entry = plugin.manifest.entry.frontend
     const fileUrl = (p: string) => getFileUrl(plugin.manifest.id, entry, p)
-    const fetchUrl = fileUrl(entry.split('/').pop()!)
+    const fetchUrl = getFilePath(plugin.manifest.id, entry, entry.split('/').pop()!)
     console.log('[sandbox] fetching inline', fetchUrl)
     const res = await apiFetch(fetchUrl)
     if (!res.ok) {

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { PluginInfo, PluginPermissionConfig } from '../plugins/types.ts'
-import { API_BASE, apiFetch, post } from './client.ts'
+import { apiFetch, post } from './client.ts'
 
 // 惰性求值：API_BASE 是活绑定（IPC 探测后才切换），模块级常量会捕获旧值
-const base = () => `${API_BASE}/plugins`
+const base = () => '/plugins'
 
 export async function fetchPlugins(): Promise<PluginInfo[]> {
   const res = await apiFetch(base())

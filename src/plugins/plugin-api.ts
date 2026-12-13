@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { API_BASE, apiFetch } from '../api/client.ts'
+import { apiFetch } from '../api/client.ts'
 import { openStream, createSseParser, uploadFile } from '../api/ipc.ts'
 import { addTask } from '../stores/downloadStore.ts'
 import { normalizeResourceKind } from '../lib/downloadGroups.ts'
@@ -338,12 +338,12 @@ export interface PluginBridge {
 export function createPluginBridge(pluginId: string): PluginBridge {
   return {
     getSettings: async () => {
-      const res = await apiFetch(`${API_BASE}/plugins/settings/${pluginId}`)
+      const res = await apiFetch(`/plugins/settings/${pluginId}`)
       if (!res.ok) throw new Error(`Failed to get settings: ${res.status}`)
       return res.json()
     },
     setSettings: async (key, value) => {
-      const res = await apiFetch(`${API_BASE}/plugins/settings/${pluginId}`, {
+      const res = await apiFetch(`/plugins/settings/${pluginId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key, value })
@@ -351,7 +351,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       if (!res.ok) throw new Error(`Failed to set settings: ${res.status}`)
     },
     setCache: async (key, value, ttlSeconds) => {
-      const res = await apiFetch(`${API_BASE}/plugins/cache/${pluginId}`, {
+      const res = await apiFetch(`/plugins/cache/${pluginId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key, value, ttlSeconds })
@@ -359,7 +359,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       if (!res.ok) throw new Error(`Failed to set cache: ${res.status}`)
     },
     getCache: async (key) => {
-      const res = await apiFetch(`${API_BASE}/plugins/cache/${pluginId}?key=${encodeURIComponent(key)}`)
+      const res = await apiFetch(`/plugins/cache/${pluginId}?key=${encodeURIComponent(key)}`)
       if (!res.ok) throw new Error(`Failed to get cache: ${res.status}`)
       const data = await res.json()
       return data.value ?? null
@@ -369,7 +369,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       const method = (d?._method as string) ?? (data ? 'POST' : 'GET')
       const body = d ? { ...d } : undefined
       if (body) delete body._method
-      const res = await apiFetch(`${API_BASE}${endpoint}`, {
+      const res = await apiFetch(`${endpoint}`, {
         method,
         headers: body ? { 'Content-Type': 'application/json' } : undefined,
         body: body ? JSON.stringify(body) : undefined
@@ -398,7 +398,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res.json()
     },
     proxyFetch: async (req) => {
-      const res = await apiFetch(`${API_BASE}/plugins/proxy`, {
+      const res = await apiFetch(`/plugins/proxy`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         // pluginId 放在展开之后：出网策略由启动器按插件身份查表，插件传进来的
@@ -439,7 +439,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return registry.call(targetId, method, args)
     },
     callWasm: async (pluginId, exportName) => {
-      const res = await apiFetch(`${API_BASE}/plugins/wasm/${encodeURIComponent(pluginId)}/invoke`, {
+      const res = await apiFetch(`/plugins/wasm/${encodeURIComponent(pluginId)}/invoke`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ export: exportName ?? 'on_load' })
@@ -448,13 +448,13 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res.json()
     },
     listWasmPlugins: async () => {
-      const res = await apiFetch(`${API_BASE}/plugins/wasm`)
+      const res = await apiFetch(`/plugins/wasm`)
       if (!res.ok) throw new Error(`WASM list failed: ${res.status}`)
       const data = await res.json()
       return data.plugins ?? []
     },
     readText: async (path, options) => {
-      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/read`, {
+      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/read`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path, mode: 'text', start: options?.start, length: options?.length })
@@ -462,7 +462,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res as { path: string; content: string }
     },
     readBytes: async (path, options) => {
-      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/read`, {
+      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/read`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path, mode: 'byte', start: options?.start, length: options?.length })
@@ -470,7 +470,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res as { path: string; contentBase64: string }
     },
     writeText: async (path, content) => {
-      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/write`, {
+      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/write`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path, content })
@@ -478,7 +478,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res as { path: string }
     },
     writeBytes: async (path, bytes) => {
-      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/write`, {
+      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/write`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path, contentBase64: bytesToBase64(bytes) })
@@ -486,7 +486,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res as { path: string }
     },
     deleteFile: async (path) => {
-      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/delete`, {
+      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/delete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path })
@@ -494,7 +494,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res as { path: string }
     },
     deleteDir: async (path, opts) => {
-      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/delete-dir`, {
+      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/delete-dir`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path, recursive: opts?.recursive === true })
@@ -502,7 +502,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res as { path: string; removed: number }
     },
     execCommand: async (command, timeoutMs) => {
-      const res = await apiFetch(`${API_BASE}/plugins/shell/${encodeURIComponent(pluginId)}`, {
+      const res = await apiFetch(`/plugins/shell/${encodeURIComponent(pluginId)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ command, timeoutMs })
@@ -514,12 +514,12 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res.json()
     },
     getSystemInfo: async () => {
-      const res = await apiFetch(`${API_BASE}/systeminfo`)
+      const res = await apiFetch(`/systeminfo`)
       if (!res.ok) throw new Error(`Get system info failed: ${res.status}`)
       return res.json()
     },
     openUrl: async (url) => {
-      const res = await apiFetch(`${API_BASE}/system/open-url`, {
+      const res = await apiFetch(`/system/open-url`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url })
@@ -527,7 +527,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       if (!res.ok) throw new Error(`Open url failed: ${res.status}`)
     },
     listPlugins: async () => {
-      const res = await apiFetch(`${API_BASE}/plugins/`)
+      const res = await apiFetch(`/plugins/`)
       if (!res.ok) throw new Error(`List plugins failed: ${res.status}`)
       const data = await res.json()
       return (Array.isArray(data) ? data : []).map((p: any) => ({
@@ -550,7 +550,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       window.dispatchEvent(new CustomEvent('plugin:show-toast', { detail: { pluginId, message, type } }))
     },
     log: (message, level = 'info') => {
-      void apiFetch(`${API_BASE}/plugins/log`, {
+      void apiFetch(`/plugins/log`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pluginId, level, message })
@@ -583,7 +583,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
     },
     download: {
       addTask: async (opts) => {
-        const res = await apiFetch(`${API_BASE}/plugins/download/start`, {
+        const res = await apiFetch(`/plugins/download/start`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(opts)
@@ -610,17 +610,17 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         return result
       },
       progress: async (taskId) => {
-        const res = await apiFetch(`${API_BASE}/plugins/download/${encodeURIComponent(taskId)}/progress`)
+        const res = await apiFetch(`/plugins/download/${encodeURIComponent(taskId)}/progress`)
         if (!res.ok) throw new Error(`Download progress failed: ${res.status}`)
         const data = await res.json()
         return data.status === 'not_found' ? null : data as PluginDownloadSnapshot
       },
       cancel: async (taskId) => {
-        const res = await apiFetch(`${API_BASE}/plugins/download/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' })
+        const res = await apiFetch(`/plugins/download/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' })
         if (!res.ok) throw new Error(`Download cancel failed: ${res.status}`)
       },
       list: async () => {
-        const res = await apiFetch(`${API_BASE}/plugins/download/list`)
+        const res = await apiFetch(`/plugins/download/list`)
         if (!res.ok) throw new Error(`Download list failed: ${res.status}`)
         return res.json()
       },
@@ -639,7 +639,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         })
       },
       addBatch: async (opts) => {
-        const res = await apiFetch(`${API_BASE}/plugins/download/batch`, {
+        const res = await apiFetch(`/plugins/download/batch`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(opts),
@@ -666,7 +666,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         return result
       },
       batchStatus: async (batchId) => {
-        const res = await apiFetch(`${API_BASE}/plugins/download/batch/${encodeURIComponent(batchId)}`)
+        const res = await apiFetch(`/plugins/download/batch/${encodeURIComponent(batchId)}`)
         if (res.status === 404) return null
         if (!res.ok) throw new Error(`Batch status failed: ${res.status}`)
         return res.json() as Promise<PluginBatchStatus>
@@ -674,7 +674,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
     },
     task: {
       register: async (opts) => {
-        const res = await apiFetch(`${API_BASE}/plugins/tasks/register`, {
+        const res = await apiFetch(`/plugins/tasks/register`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(opts),
@@ -686,7 +686,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         return res.json() as Promise<{ taskId: string }>
       },
       update: async (taskId, patch) => {
-        const res = await apiFetch(`${API_BASE}/plugins/tasks/${encodeURIComponent(taskId)}/update`, {
+        const res = await apiFetch(`/plugins/tasks/${encodeURIComponent(taskId)}/update`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(patch),
@@ -697,7 +697,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         }
       },
       complete: async (taskId, error) => {
-        const res = await apiFetch(`${API_BASE}/plugins/tasks/${encodeURIComponent(taskId)}/complete`, {
+        const res = await apiFetch(`/plugins/tasks/${encodeURIComponent(taskId)}/complete`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(error ? { error } : {}),
@@ -708,7 +708,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         }
       },
       progress: async (taskId) => {
-        const res = await apiFetch(`${API_BASE}/plugins/tasks/${encodeURIComponent(taskId)}`)
+        const res = await apiFetch(`/plugins/tasks/${encodeURIComponent(taskId)}`)
         if (res.status === 404) return null
         if (!res.ok) throw new Error(`Task progress failed: ${res.status}`)
         return res.json() as Promise<PluginTaskProgress>
@@ -716,7 +716,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
     },
     curseforge: {
       files: async (files) => {
-        const res = await apiFetch(`${API_BASE}/plugins/cf/files`, {
+        const res = await apiFetch(`/plugins/cf/files`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ files }),
@@ -730,7 +730,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
     },
     readArchiveEntry: async (archivePath, entryPath, opts) => {
       try {
-        const res = await fileOpWithAuth(pluginId, archivePath, () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/archive-entry`, {
+        const res = await fileOpWithAuth(pluginId, archivePath, () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/archive-entry`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ archivePath, entryPath, maxBytes: opts?.maxBytes })
@@ -744,7 +744,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
     },
     modpack: {
       install: async (opts) => {
-        const res = await apiFetch(`${API_BASE}/modpack/install-direct`, {
+        const res = await apiFetch(`/modpack/install-direct`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(opts)
@@ -758,7 +758,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
     },
     process: {
       spawn: async (opts) => {
-        const res = await apiFetch(`${API_BASE}/plugins/process/${encodeURIComponent(pluginId)}/spawn`, {
+        const res = await apiFetch(`/plugins/process/${encodeURIComponent(pluginId)}/spawn`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(opts)
@@ -770,7 +770,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         return res.json()
       },
       stdin: async (pid, data, opts) => {
-        const res = await apiFetch(`${API_BASE}/plugins/process/${encodeURIComponent(pluginId)}/${pid}/stdin`, {
+        const res = await apiFetch(`/plugins/process/${encodeURIComponent(pluginId)}/${pid}/stdin`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ data, appendNewline: opts?.appendNewline ?? true })
@@ -781,7 +781,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         }
       },
       kill: async (pid) => {
-        const res = await apiFetch(`${API_BASE}/plugins/process/${encodeURIComponent(pluginId)}/${pid}/kill`, { method: 'POST' })
+        const res = await apiFetch(`/plugins/process/${encodeURIComponent(pluginId)}/${pid}/kill`, { method: 'POST' })
         if (!res.ok) {
           const err = await res.json().catch(() => null)
           throw new Error(err?.message ?? `Process kill failed: ${res.status}`)
@@ -789,13 +789,13 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         return res.json()
       },
       alive: async (pid) => {
-        const res = await apiFetch(`${API_BASE}/plugins/process/${encodeURIComponent(pluginId)}/${pid}/alive`)
+        const res = await apiFetch(`/plugins/process/${encodeURIComponent(pluginId)}/${pid}/alive`)
         if (!res.ok) throw new Error(`Process alive check failed: ${res.status}`)
         return res.json()
       },
       logs: async (pid, afterSeq) => {
         const q = afterSeq !== undefined ? `?after=${afterSeq}` : ''
-        const res = await apiFetch(`${API_BASE}/plugins/process/${encodeURIComponent(pluginId)}/${pid}/logs${q}`)
+        const res = await apiFetch(`/plugins/process/${encodeURIComponent(pluginId)}/${pid}/logs${q}`)
         if (!res.ok) {
           const err = await res.json().catch(() => null)
           throw new Error(err?.message ?? `Process logs failed: ${res.status}`)
@@ -803,7 +803,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
         return res.json()
       },
       list: async () => {
-        const res = await apiFetch(`${API_BASE}/plugins/process/${encodeURIComponent(pluginId)}/list`)
+        const res = await apiFetch(`/plugins/process/${encodeURIComponent(pluginId)}/list`)
         if (!res.ok) throw new Error(`Process list failed: ${res.status}`)
         return res.json()
       },
@@ -844,7 +844,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
     },
     renamePath: async (from, to) => {
       // 源与目标两端都要授权：后端两端都查 grant，只授一侧会在重试后再次 403。
-      const res = await fileOpWithAuth(pluginId, [from, to], () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/rename`, {
+      const res = await fileOpWithAuth(pluginId, [from, to], () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/rename`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ from, to })
@@ -852,7 +852,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       return res as { path: string }
     },
     listDir: async (path, opts) => {
-      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/list`, {
+      const res = await fileOpWithAuth(pluginId, path, () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/list`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path, recursive: opts?.recursive, maxEntries: opts?.maxEntries })
@@ -872,7 +872,7 @@ export function createPluginBridge(pluginId: string): PluginBridge {
       }
     },
     getPluginStrings: async () => {
-      const l10nDir = await apiFetch(`${API_BASE}/plugins/${encodeURIComponent(pluginId)}`)
+      const l10nDir = await apiFetch(`/plugins/${encodeURIComponent(pluginId)}`)
         .then(r => (r.ok ? r.json() : null))
         .then((p: { manifest?: { l10n?: string } } | null) => p?.manifest?.l10n)
         .catch(() => null)
@@ -946,7 +946,7 @@ async function extractWithAuth(
   destPath: string,
   opts?: { prefix?: string; stripPrefix?: boolean },
 ): Promise<unknown> {
-  const op = () => apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/extract`, {
+  const op = () => apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/extract`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ archivePath, destPath, prefix: opts?.prefix, stripPrefix: opts?.stripPrefix })
@@ -958,7 +958,7 @@ async function extractWithAuth(
       const ok = window.confirm(i18nKey('plugins.fileAuthRequest', { pluginId, path: `${archivePath} → ${destPath}` }))
       if (!ok) throw new Error(i18nKey('plugins.fileAuthDenied'))
       for (const p of [archivePath, destPath]) {
-        const authRes = await apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/authorize`, {
+        const authRes = await apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/authorize`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ path: p, allow: true })
@@ -989,7 +989,7 @@ async function fileOpWithAuth(
       const ok = window.confirm(i18nKey('plugins.fileAuthRequest', { pluginId, path: label }))
       if (!ok) throw new Error(i18nKey('plugins.fileAuthDenied'))
       for (const p of paths) {
-        const authRes = await apiFetch(`${API_BASE}/plugins/files/${encodeURIComponent(pluginId)}/authorize`, {
+        const authRes = await apiFetch(`/plugins/files/${encodeURIComponent(pluginId)}/authorize`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ path: p, allow: true })
