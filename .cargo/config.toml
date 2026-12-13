@@ -11,3 +11,11 @@ YY_THUNKS = "C:/Users/tmoam/AppData/Local/Temp/opencode/vcltl/yy-thunks"
 # 对未启用 http3 的 crate（联机/核心等）无影响，仅每次变更后全量重编一次。
 [build]
 rustflags = ["--cfg", "reqwest_unstable"]
+
+# Android 15+ 的 16 KB 页设备会校验 .so 的 p_align，4 KB 对齐会被判为不兼容。
+# per-target rustflags 覆盖而非追加 [build]，因此这里必须重复 reqwest_unstable。
+[target.aarch64-linux-android]
+rustflags = ["--cfg", "reqwest_unstable", "-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["--cfg", "reqwest_unstable", "-C", "link-arg=-Wl,-z,max-page-size=16384"]
