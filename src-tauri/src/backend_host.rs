@@ -177,8 +177,7 @@ async fn probe_health(addr: std::net::SocketAddr, token: &str) -> Result<(), Str
 pub async fn android_jvm_probe(java_home: String, jar: String) -> Result<String, String> {
     use std::sync::{Arc, Mutex};
 
-    let platform =
-        qomicex_platform::Platform::current().map_err(|error| error.to_string())?;
+    let platform = qomicex_platform::Platform::current().map_err(|error| error.to_string())?;
     let logs: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = {
         let logs = logs.clone();
