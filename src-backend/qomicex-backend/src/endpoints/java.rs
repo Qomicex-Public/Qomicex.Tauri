@@ -585,7 +585,7 @@ impl JavaDownloadService {
                     id: "temurin".into(),
                     name: "Temurin".into(),
                     platforms: vec![host.clone()],
-                    architectures: vec!["x64".into(), "arm64".into(), "x86".into()],
+                    architectures: host_first_architectures(),
                     versions: vec![8, 11, 17, 21, 25, 26],
                     is_recommended: Some(true),
                 },
@@ -593,7 +593,7 @@ impl JavaDownloadService {
                     id: "zulu".into(),
                     name: "Zulu".into(),
                     platforms: vec![host],
-                    architectures: vec!["x64".into(), "arm64".into(), "x86".into()],
+                    architectures: host_first_architectures(),
                     versions: vec![8, 11, 17, 21, 25, 26],
                     is_recommended: None,
                 },
@@ -739,6 +739,9 @@ impl JavaDownloadService {
 
         for (index, part) in package.parts.iter().enumerate() {
             if self.is_cancelled(task_id) {
+                return Ok(TaskExit::Cancelled);
+            }
+            if !self.wait_while_paused(task_id).await {
                 return Ok(TaskExit::Cancelled);
             }
             let archive_path = tmp.join(&part.file_name);
@@ -889,6 +892,25 @@ impl JavaDownloadService {
             }
         }
         true
+    }
+
+    /// 分片之间：暂停则阻塞等待恢复，取消返回 false（避免暂停后仍提交下一片）。
+    async fn wait_while_paused(&self, task_id: &str) -> bool {
+        loop {
+            let status = self
+                .tasks
+                .lock()
+                .unwrap()
+                .get(task_id)
+                .map(|task| task.status.clone());
+            match status.as_deref() {
+                Some("paused") => {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+                Some("cancelled") => return false,
+                _ => return true,
+            }
+        }
     }
 
     fn get_all_active(&self) -> Vec<JavaDownloadProgressResponse> {
@@ -1379,7 +1401,14 @@ async fn resolve_android_jre(request: &JavaDownloadStartRequest) -> ApiResult<Re
         "https://libraries.qomicex.cn/api/runtime?os=android&arch={arch}&java={}",
         request.version
     );
-    let response = reqwest::get(&url)
+    // 总超时覆盖发送与 response.json()：上游挂起时任务不会永久停在 resolving。
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|error| ApiError::internal(format!("创建 HTTP 客户端失败: {error}")))?;
+    let response = client
+        .get(&url)
+        .send()
         .await
         .map_err(|error| ApiError::upstream(format!("请求 Android JRE 元数据失败: {error}")))?;
     if !response.status().is_success() {
@@ -1515,6 +1544,16 @@ fn host_architecture() -> Option<&'static str> {
         "aarch64" => Some("arm64"),
         _ => None,
     }
+}
+
+/// 桌面 catalog 的“支持架构”列表：宿主架构放首位，方便只取 [0] 的调用方选对包。
+fn host_first_architectures() -> Vec<String> {
+    let mut list: Vec<&str> = vec!["x64", "arm64", "x86"];
+    if let Some(host) = host_architecture() {
+        list.retain(|arch| *arch != host);
+        list.insert(0, host);
+    }
+    list.into_iter().map(str::to_string).collect()
 }
 
 fn new_task_id() -> String {
@@ -1679,6 +1718,8 @@ fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> R
             let output = std::fs::File::create(&tar_path).map_err(|e| e.to_string())?;
             let mut output = std::io::BufWriter::new(output);
             lzma_rs::xz_decompress(&mut input, &mut output).map_err(|e| e.to_string())?;
+            use std::io::Write;
+            output.flush().map_err(|e| e.to_string())?;
         }
         let file = std::fs::File::open(&tar_path).map_err(|e| e.to_string())?;
         let mut archive = tar::Archive::new(file);
