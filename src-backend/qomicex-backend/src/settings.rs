@@ -94,11 +94,17 @@ pub(crate) fn official_game_dir() -> PathBuf {
             })
             .unwrap_or_else(|| PathBuf::from("minecraft"))
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     {
         dirs::home_dir()
             .map(|h| h.join(".minecraft"))
             .unwrap_or_else(|| PathBuf::from(".minecraft"))
+    }
+    // Android 上没有官方启动器，且 `dirs::home_dir()` 按 ROM 取值（常为 `/`），
+    // 拼出的 `/.minecraft` 不可写，因此游戏目录落在启动器自己的数据目录下。
+    #[cfg(target_os = "android")]
+    {
+        resolve_base_dir().join("game")
     }
 }
 
