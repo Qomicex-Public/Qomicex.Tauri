@@ -15,6 +15,9 @@ val tauriProperties = Properties().apply {
 
 android {
     compileSdk = 36
+    // build-tools 35.0.0 的 aidl 把命令行原样写进生成文件的注释，Windows 路径里的
+    // `\universal` 被 javac 当成 Unicode 转义（Google b/354735915），35.0.1 起修复。
+    buildToolsVersion = "36.0.0"
     namespace = "com.tauri_app.qomicex_launcher"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
