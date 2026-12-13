@@ -17,7 +17,7 @@ import { NavItem } from '../components/Sidebar.tsx'
 import { PluginIcon } from '../components/PluginIcon.tsx'
 import { useSidebarExpanded } from '../components/sidebarExpansion.tsx'
 import { cn } from '../lib/utils.ts'
-import { API_BASE } from '../api/client.ts'
+import { API_BASE, apiFetch, apiUrl } from '../api/client.ts'
 import { reportPluginError } from '../lib/telemetry.ts'
 import { registerPluginIconTheme, unregisterPluginIconTheme } from '../theme/index.ts'
 import { clearThemeOverride } from '../theme/override.ts'
@@ -28,7 +28,7 @@ const activeFontLinks = new Map<string, HTMLLinkElement[]>()
 export function resolvePluginAssetUrl(pluginId: string, icon: string): string {
   if (/^(https?:\/\/|data:)/i.test(icon)) return icon
   if (!/[/.]/.test(icon)) return icon
-  return `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/files/${icon.replace(/^\.\//, '')}`
+  return apiUrl(`${API_BASE}/plugins/${encodeURIComponent(pluginId)}/files/${icon.replace(/^\.\//, '')}`)
 }
 
 function resolveDependencyProblem(plugin: PluginInfo): string | null {
@@ -324,7 +324,7 @@ export async function activatePlugin(plugin: PluginInfo) {
 
   if (plugin.manifest.entry.theme) {
     try {
-      const res = await fetch(`${API_BASE}/plugins/${plugin.manifest.id}/files/${plugin.manifest.entry.theme}`)
+      const res = await apiFetch(`${API_BASE}/plugins/${plugin.manifest.id}/files/${plugin.manifest.entry.theme}`)
       if (res.ok) {
         const css = await res.text()
         const style = document.createElement('style')
@@ -340,7 +340,7 @@ export async function activatePlugin(plugin: PluginInfo) {
   const iconThemePath = plugin.manifest.contributes?.iconTheme
   if (iconThemePath) {
     try {
-      const res = await fetch(`${API_BASE}/plugins/${plugin.manifest.id}/files/${iconThemePath.replace(/^\.\//, '')}`)
+      const res = await apiFetch(`${API_BASE}/plugins/${plugin.manifest.id}/files/${iconThemePath.replace(/^\.\//, '')}`)
       if (res.ok) {
         const iconRaw = await res.json()
         registerPluginIconTheme(plugin.manifest.id, iconRaw)
@@ -429,7 +429,7 @@ function OverlaySidebarButton({ pluginId, item, overlay }: { pluginId: string; i
   const store = usePluginStore()
 
   const handleClick = async () => {
-    const res = await fetch(`${API_BASE}/plugins/${pluginId}/files/${overlay.file}`)
+    const res = await apiFetch(`${API_BASE}/plugins/${pluginId}/files/${overlay.file}`)
     if (!res.ok) return
     let html = await res.text()
     // 注入 <base href> 指向插件文件服务目录：悬浮窗用 blob URL 渲染，不注入则
