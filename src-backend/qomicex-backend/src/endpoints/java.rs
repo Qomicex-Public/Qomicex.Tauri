@@ -563,6 +563,21 @@ impl JavaDownloadService {
     }
 
     fn get_catalog(&self) -> JavaDownloadCatalogResponse {
+        if cfg!(target_os = "android") {
+            // Android 没有 Adoptium/Zulu 构建，运行时由 Qomicex.Libraries 分发。
+            return JavaDownloadCatalogResponse {
+                vendors: vec![JavaDownloadVendorInfo {
+                    id: "qomicex".into(),
+                    name: "Qomicex Android JRE".into(),
+                    platforms: vec!["android".into()],
+                    architectures: host_architecture()
+                        .map(|arch| vec![arch.to_string()])
+                        .unwrap_or_default(),
+                    versions: vec![8, 17, 21, 25],
+                    is_recommended: Some(true),
+                }],
+            };
+        }
         let host = host_platform();
         JavaDownloadCatalogResponse {
             vendors: vec![
@@ -690,67 +705,96 @@ impl JavaDownloadService {
         }
 
         self.set_status(task_id, "resolving");
-        let (url, file_name) = resolve_package(&self.core, &request)
+        let package = resolve_package(&self.core, &request)
             .await
             .map_err(|e| e.message)?;
         if self.is_cancelled(task_id) {
             return Ok(TaskExit::Cancelled);
         }
         self.update_task(task_id, |t| {
-            t.file_name = file_name.clone();
-            t.download_url = url.clone();
+            t.file_name = package
+                .parts
+                .iter()
+                .map(|part| part.file_name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            t.download_url = package
+                .parts
+                .first()
+                .map(|part| part.url.clone())
+                .unwrap_or_default();
         });
 
         self.set_status(task_id, "downloading");
         let tmp = java_download_dir().join(".tmp").join(task_id);
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
         *tmp_dir = Some(tmp.clone());
-        let archive_path = tmp.join(&file_name);
 
         // subscribe 与 add 必须落在**同一个**管理器实例上，否则收不到该任务的
         // 事件；这里现取一次，热替换后新发起的任务即用新管理器。
         let mgr = self.manager();
         let mut rx = mgr.subscribe();
-        let dl_id = mgr.add(DownloadTask::new(url, archive_path.clone()));
-        // 记下提交时用的管理器：后续 cancel/pause/resume 必须作用于它（#228 评审）。
-        self.update_task(task_id, |t| {
-            t.dl_task_id = Some(dl_id);
-            t.manager = Some(mgr.clone());
-        });
+        let part_count = package.parts.len() as f64;
+        let mut archives: Vec<(PathBuf, String)> = Vec::with_capacity(package.parts.len());
 
-        loop {
-            match rx.recv().await {
-                Ok(DownloadEvent::Progress {
-                    id,
-                    downloaded,
-                    total,
-                    speed_bps,
-                    ..
-                }) if id == dl_id => {
-                    self.update_task(task_id, |t| {
-                        t.progress = if total > 0 {
-                            (downloaded as f64 / total as f64) * 100.0
-                        } else {
-                            0.0
-                        };
-                        t.speed = speed_bps as f64;
-                    });
-                }
-                Ok(DownloadEvent::StateChanged { id, state, detail }) if id == dl_id => match state
-                {
-                    TaskState::Completed => break,
-                    TaskState::Failed => return Err(detail.unwrap_or_else(|| "下载失败".into())),
-                    TaskState::Cancelled => return Ok(TaskExit::Cancelled),
-                    TaskState::Paused => {
-                        // 外部 pause 已置 java 状态；等待 resume 后事件继续。
-                        self.update_task(task_id, |t| t.speed = 0.0);
-                    }
-                    TaskState::Queued | TaskState::Downloading => {}
-                },
-                Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => return Err("下载通道已关闭".into()),
+        for (index, part) in package.parts.iter().enumerate() {
+            if self.is_cancelled(task_id) {
+                return Ok(TaskExit::Cancelled);
             }
+            let archive_path = tmp.join(&part.file_name);
+            let dl_id = mgr.add(DownloadTask::new(part.url.clone(), archive_path.clone()));
+            // 记下提交时用的管理器：后续 cancel/pause/resume 必须作用于它（#228 评审）。
+            self.update_task(task_id, |t| {
+                t.dl_task_id = Some(dl_id);
+                t.manager = Some(mgr.clone());
+            });
+
+            loop {
+                match rx.recv().await {
+                    Ok(DownloadEvent::Progress {
+                        id,
+                        downloaded,
+                        total,
+                        speed_bps,
+                        ..
+                    }) if id == dl_id => {
+                        let base = index as f64;
+                        self.update_task(task_id, |t| {
+                            let part_progress = if total > 0 {
+                                downloaded as f64 / total as f64
+                            } else {
+                                0.0
+                            };
+                            t.progress = ((base + part_progress) / part_count) * 100.0;
+                            t.speed = speed_bps as f64;
+                        });
+                    }
+                    Ok(DownloadEvent::StateChanged { id, state, detail }) if id == dl_id => {
+                        match state {
+                            TaskState::Completed => break,
+                            TaskState::Failed => {
+                                return Err(detail.unwrap_or_else(|| "下载失败".into()))
+                            }
+                            TaskState::Cancelled => return Ok(TaskExit::Cancelled),
+                            TaskState::Paused => {
+                                self.update_task(task_id, |t| t.speed = 0.0);
+                            }
+                            TaskState::Queued | TaskState::Downloading => {}
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return Err("下载通道已关闭".into()),
+                }
+            }
+
+            if let Some(expected) = &part.sha1 {
+                let actual = sha1_file_hex(&archive_path)?;
+                if !actual.eq_ignore_ascii_case(expected) {
+                    return Err(format!("{} SHA1 校验失败", part.file_name));
+                }
+            }
+            archives.push((archive_path, part.file_name.clone()));
         }
         if self.is_cancelled(task_id) {
             return Ok(TaskExit::Cancelled);
@@ -762,7 +806,9 @@ impl JavaDownloadService {
 
         self.set_status(task_id, "extracting");
         let target_dir = self.target_dir_of(task_id).unwrap_or_default();
-        extract_archive(&archive_path, &PathBuf::from(&target_dir), &file_name)?;
+        for (archive_path, file_name) in &archives {
+            extract_archive(archive_path, &PathBuf::from(&target_dir), file_name)?;
+        }
         if self.is_cancelled(task_id) {
             return Ok(TaskExit::Cancelled);
         }
@@ -1306,10 +1352,82 @@ fn get_required_java_version(json_path: &Path) -> ApiResult<i32> {
     Ok(8)
 }
 
+/// 一个下载分片；Android JRE 由 universal + 架构 bin 两个 part 组成。
+struct ResolvedPart {
+    url: String,
+    file_name: String,
+    sha1: Option<String>,
+}
+
+struct ResolvedPackage {
+    parts: Vec<ResolvedPart>,
+}
+
+/// Android JRE：Qomicex.Libraries 的 `/api/runtime` 返回 parts 清单。
+async fn resolve_android_jre(request: &JavaDownloadStartRequest) -> ApiResult<ResolvedPackage> {
+    let arch = match request.architecture.to_ascii_lowercase().as_str() {
+        "arm64" => "arm64",
+        "x64" => "x86_64",
+        other => {
+            return Err(ApiError::bad_request(
+                "JAVA_DOWNLOAD_ARCH_INVALID",
+                format!("Android JRE 不支持架构 {other}"),
+            ))
+        }
+    };
+    let url = format!(
+        "https://libraries.qomicex.cn/api/runtime?os=android&arch={arch}&java={}",
+        request.version
+    );
+    let response = reqwest::get(&url)
+        .await
+        .map_err(|error| ApiError::upstream(format!("请求 Android JRE 元数据失败: {error}")))?;
+    if !response.status().is_success() {
+        return Err(ApiError::upstream(format!(
+            "Android JRE 元数据返回 {}",
+            response.status()
+        )));
+    }
+    let value: Value = response
+        .json()
+        .await
+        .map_err(|error| ApiError::upstream(format!("解析 Android JRE 元数据失败: {error}")))?;
+
+    let parts = value
+        .get("parts")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| {
+                    let url = part.get("url").and_then(Value::as_str)?.to_string();
+                    let file_name = url.rsplit('/').next()?.to_string();
+                    let sha1 = part.get("sha1").and_then(Value::as_str).map(str::to_string);
+                    Some(ResolvedPart {
+                        url,
+                        file_name,
+                        sha1,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if parts.is_empty() {
+        return Err(ApiError::not_found(
+            "JAVA_DOWNLOAD_PACKAGE_NOT_FOUND",
+            "Android JRE 元数据中没有可下载的分片",
+        ));
+    }
+    Ok(ResolvedPackage { parts })
+}
+
 async fn resolve_package(
     core: &Arc<GameCore>,
     request: &JavaDownloadStartRequest,
-) -> ApiResult<(String, String)> {
+) -> ApiResult<ResolvedPackage> {
+    if request.vendor == "qomicex" {
+        return resolve_android_jre(request).await;
+    }
     let (source, platform, arch, package_type) = match request.vendor.as_str() {
         "temurin" => (
             JavaDownloadSource::Adoptium,
@@ -1342,7 +1460,13 @@ async fn resolve_package(
             "未找到可用的 Java 下载包",
         )
     })?;
-    Ok((pkg.download_url, pkg.file_name))
+    Ok(ResolvedPackage {
+        parts: vec![ResolvedPart {
+            url: pkg.download_url,
+            file_name: pkg.file_name,
+            sha1: None,
+        }],
+    })
 }
 
 fn map_platform(platform: &str) -> ApiResult<JavaPlatform> {
@@ -1514,6 +1638,24 @@ fn java_download_dir() -> PathBuf {
 }
 
 /// 解压下载包（对应 C# ExtractAsync）：zip 直接解压；tar.gz 解压后补可执行位。
+/// 校验下载分片（Android JRE 元数据带 SHA1）。
+fn sha1_file_hex(path: &Path) -> Result<String, String> {
+    use sha1::{Digest, Sha1};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha1::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> Result<(), String> {
     std::fs::create_dir_all(target_dir).map_err(|e| e.to_string())?;
     let lower = file_name.to_ascii_lowercase();
@@ -1526,6 +1668,23 @@ fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> R
         let decoder = flate2::read::GzDecoder::new(file);
         let mut archive = tar::Archive::new(decoder);
         archive.unpack(target_dir).map_err(|e| e.to_string())?;
+        set_executable_permissions(target_dir);
+        Ok(())
+    } else if lower.ends_with(".tar.xz") {
+        // 先流式解到临时 tar，再按普通 tar 解包，避免整包驻留内存。
+        let tar_path = archive_path.with_extension("tar");
+        {
+            let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
+            let mut input = std::io::BufReader::new(file);
+            let output = std::fs::File::create(&tar_path).map_err(|e| e.to_string())?;
+            let mut output = std::io::BufWriter::new(output);
+            lzma_rs::xz_decompress(&mut input, &mut output).map_err(|e| e.to_string())?;
+        }
+        let file = std::fs::File::open(&tar_path).map_err(|e| e.to_string())?;
+        let mut archive = tar::Archive::new(file);
+        let unpacked = archive.unpack(target_dir).map_err(|e| e.to_string());
+        let _ = std::fs::remove_file(&tar_path);
+        unpacked?;
         set_executable_permissions(target_dir);
         Ok(())
     } else {

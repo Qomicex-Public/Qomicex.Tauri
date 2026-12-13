@@ -196,8 +196,8 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
       const res = await startJavaDownload({
         vendor: vendor.id,
         version,
-        platform: detectPlatform(),
-        architecture: detectArch(),
+        platform: vendor.platforms[0] ?? detectPlatform(),
+        architecture: vendor.architectures[0] ?? detectArch(),
       })
       setJavaDownloads((d) => ({ ...d, [version]: { taskId: res.taskId, status: 'queued', progress: 0 } }))
       void pollJavaDownload(res.taskId, version)

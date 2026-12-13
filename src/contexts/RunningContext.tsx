@@ -281,8 +281,8 @@ export function RunningProvider({ children }: { children: ReactNode }) {
       const res = await startJavaDownload({
         vendor: vendor.id,
         version: required,
-        platform: detectPlatform(),
-        architecture: detectArch(),
+        platform: vendor.platforms[0] ?? detectPlatform(),
+        architecture: vendor.architectures[0] ?? detectArch(),
       })
       taskId = res.taskId
       for (;;) {
