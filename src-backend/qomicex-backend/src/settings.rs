@@ -148,6 +148,29 @@ mod default_dir_tests {
             official_game_dir()
         );
     }
+
+    #[test]
+    fn legacy_android_default_game_dir_migrates() {
+        assert_eq!(migrate_legacy_game_dir("/.minecraft"), default_game_dir());
+        assert_eq!(migrate_legacy_game_dir(" /.minecraft "), default_game_dir());
+    }
+
+    #[test]
+    fn custom_game_dir_is_kept() {
+        for raw in [
+            "/data/user/0/com.example/game",
+            "/storage/emulated/0/Android/data/com.example/files/game",
+            r"C:\Users\someone\.minecraft",
+            "~/.minecraft",
+            "",
+        ] {
+            assert_eq!(
+                migrate_legacy_game_dir(raw),
+                raw,
+                "unexpected rewrite: {raw}"
+            );
+        }
+    }
 }
 
 /// 通过写引导文件修改数据目录（对应 SetBaseDir）。
@@ -516,6 +539,21 @@ fn normalize_loaded_settings(s: &mut SettingsResponse) {
     // `gameDir` 落盘后必须是绝对路径：相对值只可能来自旧配置/手改，交给
     // [`normalize_game_dir`] 一次解析干净，避免每个消费点各自按 cwd 猜。
     s.game_dir = normalize_game_dir(&s.game_dir);
+    // Android 早期版本把默认目录落到 `/.minecraft`（home 展开的结果），该路径不可写；
+    // 升级后不迁移会让老用户一直卡在坏目录上。
+    #[cfg(target_os = "android")]
+    {
+        s.game_dir = migrate_legacy_game_dir(&s.game_dir);
+    }
+}
+
+/// 只迁移历史上那个不可用的默认值，用户自选的绝对路径原样保留。
+#[cfg(any(test, target_os = "android"))]
+fn migrate_legacy_game_dir(raw: &str) -> String {
+    if raw.trim() == "/.minecraft" {
+        return default_game_dir();
+    }
+    raw.to_string()
 }
 
 /// 读盘与保存（PUT /settings）共用，保证内存与磁盘一致。
