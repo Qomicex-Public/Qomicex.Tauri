@@ -33,9 +33,15 @@ object GameServiceClient {
         pendingPlans[handle] = planJson
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                val service = IGameService.Stub.asInterface(binder) ?: return
+                val service = IGameService.Stub.asInterface(binder)
+                val plan = pendingPlans.remove(handle)
+                // 无 binder 或 plan 已被消费：必须给出终态，否则 Rust 侧 wait() 永远阻塞。
+                if (service == null || plan == null) {
+                    PlatformBridge.deliverJvmExit(handle, -1)
+                    unbind(handle)
+                    return
+                }
                 services[handle] = service
-                val plan = pendingPlans.remove(handle) ?: return
                 val callback = object : IGameCallback.Stub() {
                     override fun onLog(stream: Int, line: String) {
                         PlatformBridge.deliverJvmLog(handle, stream, line)
@@ -57,12 +63,19 @@ object GameServiceClient {
             override fun onServiceDisconnected(name: ComponentName?) {
                 services.remove(handle)
                 PlatformBridge.deliverJvmExit(handle, -1)
+                // 连接还挂着时 BIND_AUTO_CREATE 会让系统按连接重建服务，形成每秒一次的重启循环。
+                unbind(handle)
             }
         }
         bindings[handle] = connection
         val intent = Intent(appContext, GameService::class.java)
         ContextCompat.startForegroundService(appContext, intent)
-        appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        // bindService 失败时 onServiceConnected 永不触发，这里必须给出终态。
+        if (!appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+            PlatformBridge.deliverJvmExit(handle, -1)
+            pendingPlans.remove(handle)
+            unbind(handle)
+        }
         return handle
     }
 
@@ -71,6 +84,9 @@ object GameServiceClient {
             services[handle]?.stop()
         } catch (_: RemoteException) {
         }
+        // :game 被 kill 后既不回调 onExit 也不会触发 onServiceDisconnected（此处随后 unbind），
+        // 必须在 unbind 前补终态，否则 Rust 侧 wait() 永远阻塞。
+        PlatformBridge.deliverJvmExit(handle, -1)
         unbind(handle)
     }
 

@@ -1,4 +1,4 @@
-package com.tauri_app.qomicex_launcher
+package com.tauri_app.qomicex_launcher;
 
 oneway interface IGameCallback {
     void onLog(int stream, String line);
