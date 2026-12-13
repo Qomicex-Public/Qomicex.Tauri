@@ -169,3 +169,50 @@ async fn probe_health(addr: std::net::SocketAddr, token: &str) -> Result<(), Str
         .await
         .map_err(|_| "健康检查超时".to_string())?
 }
+
+/// 调试期 JVM 自检：用下载好的 Android JRE 跑一个 jar，返回退出码与 stdout/stderr。
+/// 仅 debug 构建注册，发布包不暴露该命令。
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn android_jvm_probe(java_home: String, jar: String) -> Result<String, String> {
+    use std::sync::{Arc, Mutex};
+
+    let platform = qomicex_platform::Platform::current().map_err(|error| error.to_string())?;
+    let logs: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = {
+        let logs = logs.clone();
+        Arc::new(move |line: qomicex_platform::LogLine| {
+            logs.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(format!("{:?}: {}", line.stream, line.text));
+        })
+    };
+    let plan = qomicex_platform::JvmLaunchPlan {
+        java_home: std::path::PathBuf::from(java_home),
+        target: qomicex_platform::LaunchTarget::Jar {
+            path: std::path::PathBuf::from(jar),
+            classpath: Vec::new(),
+            program_args: Vec::new(),
+        },
+        jvm_args: Vec::new(),
+        env: Vec::new(),
+        cwd: None,
+        renderer_library: None,
+    };
+    let handle = platform
+        .jvm
+        .launch(plan, sink)
+        .map_err(|error| error.to_string())?;
+    let exit = tauri::async_runtime::spawn_blocking(move || handle.wait())
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    let output = logs
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .join("\n");
+    Ok(format!(
+        "exit={} success={}\n{}",
+        exit.code, exit.success, output
+    ))
+}

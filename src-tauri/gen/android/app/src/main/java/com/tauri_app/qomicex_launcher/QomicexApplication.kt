@@ -1,10 +1,13 @@
 package com.tauri_app.qomicex_launcher
 
 import android.app.Application
+import android.os.Build
 import com.qomicex.platform.PlatformBridge
+import java.io.File
 
 /**
  * Tauri 初始化之前把应用 Context 交给平台层（目录、选择器、MulticastLock 都依赖它）。
+ * :game 进程同样会执行 onCreate，但只有主进程安装 JVM 服务客户端。
  */
 class QomicexApplication : Application() {
     override fun onCreate() {
@@ -13,5 +16,19 @@ class QomicexApplication : Application() {
         // System.loadLibrary 对同一库是幂等的。这里必须提前加载，否则 nativeInitialize 无符号。
         System.loadLibrary("qomicex_launcher_lib")
         PlatformBridge.init(this)
+        if (currentProcessName() == packageName) {
+            GameServiceClient.install(this)
+        }
+    }
+
+    private fun currentProcessName(): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return Application.getProcessName()
+        }
+        return try {
+            File("/proc/self/cmdline").readText().trim('\u0000', '\n')
+        } catch (_: Exception) {
+            packageName
+        }
     }
 }
