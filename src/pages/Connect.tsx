@@ -556,7 +556,7 @@ export default function Connect() {
   const etReady = easyTier?.installed ?? false
 
   return (
-    <PageShell className="p-8 space-y-6 overflow-y-auto scroll-fade-mask">
+    <PageShell className="page-scroll space-y-6 scroll-fade-mask">
       <PageHeader title={t('connect.title')} subtitle={t('connect.subtitle')} actions={
         <div className="flex items-center gap-2">
           {natTypeBadge}

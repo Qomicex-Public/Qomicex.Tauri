@@ -160,6 +160,10 @@ body{font-family:system-ui,sans-serif;color:hsl(var(--foreground));background:tr
 .p-font-mono{font-family:monospace}
 .p-truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .p-rounded{border-radius:0.375rem}
+
+/* 对话框短屏固定头/尾栏：与宿主 .dialog-pinned-bar 同源透明度。
+   iframe 内没有 --dialog-opacity（主题变量表不含它），按宿主的默认 0.75 回退。 */
+@media (max-height:560px){.dialog-pinned-bar{background-color:hsl(var(--popover) / var(--dialog-opacity,.75));-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}}
 `
 
 export const injectCss = `<style>${pluginCss}</style>`

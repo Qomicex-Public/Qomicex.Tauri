@@ -44,6 +44,7 @@ import { AccountSelectDialog } from '../components/AccountSelectDialog.tsx'
 import { NoAccountDialog } from '../components/NoAccountDialog.tsx'
 import { useRequireDefaultAccount } from '../hooks/useRequireDefaultAccount.ts'
 import { useDelayedFlag } from '../hooks/useDelayedFlag.ts'
+import { useHideOnScroll } from '../hooks/useHideOnScroll.ts'
 import { ContentTransition } from '../components/ContentTransition.tsx'
 import { useFavoritesStore } from '../stores/favoritesStore.ts'
 import { scheduleFavoriteInstall } from '../stores/pendingFavoriteInstallStore.ts'
@@ -990,6 +991,32 @@ export default function Instances() {
   const remoteGridAnimRef = useAnimatedList<HTMLDivElement>([sortedRemote.length, remoteViewMode], { y: 12, scale: 0.95 })
   const remoteListAnimRef = useAnimatedList<HTMLDivElement>([sortedRemote.length, remoteViewMode], { y: 12, scale: 0.95 })
 
+  /** 「下载新版本」视图的筛选卡片：随内嵌列表滚动收起/展开（滚动的是列表容器，不是页面） */
+  const [remoteScroller, setRemoteScroller] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    if (step !== 'select-version') { setRemoteScroller(null); return }
+    setRemoteScroller((remoteViewMode === 'grid' ? remoteGridAnimRef.current : remoteListAnimRef.current) ?? null)
+  }, [step, remoteViewMode, sortedRemote.length])
+  const { hidden: headerHidden, ref: headerRef } = useHideOnScroll<HTMLDivElement>(remoteScroller)
+
+  /** 收起时容器连同控件一起失效：pointer-events 只挡指针，键盘/读屏还要靠 inert */
+  const filterCardEl = useRef<HTMLDivElement | null>(null)
+  const bindFilterCard = useCallback((node: HTMLDivElement | null) => {
+    headerRef(node)
+    filterCardEl.current = node
+  }, [headerRef])
+  useEffect(() => {
+    const el = filterCardEl.current
+    if (!el) return
+    if (!headerHidden) {
+      el.inert = false
+      return
+    }
+    const active = document.activeElement
+    if (active instanceof HTMLElement && el.contains(active)) active.blur()
+    el.inert = true
+  }, [headerHidden])
+
   // 步骤切换动画
   useEffect(() => {
     if (step === 'list') return
@@ -1016,31 +1043,37 @@ export default function Instances() {
 
   if (step === 'select-version') {
     return (
-      <PageShell className="p-8 space-y-6 overflow-y-auto scroll-fade-mask">
+      <PageShell className="page-scroll space-y-6 scroll-fade-mask">
         <PageHeader
           title={t('instances.downloadTitle')}
           onBack={() => setStep('list')}
         />
         <ComplianceNotice />
-        <div ref={selectVersionRef} className="glass-surface rounded-xl border border-border/60 bg-card/80 p-4 space-y-4">
+        <div ref={bindFilterCard} data-testid="version-filter-card" className={cn(
+          'shrink-0 overflow-hidden transition-[max-height,opacity] duration-200 anim-transition',
+          headerHidden ? 'pointer-events-none -mb-6 max-h-0 opacity-0' : 'max-h-[400px] opacity-100',
+        )}>
+        <div ref={selectVersionRef} className="glass-surface rounded-xl border border-border/60 bg-card p-4 space-y-4">
           <div className="space-y-2">
             <p className="text-xs font-medium uppercase tracking-[0.2em] text-muted-foreground/70">{t('instances.categoryLabel')}</p>
             <Tabs tabs={REMOTE_VERSION_CATEGORIES.map(c => ({ id: c.key, label: t(`instances.category.${c.key}`) }))} activeTab={remoteCategory} onChange={setRemoteCategory} />
           </div>
 
-          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_180px_auto]">
-            <div className="relative">
+          <div className="flex items-center gap-3 [@media(max-width:560px)]:flex-wrap">
+            <div className="relative min-w-0 flex-1 [@media(max-width:560px)]:min-w-[160px]">
               <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input placeholder={t('instances.searchPlaceholder')} value={versionSearch} onChange={(e) => setVersionSearch(e.target.value)} className="pl-9" />
             </div>
 
-            <Select value={remoteSort} onChange={setRemoteSort}>
-              {REMOTE_SORT_OPTIONS.map((item) => (
-                <SelectOption key={item.key} value={item.key}>{t(`instances.sort.${item.key}`)}</SelectOption>
-              ))}
-            </Select>
+            <div className="w-[180px] shrink-0 [@media(max-width:560px)]:flex-1 [@media(max-width:560px)]:min-w-[120px]">
+              <Select value={remoteSort} onChange={setRemoteSort}>
+                {REMOTE_SORT_OPTIONS.map((item) => (
+                  <SelectOption key={item.key} value={item.key}>{t(`instances.sort.${item.key}`)}</SelectOption>
+                ))}
+              </Select>
+            </div>
 
-            <button onClick={() => changeRemoteViewMode(remoteViewMode === 'grid' ? 'list' : 'grid')} className={cn('flex h-9 w-9 items-center justify-center justify-self-end rounded-lg border bg-card text-muted-foreground hover:bg-accent hover:text-foreground transition-colors', remoteViewMode === 'grid' ? 'border-primary/30 text-primary' : 'border-input')}>
+            <button onClick={() => changeRemoteViewMode(remoteViewMode === 'grid' ? 'list' : 'grid')} className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-card text-muted-foreground hover:bg-accent hover:text-foreground transition-colors', remoteViewMode === 'grid' ? 'border-primary/30 text-primary' : 'border-input')}>
               <MorphIcon icon={remoteViewMode === 'grid' ? GripData : ListData} className="h-3.5 w-3.5" spring="snappy" reducedMotion="user" />
             </button>
           </div>
@@ -1049,6 +1082,7 @@ export default function Instances() {
             <span>{t('instances.remoteCount', { count: remoteVersions.length })}</span>
             <span>{t('instances.filteredCount', { count: sortedRemote.length })}</span>
           </div>
+        </div>
         </div>
 
         {remoteError && (
@@ -1070,7 +1104,7 @@ export default function Instances() {
             <p className="mt-1 text-xs text-muted-foreground/70">{t('instances.noRemoteMatchHint')}</p>
           </div>
         ) : remoteViewMode === 'grid' ? (
-          <div ref={remoteGridAnimRef} className="grid max-h-[520px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div ref={remoteGridAnimRef} data-testid="version-list-scroll" className="grid max-h-[520px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {sortedRemote.map((v) => (
               <button key={v.id} data-key={v.id} onClick={() => selectRemoteVersion(v)} className="group glass-surface flex flex-col gap-1.5 rounded-lg border bg-card p-3 text-left anim-row hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5">
                 <div className="flex items-center gap-1.5">
@@ -1085,7 +1119,7 @@ export default function Instances() {
             ))}
           </div>
         ) : (
-          <div ref={remoteListAnimRef} className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
+          <div ref={remoteListAnimRef} data-testid="version-list-scroll" className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
             {sortedRemote.map((v) => (
               <div key={v.id} data-key={v.id} role="button" tabIndex={0} onClick={() => selectRemoteVersion(v)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectRemoteVersion(v) } }} className="group glass-surface flex w-full cursor-pointer items-center justify-between gap-4 rounded-xl border bg-card p-4 text-left anim-row hover:border-primary/30 hover:shadow-sm">
                 <div className="min-w-0 flex-1">
@@ -1113,7 +1147,7 @@ export default function Instances() {
   if (step === 'configure') {
     const selectedVer = remoteVersions.find((v) => v.id === form.gameVersion)
     return (
-      <PageShell className="p-8 space-y-6 overflow-y-auto scroll-fade-mask">
+      <PageShell className="page-scroll space-y-6 scroll-fade-mask">
         <PageHeader
           title={t('instances.configTitle')}
           onBack={() => { setStep('select-version'); setLoaderVersions([]) }}
@@ -1418,7 +1452,7 @@ export default function Instances() {
   }
 
   return (
-      <PageShell className="p-8 space-y-6 overflow-y-auto scroll-fade-mask">
+      <PageShell className="page-scroll space-y-6 scroll-fade-mask">
         <PageHeader title={t('instances.title')} subtitle={t('instances.subtitle', { count: scannedLocal.length })}
           actions={
             <Tooltip content={t('instances.refresh')}>
@@ -1613,7 +1647,7 @@ export default function Instances() {
         </DialogBody>
       </Dialog>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 [@media(max-width:560px)]:flex-wrap">
         <div className="flex items-center gap-3" ref={popoverRef}>
           <div className="relative">
             <button
@@ -1656,7 +1690,7 @@ export default function Instances() {
           </div>
           {scanning && <span className="text-xs text-muted-foreground animate-pulse">{t('instances.scanning')}</span>}
         </div>
-        <div className="relative max-w-sm flex-1">
+        <div className="relative min-w-0 max-w-sm flex-1 [@media(max-width:560px)]:min-w-[160px]">
           <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input placeholder={t('instances.searchPlaceholder')} value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
         </div>
@@ -1776,11 +1810,11 @@ export default function Instances() {
       ) : (
         <div className="space-y-6">
           {scannedLocal.length > 0 && (viewMode === 'grid' ? (
-          <div ref={gridAnimRef} className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          <div ref={gridAnimRef} className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 [@media(max-height:560px)]:gap-2">
             {filtered.map((v, vi) => (
               <ContextMenu key={listKeyOf(v, vi)} items={buildInstanceContextItems(v)}>
-                <div data-key={listKeyOf(v, vi)} className="group glass-surface relative flex cursor-pointer flex-col items-center rounded-xl border bg-card p-5 text-center anim-row hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5" onClick={() => openVersionSettings(v)}>
-                <InstanceIcon icon={getInstanceForVersion(v)?.icon ?? null} iconData={getInstanceForVersion(v)?.iconData ?? null} loader={getLoadersForVersion(v)[0]?.type} className="mb-3 h-16 w-16 rounded-2xl" />
+                <div data-key={listKeyOf(v, vi)} className="group glass-surface relative flex cursor-pointer flex-col items-center rounded-xl border bg-card p-5 text-center anim-row hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5 [@media(max-height:560px)]:p-3" onClick={() => openVersionSettings(v)}>
+                <InstanceIcon icon={getInstanceForVersion(v)?.icon ?? null} iconData={getInstanceForVersion(v)?.iconData ?? null} loader={getLoadersForVersion(v)[0]?.type} className="mb-3 h-16 w-16 rounded-2xl [@media(max-height:560px)]:mb-2 [@media(max-height:560px)]:h-12 [@media(max-height:560px)]:w-12" />
                 <h3 className="w-full truncate text-sm font-medium leading-tight">{matchKeyOf(v)}</h3>
                 {getInstanceForVersion(v)?.remark && (
                   <p className="mt-0.5 w-full truncate text-xs text-muted-foreground italic">{getInstanceForVersion(v)!.remark}</p>

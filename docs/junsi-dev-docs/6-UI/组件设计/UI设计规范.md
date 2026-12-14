@@ -478,6 +478,14 @@ document.addEventListener('click', (e) => {
 
 - **移动端优先**：核心功能在小屏幕可用
 - **断点**：`sm:` `md:` `lg:` `xl:`（Tailwind 默认）
+- **尺寸断点**：只按视口尺寸判断，不看设备类型，两者独立生效：
+
+| 断点 | 用途 |
+|------|------|
+| `@media (max-height: 560px)` | 短屏：Android 横屏手机（典型 616×360dp、917×420dp）。收紧内边距、压缩侧栏、缩小卡片、隐藏非必要装饰 |
+| `@media (max-width: 560px)` | 窄屏：分屏与小窗。工具栏允许换行，避免搜索框被压扁 |
+
+Tailwind 侧用任意变体 `[@media(max-height:560px)]:` / `[@media(max-width:560px)]:`；公共容器规则写在 `src/index.css`。JS 侧同一口径：`isCompactDashboard()` 走 `matchMedia('(max-height: 560px)')`，不读 UA。
 
 ### 10.2 适配规则
 
@@ -488,7 +496,29 @@ document.addEventListener('click', (e) => {
 | 卡片网格 | `grid-cols-1 sm:grid-cols-2 lg:grid-cols-3` |
 | 按钮文字 | 小屏幕隐藏文字，仅显示图标 |
 
-### 10.3 跨平台考虑
+### 10.3 短屏与窄屏细化规则
+
+1. **页面滚动容器**
+   - `.page-scroll`：桌面 `padding: 2rem`；短屏 `0.5rem`，底部叠加 `env(safe-area-inset-bottom)` 让出安全区。
+   - 分栏页用 `.page-panes`：外层 `overflow: hidden` 不滚动，左右两栏各自滚动。
+2. **侧栏**
+   - 短屏隐藏 logo 区，导航项行高 32px（`h-8`）、图标 18px、项间距 0，保证入口一屏可见。
+   - `nav` 容器 `overflow-hidden`，导航列表 `min-h-0 overflow-y-auto`：整条栏不被页面带走，超出时只滚列表。
+3. **仪表盘网格**
+   - 短屏 8 列（`COMPACT_DASHBOARD_COLS`），默认坐标：水印 (0,0,4,2)、账户 (5,0,3,1)、公告 (5,1,3,2)、实例 (0,3,8,1)；桌面仍是 4 列与原坐标。
+   - 两套坐标只决定「没有已存布局时」的初值；用户已保存的布局不迁移、不覆盖。
+4. **行高**：仪表盘行高 `clamp(64, 84)`，按可用高度计算，桌面与短屏同一套，短屏不再额外缩放。
+5. **长文本**：单行用 `truncate`，不做强制断词换行；公告标题 `line-clamp-1`、摘要 `line-clamp-2`。
+6. **对话框**：短屏 `max-h-[85vh]`；头、尾栏 sticky，背景沿用 `--dialog-opacity`，正文独立滚动。
+7. **滚动联动**：`useHideOnScroll(scroller)` 接收内嵌滚动容器（真正在滚的那层，不是页面容器），下滑累计 24px 收起、上滑 8px 展开、`scrollTop < 48` 强制展开；只过渡 `max-height` 与 `opacity`。
+8. **回到顶部**：滚动容器加 `data-scroll-root` 即可被 `ScrollToTop` 识别，没有声明时退回页面容器。
+
+### 10.4 已知取舍
+
+- 侧栏短屏行高 32dp，纵向触控小于 48dp 的推荐目标；与「9 个入口一屏放完」互斥，横向热区补到 48dp 作为补偿。
+- 账户卡在 123dp 宽的格子里无法同时容纳头像、6 字符名字、状态与 chevron，短屏隐藏头像。
+
+### 10.5 跨平台考虑
 
 - **路径分隔符**：`.replace(/\\/g, '/')`
 - **文件选择器**：Windows 过滤 `.exe`，其他平台 `*`

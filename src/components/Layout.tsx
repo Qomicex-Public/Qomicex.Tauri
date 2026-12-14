@@ -257,7 +257,7 @@ export default function Layout() {
       )}
       <div className="relative z-10 flex flex-1 min-w-0">
         <Sidebar />
-        <div className="flex flex-1 flex-col min-w-0">
+        <div className="flex min-h-0 flex-1 flex-col min-w-0">
           {!isLinux && !isMacos && <TitleBar />}
           <div className="relative flex flex-1 min-w-0 overflow-hidden">
             <div className="absolute inset-0 bg-background/50" style={{ backdropFilter: blur > 0 ? `blur(${blur}px)` : 'none' }} />

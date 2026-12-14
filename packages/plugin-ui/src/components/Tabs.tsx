@@ -78,13 +78,31 @@ export function Tabs({ tabs, activeTab, onChange, className, orientation = 'hori
       indicator.style.transform = `translate(${activeEl.offsetLeft}px, ${activeEl.offsetTop}px)`
       indicator.style.width = `${activeEl.offsetWidth}px`
       indicator.style.height = `${activeEl.offsetHeight}px`
+      // 横排可横向滚动：选中项若在可视区外（插件深链切换标签），只滚容器自身——
+      // scrollIntoView 会连同所有祖先一起滚，分页重建 tabs 时会把页面拉回筛选栏。
+      if (!vertical) {
+        const container = containerRef.current
+        if (container) {
+          const pad = 8
+          const left = activeEl.offsetLeft
+          const right = left + activeEl.offsetWidth
+          const viewLeft = container.scrollLeft
+          const viewRight = viewLeft + container.clientWidth
+          if (left - pad < viewLeft) container.scrollLeft = Math.max(0, left - pad)
+          else if (right + pad > viewRight) container.scrollLeft = right + pad - container.clientWidth
+        }
+      }
     }
-  }, [activeTab, tabs])
+  }, [activeTab, tabs, vertical])
 
   return (
     <div ref={containerRef} className={cn(
-      'relative flex gap-0.5',
-      vertical ? 'flex-col' : 'flex-row',
+      'relative flex min-w-0 gap-0.5',
+      // 横排：自带横向滚动（长标签不撑宽整页，滚动条沿用 index.css 的弱化样式）+
+      // p-1 给按钮留出焦点轮廓（overflow 会裁掉 outline）；指示器按 offset 定位，参考系同为
+      // padding 边，对齐不变。
+      // 竖排：不滚、不加内边距，标签保持可换行（插件设置页的插件名较长）。
+      vertical ? 'flex-col' : 'flex-row overflow-x-auto p-1',
       className
     )}>
       <div
@@ -112,6 +130,8 @@ export function Tabs({ tabs, activeTab, onChange, className, orientation = 'hori
               onClick={() => onChange(tab.id)}
               className={cn(
                 'flex items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-left text-sm transition-all duration-200 relative z-10',
+                // 只有横排标签不换行；竖排（设置页二级导航、插件名）保持可换行
+                vertical ? '' : 'whitespace-nowrap',
                 isActive
                   ? 'font-medium text-primary'
                   : 'text-muted-foreground hover:bg-accent hover:text-foreground',
