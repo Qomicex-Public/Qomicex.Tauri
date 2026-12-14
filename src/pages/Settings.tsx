@@ -1390,7 +1390,7 @@ export default function Settings() {
           />
         </div>
 
-        <div className="min-h-0 flex-1 min-w-0 space-y-4 overflow-y-auto pr-1 scroll-fade-mask">
+        <div data-scroll-root className="min-h-0 flex-1 min-w-0 space-y-4 overflow-y-auto pr-1 scroll-fade-mask">
           <TabContent direction="vertical" activeTab={category} tabId="launcher">
             <div className="space-y-6">
             <SettingSection title={t('settings.category.basic')} icon={<SettingsIcon className="h-4 w-4" />}>
