@@ -78,10 +78,19 @@ export function Tabs({ tabs, activeTab, onChange, className, orientation = 'hori
       indicator.style.transform = `translate(${activeEl.offsetLeft}px, ${activeEl.offsetTop}px)`
       indicator.style.width = `${activeEl.offsetWidth}px`
       indicator.style.height = `${activeEl.offsetHeight}px`
-      // 横排可横向滚动：选中项若在可视区外（插件深链切换标签），把那一项滚进来；
-      // 只滚最近的可滚祖先，不带动页面本身。
+      // 横排可横向滚动：选中项若在可视区外（插件深链切换标签），只滚容器自身——
+      // scrollIntoView 会连同所有祖先一起滚，分页重建 tabs 时会把页面拉回筛选栏。
       if (!vertical) {
-        activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        const container = containerRef.current
+        if (container) {
+          const pad = 8
+          const left = activeEl.offsetLeft
+          const right = left + activeEl.offsetWidth
+          const viewLeft = container.scrollLeft
+          const viewRight = viewLeft + container.clientWidth
+          if (left - pad < viewLeft) container.scrollLeft = Math.max(0, left - pad)
+          else if (right + pad > viewRight) container.scrollLeft = right + pad - container.clientWidth
+        }
       }
     }
   }, [activeTab, tabs, vertical])
