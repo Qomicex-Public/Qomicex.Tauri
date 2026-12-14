@@ -299,7 +299,7 @@ export function AnnouncementWidget() {
         className={cn(
           'glass-surface flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border border-border/30 bg-card/70 backdrop-blur-md transition-colors hover:bg-card/80',
           h > 1 ? 'p-4' : 'justify-center px-4 py-2',
-          '[@media(max-height:560px)]:max-h-[22vh] [@media(max-height:560px)]:px-3 [@media(max-height:560px)]:py-1.5',
+          '[@media(max-height:560px)]:max-h-[16.5vh] [@media(max-height:560px)]:px-3 [@media(max-height:560px)]:py-1.5',
         )}
       >
         <div className="flex items-start gap-2 [@media(max-height:560px)]:gap-1">

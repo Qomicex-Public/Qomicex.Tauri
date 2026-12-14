@@ -86,9 +86,11 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
 
   // 行高动态填满可视区：rows 取布局最低边界，clamp 64~84px。
   // 下限按视口分级：短屏（<560px 高）4 行即可一屏放完，桌面保留 8 行细粒度画布 (issue #552)。
-  const minRows = typeof window !== 'undefined' && window.matchMedia('(max-height:560px)').matches ? 4 : 8
-  const rows = Math.max(minRows, ...gridLayout.map(it => it.y + it.h))
-  const rowHeight = areaH > 0 ? Math.min(84, Math.max(64, Math.floor((areaH - (rows + 1) * 12) / rows))) : ROW_HEIGHT
+  // 短屏卡片整体再缩到 75%（44~63px）；画布会矮于可视区、底部留空，这是预期。
+  const compact = typeof window !== 'undefined' && window.matchMedia('(max-height:560px)').matches
+  const rows = Math.max(compact ? 4 : 8, ...gridLayout.map(it => it.y + it.h))
+  const baseRowHeight = areaH > 0 ? Math.min(84, Math.max(64, Math.floor((areaH - (rows + 1) * 12) / rows))) : ROW_HEIGHT
+  const rowHeight = compact ? Math.min(63, Math.max(44, Math.floor(baseRowHeight * 0.75))) : baseRowHeight
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
