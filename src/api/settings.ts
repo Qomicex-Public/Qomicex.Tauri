@@ -199,6 +199,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 let cached: AppSettings = { ...DEFAULT_SETTINGS }
 let loaded = false
+/** 首次加载是否已跑完（成功或重试耗尽都算）；用于把「加载中」与「加载失败」区分开。 */
+let settleState: 'idle' | 'loading' | 'loaded' | 'failed' = 'idle'
 let inflight: Promise<AppSettings> | null = null
 const listeners = new Set<(s: AppSettings) => void>()
 
@@ -218,7 +220,15 @@ export async function loadSettings(): Promise<AppSettings> {
   // 并发调用合并：App 启动、设置页、各安装对话框都会读设置，各自发起一轮
   // /settings + /settings/data-dir 会把冷启动拖慢数倍。
   if (!inflight) {
-    inflight = doLoadSettings().finally(() => { inflight = null })
+    if (!loaded) settleState = 'loading'
+    inflight = doLoadSettings()
+      .then((s) => {
+        settleState = loaded ? 'loaded' : 'failed'
+        // 失败时也要通知订阅者，让「加载失败 → 重试」入口显示出来；成功路径由 doLoadSettings 自己通知。
+        if (settleState === 'failed') listeners.forEach(fn => fn(s))
+        return s
+      })
+      .finally(() => { inflight = null })
   }
   return inflight
 }
@@ -285,6 +295,12 @@ export function getSettings(): AppSettings {
 
 export function isSettingsLoaded(): boolean {
   return loaded
+}
+
+/** 首次设置加载状态：重试耗尽为 failed，调用方可据此给出重试入口。 */
+export function getSettingsLoadState(): 'idle' | 'loading' | 'loaded' | 'failed' {
+  if (loaded) return 'loaded'
+  return settleState === 'loaded' ? 'failed' : settleState
 }
 
 /**

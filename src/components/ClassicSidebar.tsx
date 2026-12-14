@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap'
@@ -31,7 +31,19 @@ const ICON_SLOT = 'flex h-11 w-11 shrink-0 items-center justify-center'
 const ROW_LABEL = 'min-w-0 flex-1 truncate whitespace-nowrap text-sm transition-opacity duration-200 anim-transition'
 const ROW_INDICATOR = 'anim-indicator absolute left-0 top-1/2 w-0.5 -translate-y-1/2 rounded-r-full bg-primary'
 
-export function ClassicNavItem({ to, label, icon, end }: { to: string; label: string; icon: React.ReactNode; end?: boolean }) {
+export function ClassicNavItem({
+  to,
+  label,
+  icon,
+  end,
+  active = true,
+}: {
+  to: string
+  label: string
+  icon: React.ReactNode
+  end?: boolean
+  active?: boolean
+}) {
   const { expanded } = useSidebarExpanded()
 
   const link = (
@@ -43,13 +55,13 @@ export function ClassicNavItem({ to, label, icon, end }: { to: string; label: st
         cn(
           'relative flex h-11 items-center overflow-hidden rounded-lg transition-colors duration-200 anim-transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
           expanded ? 'w-full' : 'w-11',
-          isActive ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+          isActive && active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground'
         )
       }
     >
       {({ isActive }) => (
         <>
-          <span className={cn(ROW_INDICATOR, 'h-5', isActive ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
+          <span className={cn(ROW_INDICATOR, 'h-5', isActive && active ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
           <span className={ICON_SLOT}>{icon}</span>
           <span aria-hidden className={cn(ROW_LABEL, expanded ? 'opacity-100' : 'opacity-0')}>
             {label}
@@ -114,6 +126,7 @@ function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string;
 export function ClassicSidebar() {
   const hasRunning = useHasRunningInstances()
   const { t } = useI18n()
+  const location = useLocation()
   const [expanded, setExpanded] = useState(() => loadSidebarExpanded())
   const links = NAV_LINKS.map(l => ({ ...l, label: t(`layout.sidebar.${l.key}`) }))
   const order = useSidebarOrderStore((s) => s.order)
@@ -161,6 +174,7 @@ export function ClassicSidebar() {
   }, [])
 
   const pluginIds = pluginEntryIds(pluginRegistrations)
+  const activePlugin = pluginRegistrations.find((registration) => registration.route === location.pathname)
   const entries = sortByStoredOrder(
     [
       ...links.map((link) => ({
@@ -169,7 +183,7 @@ export function ClassicSidebar() {
       })),
       ...pluginRegistrations.map((registration, index) => ({
         id: pluginIds[index],
-        node: registration.render(),
+        node: registration.render({ active: registration === activePlugin }),
       })),
     ],
     order,

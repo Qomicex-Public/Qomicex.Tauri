@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useSyncExternalStore } from 'react'
-import { getSettings, isSettingsLoaded, onSettingsChange } from '../api/settings.ts'
+import { getSettings, getSettingsLoadState, onSettingsChange } from '../api/settings.ts'
 
-/** `loading` 表示首次设置尚未加载完：此时不展示任何默认侧栏，避免布局跳变。 */
-export type SidebarStyle = 'capsule' | 'classic' | 'loading'
+/** `loading` 等待首次设置；`failed` 表示重试耗尽，需由界面提供重试入口。 */
+export type SidebarStyle = 'capsule' | 'classic' | 'loading' | 'failed'
 
 const subscribe = (onChange: () => void) => onSettingsChange(() => onChange())
 const snapshot = (): SidebarStyle => {
-  if (!isSettingsLoaded()) return 'loading'
+  const load = getSettingsLoadState()
+  if (load === 'failed') return 'failed'
+  if (load !== 'loaded') return 'loading'
   return getSettings().sidebarStyle === 'classic' ? 'classic' : 'capsule'
 }
 
-/** 侧边栏样式从后端设置读取；首次加载前为 loading，缺字段/脏值按胶囊处理。 */
+/** 侧边栏样式从后端设置读取；加载中/失败不展示默认侧栏，缺字段/脏值按胶囊处理。 */
 export function useSidebarStyle(): SidebarStyle {
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }

@@ -282,13 +282,15 @@ export async function activatePlugin(plugin: PluginInfo) {
             `overlay:${overlay.file}`,
           )
         } else {
+          const route = `/plugins/p/${plugin.manifest.id}`
           registerSlot(
             plugin.manifest.id,
             'sidebar:bottom',
-            () => <NavItem to={`/plugins/p/${plugin.manifest.id}`} label={item.label} icon={<PluginIcon pluginId={plugin.manifest.id} icon={resolvePluginAssetUrl(plugin.manifest.id, item.icon ?? '')} fallback={item.label[0]} className="h-5 w-5 shrink-0" />} />,
+            ({ active = true } = {}) => <NavItem to={route} label={item.label} icon={<PluginIcon pluginId={plugin.manifest.id} icon={resolvePluginAssetUrl(plugin.manifest.id, item.icon ?? '')} fallback={item.label[0]} className="h-5 w-5 shrink-0" />} active={active} />,
             undefined,
             item.label,
             `menu:${item.action}:${item.path ?? item.label}`,
+            route,
           )
         }
       }

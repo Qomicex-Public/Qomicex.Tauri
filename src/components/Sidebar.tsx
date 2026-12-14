@@ -5,10 +5,11 @@ import { NavLink, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { Box, Compass, Download, FileText, Gamepad2, House, Network, Settings, User, type LucideIcon } from 'lucide-react'
-import { Tooltip } from './ui'
+import { Box, Compass, Download, FileText, Gamepad2, House, Network, RefreshCw, Settings, User, type LucideIcon } from 'lucide-react'
+import { Button, Tooltip } from './ui'
 import { ClassicNavItem, ClassicSidebar } from './ClassicSidebar.tsx'
 import { useSidebarStyle } from '../hooks/useSidebarStyle.ts'
+import { loadSettings } from '../api/settings.ts'
 import { useHasRunningInstances } from '../stores/runningStore.ts'
 import { useI18n } from '../i18n/index.tsx'
 import { cn } from '../lib/utils.ts'
@@ -51,14 +52,38 @@ const TILE =
 const TOOLTIP_CLASS = 'rounded-full border-border/60 bg-popover px-3 py-1 text-[13px] font-medium text-popover-foreground shadow-xl shadow-black/20'
 
 /** 插件菜单项按设置里的侧边栏样式渲染对应形态。 */
-export function NavItem({ to, label, icon, end }: { to: string; label: string; icon: React.ReactNode; end?: boolean }) {
+export function NavItem({
+  to,
+  label,
+  icon,
+  end,
+  active = true,
+}: {
+  to: string
+  label: string
+  icon: React.ReactNode
+  end?: boolean
+  /** 同一路由有多个插件入口时，只有被选中的那个为 true。 */
+  active?: boolean
+}) {
   const style = useSidebarStyle()
-  return style === 'classic'
-    ? <ClassicNavItem to={to} label={label} icon={icon} end={end} />
-    : <CapsuleNavItem to={to} label={label} icon={icon} end={end} />
+  if (style === 'classic') return <ClassicNavItem to={to} label={label} icon={icon} end={end} active={active} />
+  return <CapsuleNavItem to={to} label={label} icon={icon} end={end} active={active} />
 }
 
-function CapsuleNavItem({ to, label, icon, end }: { to: string; label: string; icon: React.ReactNode; end?: boolean }) {
+function CapsuleNavItem({
+  to,
+  label,
+  icon,
+  end,
+  active = true,
+}: {
+  to: string
+  label: string
+  icon: React.ReactNode
+  end?: boolean
+  active?: boolean
+}) {
   return (
     <li className="flex w-full justify-center">
       <Tooltip content={label} side="right" delay={150} className={TOOLTIP_CLASS}>
@@ -67,7 +92,12 @@ function CapsuleNavItem({ to, label, icon, end }: { to: string; label: string; i
           end={end}
           aria-label={label}
           className={({ isActive }) =>
-            cn(TILE, isActive ? 'text-primary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground')
+            cn(
+              TILE,
+              isActive && active
+                ? 'text-primary-foreground'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+            )
           }
         >
           {icon}
@@ -109,7 +139,19 @@ function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string;
 
 export default function Sidebar() {
   const style = useSidebarStyle()
+  const { t } = useI18n()
   if (style === 'loading') return null
+  if (style === 'failed') {
+    return (
+      <nav className="flex w-16 shrink-0 flex-col items-center justify-center border-r border-border/50 bg-card/80">
+        <Tooltip content={t('common.retry')} side="right">
+          <Button type="button" variant="ghost" size="icon" aria-label={t('common.retry')} onClick={() => void loadSettings()}>
+            <RefreshCw className="h-4 w-4" />
+          </Button>
+        </Tooltip>
+      </nav>
+    )
+  }
   return style === 'classic' ? <ClassicSidebar /> : <CapsuleSidebar />
 }
 
@@ -157,6 +199,9 @@ function CapsuleSidebar() {
   }, [])
 
   const pluginIds = pluginEntryIds(pluginRegistrations)
+  // 同一路由的多个插件菜单项只有第一个高亮并承载滑动选中块，其余保持普通态，
+  // 否则它们会拿到选中前景色却压在胶囊底色上（浅色主题下不可读）。
+  const activePlugin = pluginRegistrations.find((registration) => registration.route === location.pathname)
   const entries = sortByStoredOrder(
     [
       ...links.map((link) => ({
@@ -165,7 +210,7 @@ function CapsuleSidebar() {
       })),
       ...pluginRegistrations.map((registration, index) => ({
         id: pluginIds[index],
-        node: registration.render(),
+        node: registration.render({ active: registration === activePlugin }),
       })),
     ],
     order,
