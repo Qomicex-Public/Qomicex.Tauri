@@ -1031,7 +1031,7 @@ export default function Instances() {
           onBack={() => setStep('list')}
         />
         <ComplianceNotice />
-        <div ref={headerRef} className={cn(
+        <div ref={headerRef} data-testid="version-filter-card" className={cn(
           'shrink-0 overflow-hidden transition-[max-height,opacity] duration-200 anim-transition',
           headerHidden ? 'pointer-events-none -mb-6 max-h-0 opacity-0' : 'max-h-[400px] opacity-100',
         )}>
@@ -1086,7 +1086,7 @@ export default function Instances() {
             <p className="mt-1 text-xs text-muted-foreground/70">{t('instances.noRemoteMatchHint')}</p>
           </div>
         ) : remoteViewMode === 'grid' ? (
-          <div ref={remoteGridAnimRef} className="grid max-h-[520px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div ref={remoteGridAnimRef} data-testid="version-list-scroll" className="grid max-h-[520px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {sortedRemote.map((v) => (
               <button key={v.id} data-key={v.id} onClick={() => selectRemoteVersion(v)} className="group glass-surface flex flex-col gap-1.5 rounded-lg border bg-card p-3 text-left anim-row hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5">
                 <div className="flex items-center gap-1.5">
@@ -1101,7 +1101,7 @@ export default function Instances() {
             ))}
           </div>
         ) : (
-          <div ref={remoteListAnimRef} className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
+          <div ref={remoteListAnimRef} data-testid="version-list-scroll" className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
             {sortedRemote.map((v) => (
               <div key={v.id} data-key={v.id} role="button" tabIndex={0} onClick={() => selectRemoteVersion(v)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectRemoteVersion(v) } }} className="group glass-surface flex w-full cursor-pointer items-center justify-between gap-4 rounded-xl border bg-card p-4 text-left anim-row hover:border-primary/30 hover:shadow-sm">
                 <div className="min-w-0 flex-1">
