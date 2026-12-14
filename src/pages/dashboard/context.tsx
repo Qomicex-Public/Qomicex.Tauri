@@ -45,11 +45,11 @@ export const DEFAULT_WIDGETS: WidgetDefinition[] = [
   { id: 'announcements', defaultLayout: { x: 3, y: 1, w: 1, h: 2 }, minW: 1, minH: 1, maxH: 3 },
 ]
 
-/** 短屏（<560px 高，Android 横屏）默认画布：压到 4 行，展开尺度下一屏放得下 (issue #552)。 */
+/** 短屏（<560px 高，Android 横屏）默认画布：4 行、右列 2 格宽，一屏放得下且比例接近桌面 (issue #552)。 */
 const COMPACT_DEFAULT_LAYOUT: Record<string, { x: number; y: number; w: number; h: number }> = {
-  watermark: { x: 1, y: 0, w: 2, h: 2 },
-  account: { x: 3, y: 0, w: 1, h: 1 },
-  announcements: { x: 3, y: 1, w: 1, h: 2 },
+  watermark: { x: 0, y: 0, w: 2, h: 2 },
+  account: { x: 2, y: 0, w: 2, h: 1 },
+  announcements: { x: 2, y: 1, w: 2, h: 2 },
   instance: { x: 0, y: 3, w: 4, h: 1 },
 }
 

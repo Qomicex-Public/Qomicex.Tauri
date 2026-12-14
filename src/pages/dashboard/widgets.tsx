@@ -49,7 +49,7 @@ export function WatermarkWidget() {
   }
 
   return (
-    <div className="flex h-full select-none flex-col items-center justify-center overflow-hidden">
+    <div className="flex h-full select-none flex-col items-center justify-center overflow-hidden text-center">
       <h1 className={cn(
         'max-w-full truncate px-2 text-center font-bold tracking-widest text-foreground/90',
         h >= 3 ? 'text-7xl' : 'text-6xl',
@@ -134,7 +134,7 @@ export function AccountWidget() {
         {/* 桌面：名字一行 + 登录方式一行（名字 w-full 触发换行），与改前一致；
             短屏：名字 + 状态图标/文字单行（nowrap），登录方式不再单独占一行 */}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [@media(max-height:560px)]:flex-nowrap [@media(max-height:560px)]:gap-x-1">
-          <p className="w-full min-w-0 truncate text-sm font-medium [@media(max-height:560px)]:w-auto [@media(max-height:560px)]:flex-1 [@media(max-height:560px)]:whitespace-normal [@media(max-height:560px)]:break-words [@media(max-height:560px)]:text-clip [@media(max-height:560px)]:text-xs [@media(max-height:560px)]:leading-tight">{defaultAccount ? defaultAccount.name : t('dashboard.noDefaultAccount')}</p>
+          <p className="w-full min-w-0 truncate text-sm font-medium [@media(max-height:560px)]:w-auto [@media(max-height:560px)]:flex-1 [@media(max-height:560px)]:text-xs">{defaultAccount ? defaultAccount.name : t('dashboard.noDefaultAccount')}</p>
           {defaultAccount ? (
             <span className="flex min-w-0 shrink-0 items-center gap-1 text-[10px] text-muted-foreground/60">
               <span className={cn('flex h-3 w-3 shrink-0 items-center justify-center', getAccountIcon(defaultAccount.loginMethod).color)}>
@@ -305,7 +305,7 @@ export function AnnouncementWidget() {
         <div className="flex items-start gap-2 [@media(max-height:560px)]:gap-1">
           {/* 短屏隐藏喇叭图标：22vh 卡片里优先把宽度让给完整标题 */}
           <Megaphone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground [@media(max-height:560px)]:hidden" />
-          <p className="min-w-0 flex-1 truncate text-sm font-medium [@media(max-height:560px)]:whitespace-normal [@media(max-height:560px)]:pr-1 [@media(max-height:560px)]:text-xs">{current.title}</p>
+          <p className="min-w-0 flex-1 truncate text-sm font-medium [@media(max-height:560px)]:whitespace-normal [@media(max-height:560px)]:pr-1 [@media(max-height:560px)]:text-xs [@media(max-height:560px)]:line-clamp-2">{current.title}</p>
           <button
             onClick={handleClose}
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/50 hover:text-muted-foreground [@media(max-height:560px)]:h-4 [@media(max-height:560px)]:w-4"
