@@ -155,7 +155,7 @@ function Dialog({ open, onClose, children, className, closeOnBackdrop = true, cl
           "relative z-10 w-full border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface",
           side === "right"
             ? "flex h-full max-h-none max-w-none w-[min(30rem,100vw)] flex-col overflow-hidden rounded-none rounded-l-xl"
-            : "max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl",
+            : "max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl [@media(max-height:560px)]:max-h-[85vh]",
           className
         )}
         // 对话框透明度由宿主设置经 --dialog-opacity 注入；inline 优先级高于
@@ -201,7 +201,11 @@ function DialogHeader({ children, className, onClose, closeLabel = "Close" }: Di
     : { [DRAG_REGION_ATTR]: true }
 
   return (
-    <div {...dragProps} className={cn("flex items-center justify-between border-b border-border px-6 py-4", className)}>
+    <div {...dragProps} className={cn(
+      "flex items-center justify-between border-b border-border px-6 py-4",
+      "[@media(max-height:560px)]:sticky [@media(max-height:560px)]:top-0 [@media(max-height:560px)]:z-10 [@media(max-height:560px)]:shrink-0 [@media(max-height:560px)]:bg-popover [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-2.5",
+      className
+    )}>
       <div className="flex-1">{children}</div>
       {onClose && (
         <Tooltip content={closeLabel}>
@@ -223,11 +227,15 @@ function DialogDescription({ className, ...props }: React.HTMLAttributes<HTMLPar
 }
 
 function DialogBody({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("px-6 py-4", className)} {...props} />
+  return <div className={cn("px-6 py-4 [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-3", className)} {...props} />
 }
 
 function DialogFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex items-center justify-end gap-2 border-t border-border px-6 py-4", className)} {...props} />
+  return <div className={cn(
+    "flex items-center justify-end gap-2 border-t border-border px-6 py-4",
+    "[@media(max-height:560px)]:sticky [@media(max-height:560px)]:bottom-0 [@media(max-height:560px)]:z-10 [@media(max-height:560px)]:bg-popover [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-2.5",
+    className
+  )} {...props} />
 }
 
 export { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogBody, DialogFooter }

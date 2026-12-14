@@ -111,7 +111,7 @@ export function Tabs({ tabs, activeTab, onChange, className, orientation = 'hori
               ref={(el) => { if (el) tabsRef.current.set(tab.id, el) }}
               onClick={() => onChange(tab.id)}
               className={cn(
-                'flex items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-left text-sm transition-all duration-200 relative z-10',
+                'flex items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-left text-sm transition-all duration-200 relative z-10 whitespace-nowrap',
                 isActive
                   ? 'font-medium text-primary'
                   : 'text-muted-foreground hover:bg-accent hover:text-foreground',
