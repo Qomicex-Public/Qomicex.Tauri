@@ -36,7 +36,7 @@ Libraries 只托管 LWJGL natives 与参数模板，不托管渲染器 `.so`。
 
 3. **`.so` 放置与加载**：内置渲染器 `.so` 放 APK `lib/<abi>/`；`-Dorg.lwjgl.opengl.libname` 传**裸 soname**（`libng_gl4es.so`），只有数据目录内的库才传全路径。`LD_LIBRARY_PATH` 需包含 app 的 `nativeLibraryDir`、`jre/lib`、`jre/lib/server`；bionic 运行时必须经 `android_update_LD_LIBRARY_PATH` 刷新，`jvm_launch.rs` 已有该逻辑，复用到渲染器目录。
 4. **LWJGL/GLFW**：使用 Libraries 提供的 Android natives。Minecraft 依赖 `org.lwjgl.glfw`，Android 无 GLFW 实现，必须注入 Java 侧 GLFW stub（与 Pojav/FCL 同做法的自有实现），不允许为此改动 Minecraft 类或禁用窗口。
-5. **`renderer_library` 与 env 落地**：`JvmLaunchPlan.renderer_library` 填真实 libname，`env` 取 `/api/adaptation` 中与所选渲染器对应的分组键值；桌面及非 Android 目标保持 `None` 与空 env。
+5. **渲染器参数经既有字段下发，core 零改动**：所有渲染器所需参数走 core 已公开的 `LaunchOptions` 字段——libname 与渲染器标记放 `JavaOptions.extra_jvm_args`（如 `-Dorg.lwjgl.opengl.libname=libng_gl4es.so`、`-Dqomicex.renderer=ng-gl4es`），Android 版 LWJGL natives 走 `LaunchOptions.extra_libraries`，剔除桌面 natives 走 `remove_libraries`。渲染器相关环境变量由平台层在 `:game` 启动时读取 `-Dqomicex.renderer=` 后派生（ng-gl4es → `LIBGL_ES/LIBGL_GL/LIBGL_NORMALIZE`；zink → `GALLIUM_DRIVER/MESA_*`）。`JvmLaunchPlan.renderer_library` 与 `env` 保持占位（`None` / 空），是否把它们提升为一等字段由 core 团队后续决定，不在本任务内。
 6. **缺失即明确失败**：渲染器 `.so` 或插件渲染器不可用时，启动前返回可读错误（哪个渲染器、缺哪个文件），不允许进入 JVM 后再崩溃。
 
 ## 方案细节
@@ -76,8 +76,9 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 
 ## 影响
 
-- `Qomicex.Platform`：`plan.rs` 填 `renderer_library` 与 `env`；新增 EGL 桥与窗口层 FFI；`jvm_launch.rs` 的 `LD_LIBRARY_PATH` 组装扩展到渲染器目录
-- 主仓：`src-tauri/gen/android` 新增 `GameActivity`、`SurfaceView` 布局、manifest 进程声明；`GameService` 收回 JVM 启动职责；渲染器选择 UI 与缺失提示
+- `Qomicex.Platform`：新增 EGL 桥与窗口层 FFI；`jvm_launch.rs` 按 `-Dqomicex.renderer=` 派生渲染器 env，并把 `LD_LIBRARY_PATH` 组装扩展到渲染器目录；`plan.rs` 不变（`renderer_library` 保持占位）
+- 主仓后端：启动时按所选渲染器拼 `JavaOptions.extra_jvm_args`、`extra_libraries` 与 `remove_libraries`（均为 core 既有字段，不改 core）
+- 主仓 Android：`src-tauri/gen/android` 新增 `GameActivity`、`SurfaceView` 布局、manifest 进程声明；`GameService` 收回 JVM 启动职责；渲染器选择 UI 与缺失提示
 - APK 体积：内置 NG-GL4ES 增加约 10MB natives（按 abi 分别计）
 - 桌面：无行为变化，`renderer_library` 仍为 `None`，构建产物不新增 `.so`
 
@@ -93,10 +94,11 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 
 1. arm64 真机启动 Minecraft 1.20.1 进入主菜单，附截图；日志含 LWJGL 版本行与 OpenGL 版本行
 2. 移除渲染器 `.so` 后启动：进程不启动且返回可读错误
-3. 桌面构建产物无新增 `.so`，非 Android 目标 `renderer_library` 仍为 `None`
+3. 桌面构建产物无新增 `.so`，非 Android 目标的 `extra_jvm_args` 不含渲染器参数、`renderer_library` 仍为 `None`
 
 ## 修订记录
 
 | 日期 | 版本 | 修改内容 | 修改人 |
 |---|---|---|---|
 | 2026-12-14 | v1.0 | 初版创建 | AI Agent |
+| 2026-12-14 | v1.1 | 决策 5 改为经既有字段下发（`extra_jvm_args` / `extra_libraries` / `remove_libraries`），env 由平台按 `-Dqomicex.renderer=` 派生，明确 core 零改动 | AI Agent |
