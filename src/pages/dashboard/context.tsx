@@ -64,6 +64,19 @@ const COMPACT_DEFAULT_LAYOUT: Record<string, { x: number; y: number; w: number; 
 
 const STORAGE_KEY = 'qomicex.dashboard.layout.v3'
 
+/** 当前视口对应的画布列数（桌面 4 / 短屏 8） */
+export function currentDashboardCols(): number {
+  return isCompactDashboard() ? COMPACT_DASHBOARD_COLS : DASHBOARD_COLS
+}
+
+/**
+ * 存盘结构：按列数分别保存 `{ "4": [...], "8": [...] }`。
+ *
+ * 4 列与 8 列共用一套坐标会让越界项被库夹取（x=4,w=3 在 4 列下变 x=1），
+ * 账户/公告会压到水印上；两套各自保存后互不干扰（issue #552 / PR #557 评审）。
+ */
+type StoredLayouts = Record<string, WidgetLayoutItem[]>
+
 /** 只在没有已存布局（首次启动 / 重置布局）时决定用哪套默认坐标；已有存储一律不覆盖。 */
 function defaultLayoutItems(): WidgetLayoutItem[] {
   const compact = isCompactDashboard()
@@ -76,30 +89,57 @@ function defaultLayoutItems(): WidgetLayoutItem[] {
 /** 旧版本存储键 → 当前键迁移（升键时不丢用户已编辑的布局） */
 const LEGACY_STORAGE_KEYS = ['qomicex.dashboard.layout.v2', 'qomicex.dashboard.layout.v1']
 
-function loadLayout(): WidgetLayoutItem[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw) as WidgetLayoutItem[]
-      if (Array.isArray(parsed)) return parsed
-    }
-    for (const legacyKey of LEGACY_STORAGE_KEYS) {
-      const legacyRaw = localStorage.getItem(legacyKey)
-      if (!legacyRaw) continue
-      try {
-        const legacy = JSON.parse(legacyRaw) as WidgetLayoutItem[]
-        if (Array.isArray(legacy)) {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(legacy))
-          return legacy
+/** 旧格式是裸数组，没有列数信息：按最右边界推断归属（>4 只能是 8 列画布） */
+function inferCols(items: WidgetLayoutItem[]): number {
+  return items.some((it) => it.x + it.w > DASHBOARD_COLS) ? COMPACT_DASHBOARD_COLS : DASHBOARD_COLS
+}
+
+function readStoredLayouts(): StoredLayouts {
+  const raw = localStorage.getItem(STORAGE_KEY)
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (Array.isArray(parsed)) {
+        // 旧数据：只读老值，迁移结果写到新结构，不覆盖原键内容之外的东西
+        const items = parsed as WidgetLayoutItem[]
+        return { [String(inferCols(items))]: items }
+      }
+      if (parsed && typeof parsed === 'object') {
+        const out: StoredLayouts = {}
+        for (const [k, v] of Object.entries(parsed as StoredLayouts)) {
+          if (Array.isArray(v)) out[k] = v
         }
-      } catch { /* 忽略损坏的旧数据 */ }
-    }
-  } catch { /* ignore */ }
+        return out
+      }
+    } catch { /* 损坏数据按空处理 */ }
+    return {}
+  }
+  // 更旧的键（v1/v2）同样只在内存里认领，不写回老键
+  for (const legacyKey of LEGACY_STORAGE_KEYS) {
+    const legacyRaw = localStorage.getItem(legacyKey)
+    if (!legacyRaw) continue
+    try {
+      const legacy = JSON.parse(legacyRaw) as unknown
+      if (Array.isArray(legacy)) return { [String(inferCols(legacy as WidgetLayoutItem[]))]: legacy as WidgetLayoutItem[] }
+    } catch { /* 忽略损坏的旧数据 */ }
+  }
+  return {}
+}
+
+function loadLayout(): WidgetLayoutItem[] {
+  const stored = readStoredLayouts()
+  const mine = stored[String(currentDashboardCols())]
+  if (mine && mine.length > 0) return mine
+  // 首次进入（两套都空）或该列数下还没布局：直接用当前列数的默认坐标
   return defaultLayoutItems()
 }
 
 function persist(l: WidgetLayoutItem[]) {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(l)) } catch { /* ignore */ }
+  try {
+    const stored = readStoredLayouts()
+    stored[String(currentDashboardCols())] = l
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored))
+  } catch { /* ignore */ }
 }
 
 interface DashboardContextValue {
@@ -145,6 +185,14 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   const [layout, setLayoutState] = useState<WidgetLayoutItem[]>(loadLayout)
   const [editing, setEditing] = useState(false)
   const accountCheck = useRequireDefaultAccount()
+
+  // 列数随视口变化（桌面 4 / 短屏 8）：切到另一套布局，避免把 8 列坐标交给 4 列画布被夹取重叠
+  useEffect(() => {
+    const mq = window.matchMedia('(max-height: 560px)')
+    const onColsChange = () => setLayoutState(loadLayout())
+    mq.addEventListener('change', onColsChange)
+    return () => mq.removeEventListener('change', onColsChange)
+  }, [])
 
   // 默认实例/账户由 store 持有：仪表盘切回来自动是最新值，不再各拉一次
   const refresh = useCallback(() => {
