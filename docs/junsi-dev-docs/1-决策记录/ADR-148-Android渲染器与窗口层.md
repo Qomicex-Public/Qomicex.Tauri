@@ -102,3 +102,4 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 |---|---|---|---|
 | 2026-12-14 | v1.0 | 初版创建 | AI Agent |
 | 2026-12-14 | v1.1 | 决策 5 改为经既有字段下发（`extra_jvm_args` / `extra_libraries` / `remove_libraries`），env 由平台按 `-Dqomicex.renderer=` 派生，明确 core 零改动 | AI Agent |
+| 2026-12-14 | v1.2 | EGL 桥补 `eglInitialize` 与失败处理；插件渲染器加载前校验 APK 签名摘要 | AI Agent |
