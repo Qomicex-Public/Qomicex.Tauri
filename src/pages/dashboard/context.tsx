@@ -38,26 +38,35 @@ export interface WidgetDefinition {
 }
 
 export const DEFAULT_WIDGETS: WidgetDefinition[] = [
-  // 桌面默认：8 行画布（实例贴底）
+  // 桌面默认：4 列、8 行画布（实例贴底）
   { id: 'watermark', defaultLayout: { x: 1, y: 2, w: 2, h: 4 }, minW: 1, minH: 1, maxW: 4, maxH: 6 },
   { id: 'account', defaultLayout: { x: 3, y: 0, w: 1, h: 1 }, minW: 1, minH: 1, maxH: 3 },
   { id: 'instance', defaultLayout: { x: 0, y: 7, w: 4, h: 1 }, minW: 1, minH: 1, maxH: 2 },
   { id: 'announcements', defaultLayout: { x: 3, y: 1, w: 1, h: 2 }, minW: 1, minH: 1, maxH: 3 },
 ]
 
-/** 短屏（<560px 高，Android 横屏）默认画布：4 行、右列 2 格宽，一屏放得下且比例接近桌面 (issue #552)。 */
+/** 画布列数：桌面 4 列；短屏 8 列，让右列卡片占 3/8（约 193px，为 4 列时 262px 的 74%）。 */
+export const DASHBOARD_COLS = 4
+export const COMPACT_DASHBOARD_COLS = 8
+
+/** 短屏判定（<560px 高，Android 横屏）。默认坐标、列数、行数下限共用这一个口径。 */
+export function isCompactDashboard(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia('(max-height: 560px)').matches
+}
+
+/** 短屏（8 列）默认坐标：4 行画布，水印占左半（4/8），账户/公告在右列（3/8），实例整行。 */
 const COMPACT_DEFAULT_LAYOUT: Record<string, { x: number; y: number; w: number; h: number }> = {
-  watermark: { x: 0, y: 0, w: 2, h: 2 },
-  account: { x: 2, y: 0, w: 2, h: 1 },
-  announcements: { x: 2, y: 1, w: 2, h: 2 },
-  instance: { x: 0, y: 3, w: 4, h: 1 },
+  watermark: { x: 0, y: 0, w: 4, h: 2 },
+  account: { x: 4, y: 0, w: 3, h: 1 },
+  announcements: { x: 4, y: 1, w: 3, h: 2 },
+  instance: { x: 0, y: 3, w: 8, h: 1 },
 }
 
 const STORAGE_KEY = 'qomicex.dashboard.layout.v3'
 
 /** 只在没有已存布局（首次启动 / 重置布局）时决定用哪套默认坐标；已有存储一律不覆盖。 */
 function defaultLayoutItems(): WidgetLayoutItem[] {
-  const compact = typeof window !== 'undefined' && window.matchMedia('(max-height: 560px)').matches
+  const compact = isCompactDashboard()
   return DEFAULT_WIDGETS.map((d) => {
     const pos = (compact ? COMPACT_DEFAULT_LAYOUT[d.id] : undefined) ?? d.defaultLayout
     return { i: d.id, x: pos.x, y: pos.y, w: pos.w, h: pos.h }

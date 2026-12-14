@@ -8,13 +8,12 @@ import { Eye, Pencil, Plus, RotateCcw, X } from 'lucide-react'
 import 'react-grid-layout/css/styles.css'
 import { cn } from '../../lib/utils.ts'
 import { Button, Tooltip } from '../../components/ui'
-import { useDashboard, DEFAULT_WIDGETS, WidgetSizeProvider } from './context.tsx'
+import { useDashboard, DEFAULT_WIDGETS, WidgetSizeProvider, isCompactDashboard, DASHBOARD_COLS, COMPACT_DASHBOARD_COLS } from './context.tsx'
 import type { WidgetId } from './context.tsx'
 import { useI18n } from '../../i18n/index.tsx'
 import { useCustomWidgetStore } from './custom/store.ts'
 import { WidgetEditorDialog } from './custom/WidgetEditorDialog.tsx'
 
-const COLS = 4
 const ROW_HEIGHT = 72
 /** 拖动位移超过该值（px）的 mouseup 不视为 click（与 RGL 3px drag threshold 配合） */
 const DRAG_CLICK_SLOP = 4
@@ -85,12 +84,11 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
   const hiddenEntries = widgets.filter(w => hiddenWidgets.includes(w.id))
 
   // 行高动态填满可视区：rows 取布局最低边界，clamp 64~84px。
-  // 下限按视口分级：短屏（<560px 高）4 行即可一屏放完，桌面保留 8 行细粒度画布 (issue #552)。
-  // 短屏卡片整体再缩到 75%（44~63px）；画布会矮于可视区、底部留空，这是预期。
-  const compact = typeof window !== 'undefined' && window.matchMedia('(max-height:560px)').matches
+  // 下限与列数按视口分级：短屏（<560px 高）4 行 / 6 列，桌面 8 行 / 4 列 (issue #552)。
+  const compact = isCompactDashboard()
+  const cols = compact ? COMPACT_DASHBOARD_COLS : DASHBOARD_COLS
   const rows = Math.max(compact ? 4 : 8, ...gridLayout.map(it => it.y + it.h))
-  const baseRowHeight = areaH > 0 ? Math.min(84, Math.max(64, Math.floor((areaH - (rows + 1) * 12) / rows))) : ROW_HEIGHT
-  const rowHeight = compact ? Math.min(63, Math.max(44, Math.floor(baseRowHeight * 0.75))) : baseRowHeight
+  const rowHeight = areaH > 0 ? Math.min(84, Math.max(64, Math.floor((areaH - (rows + 1) * 12) / rows))) : ROW_HEIGHT
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -182,7 +180,7 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
               className={cn('dashboard-grid', editing && 'dashboard-editing')}
               width={width}
               layout={gridLayout}
-              gridConfig={{ cols: COLS, rowHeight: rowHeight, margin: [12, 12] }}
+              gridConfig={{ cols: cols, rowHeight: rowHeight, margin: [12, 12] }}
               dragConfig={{ enabled: editing, cancel: '.no-drag' }}
               resizeConfig={{ enabled: editing, handles: ['se', 'e', 's'] }}
               compactor={noCompactor}
