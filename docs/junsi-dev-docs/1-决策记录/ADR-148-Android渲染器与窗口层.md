@@ -47,8 +47,8 @@ Libraries 只托管 LWJGL natives 与参数模板，不托管渲染器 `.so`。
 
 1. `setupBridgeWindow(Surface)` 收到 Surface；
 2. `ANativeWindow_fromSurface` 取得原生窗口；
-3. `eglGetDisplay(EGL_DEFAULT_DISPLAY)`；
-4. `eglChooseConfig`，按 `LIBGL_ES` 选 ES2 或 ES3；
+3. `eglGetDisplay(EGL_DEFAULT_DISPLAY)` 并调用 **`eglInitialize`**；返回 `EGL_FALSE` 时终止并回传可读错误（不得继续 `eglChooseConfig`，否则只会得到 `EGL_NOT_INITIALIZED`）；
+4. `eglChooseConfig`，按 `LIBGL_ES` 选 ES2 或 ES3；无匹配配置时同样回传可读错误；
 5. `eglCreateContext` 与 `eglCreateWindowSurface`；
 6. `eglMakeCurrent`，每次前后台切换后重新绑定，随后由渲染线程 swap。
 
@@ -64,7 +64,7 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 
 ### 插件渲染器发现
 
-仅按明确包名白名单查询已安装包，取 `ApplicationInfo.nativeLibraryDir` 加入搜索路径，不做广泛包扫描。
+仅按明确包名白名单查询已安装包，并在加载其原生库前**校验 APK 签名**：与内置的可信证书摘要逐项比对，不匹配（含调试签名、仿冒包）一律拒绝加载并提示用户重新安装官方版本。包名不构成信任依据。通过校验后才取 `ApplicationInfo.nativeLibraryDir` 加入搜索路径，不做广泛包扫描。
 
 ### 许可证
 
