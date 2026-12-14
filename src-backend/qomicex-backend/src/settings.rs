@@ -20,6 +20,11 @@ fn default_proxy_mode() -> String {
     "system".to_string()
 }
 
+/// Android 渲染器默认 id（`ng-gl4es`）。
+fn default_android_renderer() -> String {
+    "ng-gl4es".to_string()
+}
+
 /// 「文件下载源」默认值：系统时区为 UTC+8（中国大陆及周边）时取镜像源（1），
 /// 其余时区官方源（0）。供 serde default（老配置缺字段）与全新安装共用。
 fn default_auto_select_source() -> Option<bool> {
@@ -393,6 +398,9 @@ pub struct SettingsResponse {
     pub game_window_width: Option<i32>,
     #[serde(default)]
     pub game_window_height: Option<i32>,
+    /// Android 渲染器 id（`GET /api/renderer` 清单中的 `renderer`）；默认 `ng-gl4es`。
+    #[serde(default = "default_android_renderer")]
+    pub android_renderer: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -477,6 +485,7 @@ impl Default for SettingsResponse {
             game_window_mode: None,
             game_window_width: None,
             game_window_height: None,
+            android_renderer: default_android_renderer(),
         }
     }
 }
