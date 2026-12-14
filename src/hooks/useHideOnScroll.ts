@@ -30,6 +30,7 @@ export function useHideOnScroll<T extends HTMLElement = HTMLDivElement>(
     let raf = 0
     let lastTop = scroller.scrollTop
     let downAcc = 0
+    let upAcc = 0
 
     // 换滚动元素（切网格/列表视图）时从展开状态开始，避免沿用上一份列表的收起状态
     setHidden(false)
@@ -45,18 +46,25 @@ export function useHideOnScroll<T extends HTMLElement = HTMLDivElement>(
 
         if (top < topSafe) {
           downAcc = 0
+          upAcc = 0
           setHidden(false)
           return
         }
+        // 位移按方向累计：慢速滑动每帧只有几像素，只看单帧永远到不了阈值
         if (delta > 0) {
+          upAcc = 0
           downAcc += delta
-          if (downAcc > hideAfter) {
+          if (downAcc >= hideAfter) {
             downAcc = 0
             setHidden(true)
           }
         } else if (delta < 0) {
           downAcc = 0
-          if (-delta > showAfter) setHidden(false)
+          upAcc += -delta
+          if (upAcc >= showAfter) {
+            upAcc = 0
+            setHidden(false)
+          }
         }
       })
     }

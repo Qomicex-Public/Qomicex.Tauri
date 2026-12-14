@@ -999,6 +999,24 @@ export default function Instances() {
   }, [step, remoteViewMode, sortedRemote.length])
   const { hidden: headerHidden, ref: headerRef } = useHideOnScroll<HTMLDivElement>(remoteScroller)
 
+  /** 收起时容器连同控件一起失效：pointer-events 只挡指针，键盘/读屏还要靠 inert */
+  const filterCardEl = useRef<HTMLDivElement | null>(null)
+  const bindFilterCard = useCallback((node: HTMLDivElement | null) => {
+    headerRef(node)
+    filterCardEl.current = node
+  }, [headerRef])
+  useEffect(() => {
+    const el = filterCardEl.current
+    if (!el) return
+    if (!headerHidden) {
+      el.inert = false
+      return
+    }
+    const active = document.activeElement
+    if (active instanceof HTMLElement && el.contains(active)) active.blur()
+    el.inert = true
+  }, [headerHidden])
+
   // 步骤切换动画
   useEffect(() => {
     if (step === 'list') return
@@ -1031,7 +1049,7 @@ export default function Instances() {
           onBack={() => setStep('list')}
         />
         <ComplianceNotice />
-        <div ref={headerRef} data-testid="version-filter-card" className={cn(
+        <div ref={bindFilterCard} data-testid="version-filter-card" className={cn(
           'shrink-0 overflow-hidden transition-[max-height,opacity] duration-200 anim-transition',
           headerHidden ? 'pointer-events-none -mb-6 max-h-0 opacity-0' : 'max-h-[400px] opacity-100',
         )}>
