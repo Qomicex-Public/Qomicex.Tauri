@@ -42,6 +42,7 @@ pub mod plugin_runtime;
 pub mod plugin_signature;
 pub mod plugin_store;
 pub mod region;
+pub mod renderers;
 pub mod resource_favorite;
 pub mod resource_favorite_folder;
 pub mod resource_favorite_transfer;

@@ -29,7 +29,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// Qomicex.Libraries 生产环境。
-const ADAPTATION_BASE: &str = "https://libraries.qomicex.cn";
+pub(crate) const ADAPTATION_BASE: &str = "https://libraries.qomicex.cn";
 /// 清单更新频率低，进程内缓存一天，失败不缓存。
 const ADAPTATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const ADAPTATION_TIMEOUT: Duration = Duration::from_secs(10);
