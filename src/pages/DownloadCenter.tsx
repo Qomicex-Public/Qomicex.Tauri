@@ -608,7 +608,7 @@ export default function DownloadCenter() {
       } />
 
       <div className="flex items-center gap-2">
-        <Tabs tabs={filterTabs} activeTab={filter} onChange={(id) => setFilter(id as FilterMode)} className="min-w-0 flex-1 overflow-x-auto" />
+        <Tabs tabs={filterTabs} activeTab={filter} onChange={(id) => setFilter(id as FilterMode)} className="min-w-0 flex-1" />
         <span className="shrink-0 text-xs text-muted-foreground">
           {t('downloads.taskCount', { count: filter === 'all' ? tasks.length : filtered.length })}
         </span>

@@ -1028,13 +1028,13 @@ export default function Instances() {
             <Tabs tabs={REMOTE_VERSION_CATEGORIES.map(c => ({ id: c.key, label: t(`instances.category.${c.key}`) }))} activeTab={remoteCategory} onChange={setRemoteCategory} />
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="relative min-w-0 flex-1">
+          <div className="flex items-center gap-3 [@media(max-width:560px)]:flex-wrap">
+            <div className="relative min-w-0 flex-1 [@media(max-width:560px)]:min-w-[160px]">
               <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input placeholder={t('instances.searchPlaceholder')} value={versionSearch} onChange={(e) => setVersionSearch(e.target.value)} className="pl-9" />
             </div>
 
-            <div className="w-[180px] shrink-0">
+            <div className="w-[180px] shrink-0 [@media(max-width:560px)]:flex-1 [@media(max-width:560px)]:min-w-[120px]">
               <Select value={remoteSort} onChange={setRemoteSort}>
                 {REMOTE_SORT_OPTIONS.map((item) => (
                   <SelectOption key={item.key} value={item.key}>{t(`instances.sort.${item.key}`)}</SelectOption>
@@ -1615,7 +1615,7 @@ export default function Instances() {
         </DialogBody>
       </Dialog>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 [@media(max-width:560px)]:flex-wrap">
         <div className="flex items-center gap-3" ref={popoverRef}>
           <div className="relative">
             <button
@@ -1658,7 +1658,7 @@ export default function Instances() {
           </div>
           {scanning && <span className="text-xs text-muted-foreground animate-pulse">{t('instances.scanning')}</span>}
         </div>
-        <div className="relative max-w-sm flex-1">
+        <div className="relative min-w-0 max-w-sm flex-1 [@media(max-width:560px)]:min-w-[160px]">
           <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input placeholder={t('instances.searchPlaceholder')} value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
         </div>
