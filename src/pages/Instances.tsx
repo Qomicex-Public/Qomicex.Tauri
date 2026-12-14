@@ -44,6 +44,7 @@ import { AccountSelectDialog } from '../components/AccountSelectDialog.tsx'
 import { NoAccountDialog } from '../components/NoAccountDialog.tsx'
 import { useRequireDefaultAccount } from '../hooks/useRequireDefaultAccount.ts'
 import { useDelayedFlag } from '../hooks/useDelayedFlag.ts'
+import { useHideOnScroll } from '../hooks/useHideOnScroll.ts'
 import { ContentTransition } from '../components/ContentTransition.tsx'
 import { useFavoritesStore } from '../stores/favoritesStore.ts'
 import { scheduleFavoriteInstall } from '../stores/pendingFavoriteInstallStore.ts'
@@ -990,6 +991,14 @@ export default function Instances() {
   const remoteGridAnimRef = useAnimatedList<HTMLDivElement>([sortedRemote.length, remoteViewMode], { y: 12, scale: 0.95 })
   const remoteListAnimRef = useAnimatedList<HTMLDivElement>([sortedRemote.length, remoteViewMode], { y: 12, scale: 0.95 })
 
+  /** 「下载新版本」视图的筛选卡片：随内嵌列表滚动收起/展开（滚动的是列表容器，不是页面） */
+  const [remoteScroller, setRemoteScroller] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    if (step !== 'select-version') { setRemoteScroller(null); return }
+    setRemoteScroller((remoteViewMode === 'grid' ? remoteGridAnimRef.current : remoteListAnimRef.current) ?? null)
+  }, [step, remoteViewMode, sortedRemote.length])
+  const { hidden: headerHidden, ref: headerRef } = useHideOnScroll<HTMLDivElement>(remoteScroller)
+
   // 步骤切换动画
   useEffect(() => {
     if (step === 'list') return
@@ -1022,7 +1031,11 @@ export default function Instances() {
           onBack={() => setStep('list')}
         />
         <ComplianceNotice />
-        <div ref={selectVersionRef} className="glass-surface rounded-xl border border-border/60 bg-card/80 p-4 space-y-4">
+        <div ref={headerRef} className={cn(
+          'shrink-0 overflow-hidden transition-[max-height,opacity] duration-200 anim-transition',
+          headerHidden ? 'pointer-events-none -mb-6 max-h-0 opacity-0' : 'max-h-[400px] opacity-100',
+        )}>
+        <div ref={selectVersionRef} className="glass-surface rounded-xl border border-border/60 bg-card p-4 space-y-4">
           <div className="space-y-2">
             <p className="text-xs font-medium uppercase tracking-[0.2em] text-muted-foreground/70">{t('instances.categoryLabel')}</p>
             <Tabs tabs={REMOTE_VERSION_CATEGORIES.map(c => ({ id: c.key, label: t(`instances.category.${c.key}`) }))} activeTab={remoteCategory} onChange={setRemoteCategory} />
@@ -1051,6 +1064,7 @@ export default function Instances() {
             <span>{t('instances.remoteCount', { count: remoteVersions.length })}</span>
             <span>{t('instances.filteredCount', { count: sortedRemote.length })}</span>
           </div>
+        </div>
         </div>
 
         {remoteError && (
