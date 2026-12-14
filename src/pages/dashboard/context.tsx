@@ -95,34 +95,38 @@ function inferCols(items: WidgetLayoutItem[]): number {
 }
 
 function readStoredLayouts(): StoredLayouts {
-  const raw = localStorage.getItem(STORAGE_KEY)
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as unknown
-      if (Array.isArray(parsed)) {
-        // 旧数据：只读老值，迁移结果写到新结构，不覆盖原键内容之外的东西
-        const items = parsed as WidgetLayoutItem[]
-        return { [String(inferCols(items))]: items }
-      }
-      if (parsed && typeof parsed === 'object') {
-        const out: StoredLayouts = {}
-        for (const [k, v] of Object.entries(parsed as StoredLayouts)) {
-          if (Array.isArray(v)) out[k] = v
+  // localStorage 在隐私模式 / 存储被禁用时读取即抛错：整段兜住，当作空存储走默认布局，
+  // 否则 useState(loadLayout) 初始化直接抛，路由 ErrorBoundary 报错且重试无效。
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        if (Array.isArray(parsed)) {
+          // 旧数据：只读老值，迁移结果写到新结构，不覆盖原键内容之外的东西
+          const items = parsed as WidgetLayoutItem[]
+          return { [String(inferCols(items))]: items }
         }
-        return out
-      }
-    } catch { /* 损坏数据按空处理 */ }
-    return {}
-  }
-  // 更旧的键（v1/v2）同样只在内存里认领，不写回老键
-  for (const legacyKey of LEGACY_STORAGE_KEYS) {
-    const legacyRaw = localStorage.getItem(legacyKey)
-    if (!legacyRaw) continue
-    try {
-      const legacy = JSON.parse(legacyRaw) as unknown
-      if (Array.isArray(legacy)) return { [String(inferCols(legacy as WidgetLayoutItem[]))]: legacy as WidgetLayoutItem[] }
-    } catch { /* 忽略损坏的旧数据 */ }
-  }
+        if (parsed && typeof parsed === 'object') {
+          const out: StoredLayouts = {}
+          for (const [k, v] of Object.entries(parsed as StoredLayouts)) {
+            if (Array.isArray(v)) out[k] = v
+          }
+          return out
+        }
+      } catch { /* 损坏数据按空处理 */ }
+      return {}
+    }
+    // 更旧的键（v1/v2）同样只在内存里认领，不写回老键
+    for (const legacyKey of LEGACY_STORAGE_KEYS) {
+      const legacyRaw = localStorage.getItem(legacyKey)
+      if (!legacyRaw) continue
+      try {
+        const legacy = JSON.parse(legacyRaw) as unknown
+        if (Array.isArray(legacy)) return { [String(inferCols(legacy as WidgetLayoutItem[]))]: legacy as WidgetLayoutItem[] }
+      } catch { /* 忽略损坏的旧数据 */ }
+    }
+  } catch { /* 存储不可用：按空存储处理 */ }
   return {}
 }
 
