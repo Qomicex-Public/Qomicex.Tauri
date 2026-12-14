@@ -22,10 +22,10 @@ Libraries 只托管 LWJGL natives 与参数模板，不托管渲染器 `.so`。
 
 ## 决策
 
-1. **窗口层放在 `:game` 进程内的 Activity**。新增 `GameActivity`（manifest `android:process=":game"`），由它承载 `SurfaceView` 并启动 JVM；`GameService` 保留为前台服务（通知、启停、进程存续），不再负责启动 JVM。
-   - 理由一：EGL 需要 `Surface`，跨进程传 `Surface` 会把链路拉长。
-   - 理由二：GLFW stub 需要窗口与输入回调，同进程直调优于 Binder 往返。
-   - 边界：ADR-147 的「游戏在独立进程」目标不变，只把承载者从 Service 换成同进程 Activity。
+1. **窗口层仍用 `GameService` + AIDL 单通道，Surface 经 AIDL 传给 `:game`**。主进程 `MainActivity` 在游戏运行时叠加全屏 `SurfaceView`，通过 `IGameService.setSurface()` 把 `Surface` 交给 `:game` 的 `GameService`；`surfaceChanged` / `surfaceDestroyed` 走同一接口。JVM 仍在 `GameService` 内启动，日志与退出仍经 `IGameCallback` 回传主进程。
+   - 不新增 `GameActivity`：多一个进程内 Activity 会多一条生命周期与回调线路，而且日志/退出仍必须跨进程回到主进程的句柄注册表，AIDL 省不掉。
+   - `Surface` 是 `Parcelable`，跨进程交给渲染方是 Android 的常规用法；EGL 初始化发生在 `:game` 进程（`PlatformBridge.setupBridgeWindow`），主进程只提供窗口。
+   - 输入事件后续复用同一 AIDL 通道（#554），不新开路径。
 2. **渲染器矩阵**：
 
    | 渲染器 | 许可 | 形态 | 条件与说明 |
@@ -78,15 +78,15 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 
 - `Qomicex.Platform`：新增 EGL 桥与窗口层 FFI；`jvm_launch.rs` 按 `-Dqomicex.renderer=` 派生渲染器 env，并把 `LD_LIBRARY_PATH` 组装扩展到渲染器目录；`plan.rs` 不变（`renderer_library` 保持占位）
 - 主仓后端：启动时按所选渲染器拼 `JavaOptions.extra_jvm_args`、`extra_libraries` 与 `remove_libraries`（均为 core 既有字段，不改 core）
-- 主仓 Android：`src-tauri/gen/android` 新增 `GameActivity`、`SurfaceView` 布局、manifest 进程声明；`GameService` 收回 JVM 启动职责；渲染器选择 UI 与缺失提示
+- 主仓 Android：`src-tauri/gen/android` 的 `MainActivity` 增加全屏 `SurfaceView` 覆盖层并在游戏运行时显示；`IGameService` 增加 `setSurface` / `surfaceChanged` / `surfaceDestroyed`；`GameService` 转发到平台 EGL 桥；渲染器选择 UI 与缺失提示
 - APK 体积：内置 NG-GL4ES 增加约 10MB natives（按 abi 分别计）
 - 桌面：无行为变化，`renderer_library` 仍为 `None`，构建产物不新增 `.so`
 
 ## 风险与未决
 
-- **窗口层改动大**：ADR-147 的启动链路要从 Service 迁到 Activity，`IGameService` 的 `start(planJson)` 语义需重定（由 Activity 发起、Service 只保活），AIDL 接口与 DeathRecipient 处理同步调整
+- **窗口层改动集中在一处**：`MainActivity` 负责显示 Surface 覆盖层，`IGameService` 增加三个 Surface 方法；ADR-147 的启动链路（Service 内启动 JVM、AIDL 回传日志与退出）保持不变
 - **GLFW stub 是长期维护面**：LWJGL 版本升级时 stub 需跟随，签名或回调变更会直接导致游戏启动失败
-- **输入事件未定方案**：本 ADR 只保证渲染与窗口可用，触摸与虚拟控制器留待 #554
+- **输入事件未定方案**：本 ADR 只保证渲染与窗口可用，触摸与虚拟控制器留待 #554；触摸需要从主进程的 Surface 覆盖层经同一 AIDL 通道转发
 - **设备覆盖有限**：GL4ES 家族在部分 GPU 上花屏，Zink 门槛高；未做真机矩阵前不对「广泛兼容」做承诺
 - **MobileGlues 插件路径的用户体验**：插件未安装时需明确提示与一键跳转，否则用户只会看到启动失败
 
@@ -103,3 +103,4 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 | 2026-12-14 | v1.0 | 初版创建 | AI Agent |
 | 2026-12-14 | v1.1 | 决策 5 改为经既有字段下发（`extra_jvm_args` / `extra_libraries` / `remove_libraries`），env 由平台按 `-Dqomicex.renderer=` 派生，明确 core 零改动 | AI Agent |
 | 2026-12-14 | v1.2 | EGL 桥补 `eglInitialize` 与失败处理；插件渲染器加载前校验 APK 签名摘要 | AI Agent |
+| 2026-12-14 | v1.3 | 决策 1 改为 Service + AIDL 单通道、Surface 经 AIDL 传递，不新增 Activity；影响与风险同步 | AI Agent |
