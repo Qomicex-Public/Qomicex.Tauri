@@ -83,8 +83,10 @@ export function Tabs({ tabs, activeTab, onChange, className, orientation = 'hori
 
   return (
     <div ref={containerRef} className={cn(
-      'relative flex gap-0.5',
-      vertical ? 'flex-col' : 'flex-row',
+      'relative flex min-w-0 gap-0.5',
+      // 标签栏自带横向滚动：调用方把长标签（如用户分组名）塞进来时不会撑宽整页；
+      // 滚动条沿用 index.css 的全局弱化样式（6px、透明轨道）。
+      vertical ? 'flex-col' : 'flex-row overflow-x-auto',
       className
     )}>
       <div

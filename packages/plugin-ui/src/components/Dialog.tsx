@@ -202,8 +202,8 @@ function DialogHeader({ children, className, onClose, closeLabel = "Close" }: Di
 
   return (
     <div {...dragProps} className={cn(
-      "flex items-center justify-between border-b border-border px-6 py-4",
-      "[@media(max-height:560px)]:sticky [@media(max-height:560px)]:top-0 [@media(max-height:560px)]:z-10 [@media(max-height:560px)]:shrink-0 [@media(max-height:560px)]:bg-popover [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-2.5",
+      "flex items-center justify-between border-b border-border px-6 py-4 dialog-pinned-bar",
+      "[@media(max-height:560px)]:sticky [@media(max-height:560px)]:top-0 [@media(max-height:560px)]:z-10 [@media(max-height:560px)]:shrink-0 [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-2.5",
       className
     )}>
       <div className="flex-1">{children}</div>
@@ -232,8 +232,8 @@ function DialogBody({ className, ...props }: React.HTMLAttributes<HTMLDivElement
 
 function DialogFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={cn(
-    "flex items-center justify-end gap-2 border-t border-border px-6 py-4",
-    "[@media(max-height:560px)]:sticky [@media(max-height:560px)]:bottom-0 [@media(max-height:560px)]:z-10 [@media(max-height:560px)]:bg-popover [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-2.5",
+    "flex items-center justify-end gap-2 border-t border-border px-6 py-4 dialog-pinned-bar",
+    "[@media(max-height:560px)]:sticky [@media(max-height:560px)]:bottom-0 [@media(max-height:560px)]:z-10 [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-2.5",
     className
   )} {...props} />
 }
