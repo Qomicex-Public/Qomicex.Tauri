@@ -22,6 +22,7 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     requestNotificationPermission()
+    GameSurfaceOverlay.install(this)
   }
 
   // 通知不授予只影响可见性，不阻断启动。

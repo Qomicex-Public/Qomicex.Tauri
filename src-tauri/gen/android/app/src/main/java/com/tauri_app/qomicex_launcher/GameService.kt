@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.RemoteException
 import android.util.Log
+import android.view.Surface
 import com.qomicex.platform.PlatformBridge
 
 /**
@@ -43,6 +44,36 @@ class GameService : Service() {
 
         override fun stop() {
             android.os.Process.killProcess(android.os.Process.myPid())
+        }
+
+        override fun setSurface(surface: Surface): Boolean = try {
+            PlatformBridge.setupBridgeWindow(surface)
+        } catch (error: RemoteException) {
+            Log.e(TAG, "setSurface 失败", error)
+            false
+        } catch (error: Exception) {
+            Log.e(TAG, "setSurface 失败", error)
+            false
+        }
+
+        override fun surfaceChanged(width: Int, height: Int) {
+            try {
+                PlatformBridge.onSurfaceChanged(width, height)
+            } catch (error: RemoteException) {
+                Log.e(TAG, "surfaceChanged 失败", error)
+            } catch (error: Exception) {
+                Log.e(TAG, "surfaceChanged 失败", error)
+            }
+        }
+
+        override fun surfaceDestroyed() {
+            try {
+                PlatformBridge.onSurfaceDestroyed()
+            } catch (error: RemoteException) {
+                Log.e(TAG, "surfaceDestroyed 失败", error)
+            } catch (error: Exception) {
+                Log.e(TAG, "surfaceDestroyed 失败", error)
+            }
         }
     }
 
