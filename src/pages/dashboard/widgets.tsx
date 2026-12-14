@@ -123,11 +123,11 @@ export function AccountWidget() {
     )}>
       {h > 1 && <p className="mb-3 truncate text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/60 [@media(max-height:560px)]:mb-1.5">{t('dashboard.account')}</p>}
       <div ref={accountRef} className="flex min-w-0 items-center gap-3 [@media(max-height:560px)]:gap-1">
-        {/* 短屏隐藏头像：123dp 卡宽内头像会挤掉「名字 + 状态」；状态图标保留，卡片不至于只剩文字 */}
+        {/* 短屏保留头像（24dp），宽度不够时优先压缩状态文字而不是去掉头像 */}
         {defaultAccount ? (
-          <AccountAvatar account={defaultAccount} className={cn('shrink-0', h > 1 ? 'h-9 w-9' : 'h-8 w-8', '[@media(max-height:560px)]:h-6 [@media(max-height:560px)]:w-6 [@media(max-height:560px)]:hidden')} />
+          <AccountAvatar account={defaultAccount} className={cn('shrink-0', h > 1 ? 'h-9 w-9' : 'h-8 w-8', '[@media(max-height:560px)]:h-6 [@media(max-height:560px)]:w-6')} />
         ) : (
-          <div className={cn('flex shrink-0 items-center justify-center rounded-full bg-muted', h > 1 ? 'h-9 w-9' : 'h-8 w-8', '[@media(max-height:560px)]:h-6 [@media(max-height:560px)]:w-6 [@media(max-height:560px)]:hidden')}>
+          <div className={cn('flex shrink-0 items-center justify-center rounded-full bg-muted', h > 1 ? 'h-9 w-9' : 'h-8 w-8', '[@media(max-height:560px)]:h-6 [@media(max-height:560px)]:w-6')}>
             <User className="h-4 w-4 text-muted-foreground" />
           </div>
         )}
@@ -305,7 +305,7 @@ export function AnnouncementWidget() {
         <div className="flex items-start gap-2 [@media(max-height:560px)]:gap-1">
           {/* 短屏隐藏喇叭图标：22vh 卡片里优先把宽度让给完整标题 */}
           <Megaphone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground [@media(max-height:560px)]:hidden" />
-          <p className="min-w-0 flex-1 truncate text-sm font-medium [@media(max-height:560px)]:whitespace-normal [@media(max-height:560px)]:pr-1 [@media(max-height:560px)]:text-xs [@media(max-height:560px)]:line-clamp-2">{current.title}</p>
+          <p className="min-w-0 flex-1 truncate text-sm font-medium [@media(max-height:560px)]:whitespace-normal [@media(max-height:560px)]:pr-1 [@media(max-height:560px)]:text-xs [@media(max-height:560px)]:line-clamp-1">{current.title}</p>
           <button
             onClick={handleClose}
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/50 hover:text-muted-foreground [@media(max-height:560px)]:h-4 [@media(max-height:560px)]:w-4"
@@ -313,8 +313,8 @@ export function AnnouncementWidget() {
             <X className="h-3 w-3 [@media(max-height:560px)]:h-2.5 [@media(max-height:560px)]:w-2.5" />
           </button>
         </div>
-        {/* 短屏卡高 22vh 只够放完整标题，摘要不再占位（标题完整优先） */}
-        {h > 1 && <p className="mt-1.5 line-clamp-3 text-xs text-muted-foreground [@media(max-height:560px)]:hidden">{summary}</p>}
+        {/* 短屏保留摘要两行，卡片内保证有标题 + 摘要两段文字 */}
+        {h > 1 && <p className="mt-1.5 line-clamp-3 text-xs text-muted-foreground [@media(max-height:560px)]:mt-1 [@media(max-height:560px)]:text-[11px] [@media(max-height:560px)]:line-clamp-2">{summary}</p>}
       </div>
       <AnnouncementDialog
         open={dialogOpen}

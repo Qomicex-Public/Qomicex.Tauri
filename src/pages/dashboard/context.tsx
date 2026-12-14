@@ -45,7 +45,7 @@ export const DEFAULT_WIDGETS: WidgetDefinition[] = [
   { id: 'announcements', defaultLayout: { x: 3, y: 1, w: 1, h: 2 }, minW: 1, minH: 1, maxH: 3 },
 ]
 
-/** 画布列数：桌面 4 列；短屏 8 列，让右列卡片占 3/8（约 193px，为 4 列时 262px 的 74%）。 */
+/** 画布列数：桌面 4 列；短屏 8 列，右列 3 格（约 194px）贴右边缘、x+w=8。 */
 export const DASHBOARD_COLS = 4
 export const COMPACT_DASHBOARD_COLS = 8
 
@@ -54,11 +54,11 @@ export function isCompactDashboard(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(max-height: 560px)').matches
 }
 
-/** 短屏（8 列）默认坐标：4 行画布，水印占左半（4/8），账户/公告在右列（3/8），实例整行。 */
+/** 短屏（8 列）默认坐标：4 行画布，水印占左半（4/8），账户/公告右列 3 格贴边（x=5..8），实例整行。 */
 const COMPACT_DEFAULT_LAYOUT: Record<string, { x: number; y: number; w: number; h: number }> = {
   watermark: { x: 0, y: 0, w: 4, h: 2 },
-  account: { x: 4, y: 0, w: 3, h: 1 },
-  announcements: { x: 4, y: 1, w: 3, h: 2 },
+  account: { x: 5, y: 0, w: 3, h: 1 },
+  announcements: { x: 5, y: 1, w: 3, h: 2 },
   instance: { x: 0, y: 3, w: 8, h: 1 },
 }
 
