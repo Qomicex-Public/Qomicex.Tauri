@@ -6245,7 +6245,7 @@ dependencies = [
 [[package]]
 name = "qomicex-platform"
 version = "0.1.0"
-source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=aa60e546a48146384fdde4cbdae0f271aec8f18e#aa60e546a48146384fdde4cbdae0f271aec8f18e"
+source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=f35ec70f982a6e9ceb24be671695165141b9362b#f35ec70f982a6e9ceb24be671695165141b9362b"
 dependencies = [
  "jni 0.21.1",
  "libc",
