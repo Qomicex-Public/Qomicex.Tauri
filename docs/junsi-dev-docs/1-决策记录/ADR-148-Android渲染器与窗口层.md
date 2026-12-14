@@ -1,0 +1,102 @@
+# ADR-148 Android 渲染器与窗口层
+
+| 项目 | 内容 |
+|---|---|
+| 状态 | 提议中 |
+| 日期 | 2026-12-14 |
+| 提案人 | AI Agent |
+| 审批人 | JunSi_233 |
+| 关联 | issue #545；ADR-147 |
+
+## 背景
+
+ADR-147 把 JVM 放进 `:game` 前台 Service，由 libjli 的 `JLI_Launch` 承载，进程结束即游戏结束。该 ADR 明确把渲染器 `.so` 与 EGL 参数列为范围外，因此当前 `qomicex_platform::JvmLaunchPlan.renderer_library` 恒为 `None`（`Qomicex.Platform/src/plan.rs` 注释标注占位），`env` 亦为空。Android 上 JVM 能启动并执行到 LWJGL 初始化，但拿不到 GL 实现，画面无法初始化。
+
+平台侧已有能力：`Qomicex.Libraries` 的 `/api/adaptation?os=android&arch=…&version=<LWJGL 桶>` 返回 Android LWJGL natives（lwjgl / opengl / sdl / shaderc / spvc / vma / stb / openal / jemalloc / freetype）、`jvm` 参数模板，以及按渲染器分组的 `env`。实测（arm64，3.4.3）：
+
+- `jvm`：`-Dorg.lwjgl.opengl.libname=${render_library}`
+- `gl4es` 分组 env：`LIBGL_ES=3`、`LIBGL_GL=21`
+- `zink` 分组 env：`GALLIUM_DRIVER=zink`、`MESA_GL_VERSION_OVERRIDE=3.3`
+
+Libraries 只托管 LWJGL natives 与参数模板，不托管渲染器 `.so`。
+
+## 决策
+
+1. **窗口层放在 `:game` 进程内的 Activity**。新增 `GameActivity`（manifest `android:process=":game"`），由它承载 `SurfaceView` 并启动 JVM；`GameService` 保留为前台服务（通知、启停、进程存续），不再负责启动 JVM。
+   - 理由一：EGL 需要 `Surface`，跨进程传 `Surface` 会把链路拉长。
+   - 理由二：GLFW stub 需要窗口与输入回调，同进程直调优于 Binder 往返。
+   - 边界：ADR-147 的「游戏在独立进程」目标不变，只把承载者从 Service 换成同进程 Activity。
+2. **渲染器矩阵**：
+
+   | 渲染器 | 许可 | 形态 | 条件与说明 |
+   |---|---|---|---|
+   | NG-GL4ES | MIT | 内置默认 | `libng_gl4es.so` 约 2.3MB、`libshaderconv.so` 约 8MB；支持到 1.21.4；不依赖 Vulkan |
+   | MobileGlues | LGPL-2.1 | 可选插件 APK | 上游只发 APK，不打包进启动器；检测到已安装时把该 APK 的 `nativeLibraryDir` 加入 `LD_LIBRARY_PATH` 并设置 libname |
+   | Zink | — | 后置 | 1.20.1 原版不需要；要求 Vulkan 1.0 加 `KHR_maintenance1/5`、`dynamic_rendering`、`robustness2`，1.17+ 还需 `VK_EXT_depth_clip_enable`；仅在 Adreno 6xx/7xx + Turnip 或 Mali-G7x 级别稳定 |
+
+3. **`.so` 放置与加载**：内置渲染器 `.so` 放 APK `lib/<abi>/`；`-Dorg.lwjgl.opengl.libname` 传**裸 soname**（`libng_gl4es.so`），只有数据目录内的库才传全路径。`LD_LIBRARY_PATH` 需包含 app 的 `nativeLibraryDir`、`jre/lib`、`jre/lib/server`；bionic 运行时必须经 `android_update_LD_LIBRARY_PATH` 刷新，`jvm_launch.rs` 已有该逻辑，复用到渲染器目录。
+4. **LWJGL/GLFW**：使用 Libraries 提供的 Android natives。Minecraft 依赖 `org.lwjgl.glfw`，Android 无 GLFW 实现，必须注入 Java 侧 GLFW stub（与 Pojav/FCL 同做法的自有实现），不允许为此改动 Minecraft 类或禁用窗口。
+5. **`renderer_library` 与 env 落地**：`JvmLaunchPlan.renderer_library` 填真实 libname，`env` 取 `/api/adaptation` 中与所选渲染器对应的分组键值；桌面及非 Android 目标保持 `None` 与空 env。
+6. **缺失即明确失败**：渲染器 `.so` 或插件渲染器不可用时，启动前返回可读错误（哪个渲染器、缺哪个文件），不允许进入 JVM 后再崩溃。
+
+## 方案细节
+
+### EGL 桥
+
+调用链固定为：
+
+1. `setupBridgeWindow(Surface)` 收到 Surface；
+2. `ANativeWindow_fromSurface` 取得原生窗口；
+3. `eglGetDisplay(EGL_DEFAULT_DISPLAY)`；
+4. `eglChooseConfig`，按 `LIBGL_ES` 选 ES2 或 ES3；
+5. `eglCreateContext` 与 `eglCreateWindowSurface`；
+6. `eglMakeCurrent`，每次前后台切换后重新绑定，随后由渲染线程 swap。
+
+GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
+
+### Surface 生命周期
+
+- `surfaceCreated` / `surfaceChanged`：更新 EGL 表面尺寸并重建 window surface；
+- `surfaceDestroyed`：先 `eglMakeCurrent(EGL_NO_SURFACE)` 再释放表面，避免 Surface 悬垂；
+- 旋转与切后台按 `GameActivity` 生命周期处理，不单独监听系统配置变化。
+
+以上回调由 `GameActivity` 驱动，经 AIDL 或同进程直调通知 native 侧。
+
+### 插件渲染器发现
+
+仅按明确包名白名单查询已安装包，取 `ApplicationInfo.nativeLibraryDir` 加入搜索路径，不做广泛包扫描。
+
+### 许可证
+
+内置 NG-GL4ES 保留 MIT 声明文件；MobileGlues 不打包，仅在 UI 提示用户自行安装并附来源链接。
+
+### 不做（本 ADR 范围外）
+
+输入事件（触摸、虚拟控制器 #554）、Zink 的落地与设备白名单、渲染器运行期切换。
+
+## 影响
+
+- `Qomicex.Platform`：`plan.rs` 填 `renderer_library` 与 `env`；新增 EGL 桥与窗口层 FFI；`jvm_launch.rs` 的 `LD_LIBRARY_PATH` 组装扩展到渲染器目录
+- 主仓：`src-tauri/gen/android` 新增 `GameActivity`、`SurfaceView` 布局、manifest 进程声明；`GameService` 收回 JVM 启动职责；渲染器选择 UI 与缺失提示
+- APK 体积：内置 NG-GL4ES 增加约 10MB natives（按 abi 分别计）
+- 桌面：无行为变化，`renderer_library` 仍为 `None`，构建产物不新增 `.so`
+
+## 风险与未决
+
+- **窗口层改动大**：ADR-147 的启动链路要从 Service 迁到 Activity，`IGameService` 的 `start(planJson)` 语义需重定（由 Activity 发起、Service 只保活），AIDL 接口与 DeathRecipient 处理同步调整
+- **GLFW stub 是长期维护面**：LWJGL 版本升级时 stub 需跟随，签名或回调变更会直接导致游戏启动失败
+- **输入事件未定方案**：本 ADR 只保证渲染与窗口可用，触摸与虚拟控制器留待 #554
+- **设备覆盖有限**：GL4ES 家族在部分 GPU 上花屏，Zink 门槛高；未做真机矩阵前不对「广泛兼容」做承诺
+- **MobileGlues 插件路径的用户体验**：插件未安装时需明确提示与一键跳转，否则用户只会看到启动失败
+
+## 验收
+
+1. arm64 真机启动 Minecraft 1.20.1 进入主菜单，附截图；日志含 LWJGL 版本行与 OpenGL 版本行
+2. 移除渲染器 `.so` 后启动：进程不启动且返回可读错误
+3. 桌面构建产物无新增 `.so`，非 Android 目标 `renderer_library` 仍为 `None`
+
+## 修订记录
+
+| 日期 | 版本 | 修改内容 | 修改人 |
+|---|---|---|---|
+| 2026-12-14 | v1.0 | 初版创建 | AI Agent |
