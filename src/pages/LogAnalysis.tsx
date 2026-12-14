@@ -75,7 +75,7 @@ export default function LogAnalysis() {
   const categoryLabel = (category: string): string => t(categoryKey[category] || category)
 
   return (
-    <PageShell className="p-8 space-y-6 overflow-y-auto">
+    <PageShell className="page-scroll space-y-6">
       <PageHeader title={t('tools.analysis.pageTitle')} />
 
       <Card>

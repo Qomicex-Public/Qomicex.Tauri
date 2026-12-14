@@ -1377,11 +1377,11 @@ export default function Settings() {
   }
 
   return (
-    <PageShell className="p-8 space-y-6 overflow-y-auto scroll-fade-mask">
+    <PageShell className="page-panes space-y-6">
       <PageHeader title={t('layout.sidebar.settings')} />
 
-      <div className="flex gap-4">
-        <div className="sticky top-0 self-start flex w-48 shrink-0 flex-col">
+      <div className="flex min-h-0 flex-1 gap-4">
+        <div className="flex w-48 shrink-0 flex-col overflow-y-auto scroll-fade-mask [@media(max-height:560px)]:w-32">
           <Tabs
             tabs={CATEGORIES.filter(cat => cat.id !== 'debug' || debugState.unlocked).map(cat => ({ id: cat.id, label: t(`settings.category.${cat.id}`), icon: <cat.icon className="h-4 w-4" /> }))}
             activeTab={category}
@@ -1390,7 +1390,7 @@ export default function Settings() {
           />
         </div>
 
-        <div className="flex-1 min-w-0 space-y-4">
+        <div className="min-h-0 flex-1 min-w-0 space-y-4 overflow-y-auto pr-1 scroll-fade-mask">
           <TabContent direction="vertical" activeTab={category} tabId="launcher">
             <div className="space-y-6">
             <SettingSection title={t('settings.category.basic')} icon={<SettingsIcon className="h-4 w-4" />}>

@@ -587,7 +587,7 @@ export default function DownloadCenter() {
 
   return (
     <>
-      <PageShell className="p-8 space-y-6 overflow-y-auto scroll-fade-mask">
+      <PageShell className="page-scroll space-y-6 scroll-fade-mask">
       <PageHeader title={t('downloads.title')} subtitle={t('downloads.subtitle', { count: tasks.length })} actions={
         <Button variant="outline" size="sm" onClick={() => {
           setClearing(true)
@@ -608,7 +608,7 @@ export default function DownloadCenter() {
       } />
 
       <div className="flex items-center gap-2">
-        <Tabs tabs={filterTabs} activeTab={filter} onChange={(id) => setFilter(id as FilterMode)} className="flex-1 min-w-0" />
+        <Tabs tabs={filterTabs} activeTab={filter} onChange={(id) => setFilter(id as FilterMode)} className="min-w-0 flex-1 overflow-x-auto" />
         <span className="shrink-0 text-xs text-muted-foreground">
           {t('downloads.taskCount', { count: filter === 'all' ? tasks.length : filtered.length })}
         </span>

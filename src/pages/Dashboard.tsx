@@ -109,7 +109,7 @@ export default function Dashboard() {
   useMessageBox()
 
   return (
-    <PageShell className="relative overflow-y-auto scroll-fade-mask p-8">
+    <PageShell className="relative page-scroll scroll-fade-mask">
       <DashboardProvider>
         <DashboardContent />
       </DashboardProvider>

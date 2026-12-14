@@ -1556,7 +1556,7 @@ export default function ResourceCenter() {
   const hasAnyFavorite = favorites.length > 0
 
   return (
-    <PageShell className="p-8 space-y-6 overflow-y-auto scroll-fade-mask">
+    <PageShell className="page-scroll space-y-6 scroll-fade-mask">
       <PageHeader title={t('resource.title')} />
 
       <Card className="border-border/60 bg-muted/20 p-4">

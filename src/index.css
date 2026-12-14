@@ -280,6 +280,31 @@
     mask-repeat: no-repeat;
   }
 
+  /* 页面滚动容器：桌面保持 p-8；短屏（Android 横屏 360dp 高）收紧到 8px 并让出底部安全区。
+     阈值 560px 与 Sidebar 的紧凑断点一致 —— 只影响矮窗口，桌面 800+ 视觉不变（issue #552）。 */
+  .page-scroll {
+    overflow-y: auto;
+    padding: 2rem;
+    padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* 分栏页（设置）：外层不滚动，左右两栏各自滚动。 */
+  .page-panes {
+    overflow: hidden;
+    padding: 2rem;
+  }
+
+  @media (max-height: 560px) {
+    .page-scroll {
+      padding: 0.5rem;
+      padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .page-panes {
+      padding: 0.5rem;
+    }
+  }
+
   input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
