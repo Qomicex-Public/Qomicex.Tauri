@@ -294,6 +294,16 @@
     padding: 2rem;
   }
 
+  /* 对话框短屏固定的头/尾栏：背景与正文取自同一透明度源（--dialog-opacity），
+     再叠 backdrop-blur 保证滚动内容经过时被模糊遮挡，而不是被不透明底盖住或直接透出。 */
+  @media (max-height: 560px) {
+    .dialog-pinned-bar {
+      background-color: hsl(var(--popover) / var(--dialog-opacity, 0.75));
+      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: blur(12px);
+    }
+  }
+
   @media (max-height: 560px) {
     .page-scroll {
       padding: 0.5rem;
