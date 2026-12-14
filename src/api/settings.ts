@@ -244,6 +244,8 @@ async function doLoadSettings(): Promise<AppSettings> {
         animationSpeed: data.animationSpeed ?? cached.animationSpeed ?? DEFAULT_SETTINGS.animationSpeed,
         animationsEnabled: data.animationsEnabled ?? cached.animationsEnabled ?? DEFAULT_SETTINGS.animationsEnabled,
         gpuAcceleration: data.gpuAcceleration ?? cached.gpuAcceleration ?? DEFAULT_SETTINGS.gpuAcceleration,
+        // 后端可返回 null / 手改的非法值；收敛到合法档位，避免侧边栏与选择器口径不一致。
+        sidebarStyle: data.sidebarStyle === 'classic' ? 'classic' : 'capsule',
         launchHardwareBoost:
           data.launchHardwareBoost ?? cached.launchHardwareBoost ?? DEFAULT_SETTINGS.launchHardwareBoost,
         processPriority: data.processPriority ?? cached.processPriority ?? DEFAULT_SETTINGS.processPriority,

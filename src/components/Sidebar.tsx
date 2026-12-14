@@ -109,6 +109,7 @@ function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string;
 
 export default function Sidebar() {
   const style = useSidebarStyle()
+  if (style === 'loading') return null
   return style === 'classic' ? <ClassicSidebar /> : <CapsuleSidebar />
 }
 
