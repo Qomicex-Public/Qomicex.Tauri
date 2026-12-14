@@ -41,17 +41,21 @@ export function WatermarkWidget() {
 
   if (h < 2) {
     return (
-      <div className="flex h-full select-none items-center justify-center gap-3">
-        <span className="text-2xl font-bold tracking-widest text-foreground/90">{watermarkText}</span>
-        <span className="text-xs font-semibold tracking-[0.3em] text-primary/60">{watermarkSubtext}</span>
+      <div className="flex h-full select-none items-center justify-center gap-3 overflow-hidden">
+        <span className="truncate text-2xl font-bold tracking-widest text-foreground/90 [@media(max-height:560px)]:text-xl">{watermarkText}</span>
+        <span className="truncate text-xs font-semibold tracking-[0.3em] text-primary/60">{watermarkSubtext}</span>
       </div>
     )
   }
 
   return (
-    <div className="flex h-full select-none flex-col items-center justify-center">
-      <h1 className={cn('font-bold tracking-widest text-foreground/90', h >= 3 ? 'text-7xl' : 'text-6xl')}>{watermarkText}</h1>
-      <p className="mt-2 text-xs font-semibold tracking-[0.5em] text-primary/60">{watermarkSubtext}</p>
+    <div className="flex h-full select-none flex-col items-center justify-center overflow-hidden">
+      <h1 className={cn(
+        'max-w-full truncate px-2 text-center font-bold tracking-widest text-foreground/90',
+        h >= 3 ? 'text-7xl' : 'text-6xl',
+        '[@media(max-height:560px)]:text-3xl',
+      )}>{watermarkText}</h1>
+      <p className="mt-2 max-w-full truncate px-2 text-xs font-semibold tracking-[0.5em] text-primary/60 [@media(max-height:560px)]:mt-1">{watermarkSubtext}</p>
     </div>
   )
 }
@@ -115,30 +119,34 @@ export function AccountWidget() {
     <div className={cn(
       'glass-surface relative flex h-full flex-col rounded-xl border border-border/30 bg-card/70 backdrop-blur-md',
       h > 1 ? 'p-4' : 'justify-center px-3',
+      '[@media(max-height:560px)]:px-1.5',
     )}>
-      {h > 1 && <p className="mb-3 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/60">{t('dashboard.account')}</p>}
-      <div ref={accountRef} className="flex items-center gap-3">
+      {h > 1 && <p className="mb-3 truncate text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/60 [@media(max-height:560px)]:mb-1.5">{t('dashboard.account')}</p>}
+      <div ref={accountRef} className="flex min-w-0 items-center gap-3 [@media(max-height:560px)]:gap-1">
+        {/* 短屏隐藏头像：123dp 卡宽内头像会挤掉「名字 + 状态」；状态图标保留，卡片不至于只剩文字 */}
         {defaultAccount ? (
-          <AccountAvatar account={defaultAccount} className={cn('shrink-0', h > 1 ? 'h-9 w-9' : 'h-8 w-8')} />
+          <AccountAvatar account={defaultAccount} className={cn('shrink-0', h > 1 ? 'h-9 w-9' : 'h-8 w-8', '[@media(max-height:560px)]:h-6 [@media(max-height:560px)]:w-6 [@media(max-height:560px)]:hidden')} />
         ) : (
-          <div className={cn('flex shrink-0 items-center justify-center rounded-full bg-muted', h > 1 ? 'h-9 w-9' : 'h-8 w-8')}>
+          <div className={cn('flex shrink-0 items-center justify-center rounded-full bg-muted', h > 1 ? 'h-9 w-9' : 'h-8 w-8', '[@media(max-height:560px)]:h-6 [@media(max-height:560px)]:w-6 [@media(max-height:560px)]:hidden')}>
             <User className="h-4 w-4 text-muted-foreground" />
           </div>
         )}
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium">{defaultAccount ? defaultAccount.name : t('dashboard.noDefaultAccount')}</p>
+        {/* 桌面：名字一行 + 登录方式一行（名字 w-full 触发换行），与改前一致；
+            短屏：名字 + 状态图标/文字单行（nowrap），登录方式不再单独占一行 */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [@media(max-height:560px)]:flex-nowrap [@media(max-height:560px)]:gap-x-1">
+          <p className="w-full min-w-0 truncate text-sm font-medium [@media(max-height:560px)]:w-auto [@media(max-height:560px)]:flex-1">{defaultAccount ? defaultAccount.name : t('dashboard.noDefaultAccount')}</p>
           {defaultAccount ? (
-            <span className="flex items-center gap-1 text-[10px] text-muted-foreground/60">
+            <span className="flex min-w-0 shrink-0 items-center gap-1 text-[10px] text-muted-foreground/60">
               <span className={cn('flex h-3 w-3 shrink-0 items-center justify-center', getAccountIcon(defaultAccount.loginMethod).color)}>
                 {getAccountIcon(defaultAccount.loginMethod).icon}
               </span>
-              {getAccountTypeLabel(defaultAccount.loginMethod, t)}
+              <span className="truncate">{getAccountTypeLabel(defaultAccount.loginMethod, t)}</span>
             </span>
           ) : (
-            <p className="text-[10px] text-muted-foreground/60">{t('dashboard.addInSettings')}</p>
+            <p className="truncate text-[10px] text-muted-foreground/60">{t('dashboard.addInSettings')}</p>
           )}
         </div>
-        <Button variant="ghost" size="sm" onClick={openAccountDropdown} className="h-6 w-6 shrink-0 p-0">
+        <Button variant="ghost" size="sm" onClick={openAccountDropdown} className="h-6 w-6 shrink-0 p-0 [@media(max-height:560px)]:h-4 [@media(max-height:560px)]:w-4">
           <ChevronDown className={cn('h-3 w-3 transition-transform duration-200', accountsOpen && 'rotate-180')} />
         </Button>
       </div>
@@ -237,7 +245,7 @@ export function InstanceWidget() {
         <Button
           onClick={() => defaultInstance && launch(defaultInstance)}
           disabled={!defaultInstance}
-          className={cn('flex items-center gap-2 rounded-xl font-bold tracking-widest transition-all hover:brightness-110 active:scale-95', compact ? 'h-10 px-5 text-sm' : 'h-14 gap-3 px-10 text-lg')}
+          className={cn('flex items-center gap-2 rounded-xl font-bold tracking-widest transition-[filter,transform] duration-150 hover:brightness-110 active:scale-95', compact ? 'h-10 px-5 text-sm' : 'h-14 gap-3 px-10 text-lg [@media(max-height:560px)]:h-10 [@media(max-height:560px)]:gap-2 [@media(max-height:560px)]:px-5 [@media(max-height:560px)]:text-base')}
         >
           <Play className={compact ? 'h-4 w-4' : 'h-5 w-5'} />
           {t('dashboard.launch')}
@@ -288,13 +296,14 @@ export function AnnouncementWidget() {
       <div
         onClick={() => setDialogOpen(true)}
         className={cn(
-          'glass-surface flex h-full cursor-pointer flex-col rounded-xl border border-border/30 bg-card/70 backdrop-blur-md transition-colors hover:bg-card/80',
+          'glass-surface flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border border-border/30 bg-card/70 backdrop-blur-md transition-colors hover:bg-card/80',
           h > 1 ? 'p-4' : 'justify-center px-4 py-2',
+          '[@media(max-height:560px)]:max-h-[22vh] [@media(max-height:560px)]:px-3',
         )}
       >
         <div className="flex items-start gap-2">
           <Megaphone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <p className="min-w-0 flex-1 truncate text-sm font-medium">{current.title}</p>
+          <p className="min-w-0 flex-1 truncate text-sm font-medium [@media(max-height:560px)]:whitespace-normal [@media(max-height:560px)]:line-clamp-2">{current.title}</p>
           <button
             onClick={handleClose}
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/50 hover:text-muted-foreground"
@@ -302,7 +311,7 @@ export function AnnouncementWidget() {
             <X className="h-3 w-3" />
           </button>
         </div>
-        {h > 1 && <p className="mt-1.5 line-clamp-3 text-xs text-muted-foreground">{summary}</p>}
+        {h > 1 && <p className="mt-1.5 line-clamp-3 text-xs text-muted-foreground [@media(max-height:560px)]:line-clamp-2">{summary}</p>}
       </div>
       <AnnouncementDialog
         open={dialogOpen}
