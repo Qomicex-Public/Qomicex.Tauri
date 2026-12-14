@@ -7,6 +7,8 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
 import { Box, Compass, Download, FileText, Gamepad2, House, Network, Settings, User, type LucideIcon } from 'lucide-react'
 import { Tooltip } from './ui'
+import { ClassicNavItem, ClassicSidebar } from './ClassicSidebar.tsx'
+import { useSidebarStyle } from '../hooks/useSidebarStyle.ts'
 import { useHasRunningInstances } from '../stores/runningStore.ts'
 import { useI18n } from '../i18n/index.tsx'
 import { cn } from '../lib/utils.ts'
@@ -48,7 +50,15 @@ const TILE =
 /** tooltip 用主题 popover 配色，只把圆角改成全圆角 */
 const TOOLTIP_CLASS = 'rounded-full border-border/60 bg-popover px-3 py-1 text-[13px] font-medium text-popover-foreground shadow-xl shadow-black/20'
 
+/** 插件菜单项按设置里的侧边栏样式渲染对应形态。 */
 export function NavItem({ to, label, icon, end }: { to: string; label: string; icon: React.ReactNode; end?: boolean }) {
+  const style = useSidebarStyle()
+  return style === 'classic'
+    ? <ClassicNavItem to={to} label={label} icon={icon} end={end} />
+    : <CapsuleNavItem to={to} label={label} icon={icon} end={end} />
+}
+
+function CapsuleNavItem({ to, label, icon, end }: { to: string; label: string; icon: React.ReactNode; end?: boolean }) {
   return (
     <li className="flex w-full justify-center">
       <Tooltip content={label} side="right" delay={150} className={TOOLTIP_CLASS}>
@@ -98,6 +108,11 @@ function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string;
 }
 
 export default function Sidebar() {
+  const style = useSidebarStyle()
+  return style === 'classic' ? <ClassicSidebar /> : <CapsuleSidebar />
+}
+
+function CapsuleSidebar() {
   const hasRunning = useHasRunningInstances()
   const { t } = useI18n()
   const location = useLocation()
@@ -145,7 +160,7 @@ export default function Sidebar() {
     [
       ...links.map((link) => ({
         id: link.key,
-        node: <NavItem to={link.to} label={link.label} icon={link.icon} end={link.end} />,
+        node: <CapsuleNavItem to={link.to} label={link.label} icon={link.icon} end={link.end} />,
       })),
       ...pluginRegistrations.map((registration, index) => ({
         id: pluginIds[index],

@@ -41,6 +41,8 @@ export interface AppSettings {
   animationSpeed: number
   /** GPU 硬件加速动画（force3D）：缺失 = 开启（默认开） */
   gpuAcceleration?: boolean
+  /** 侧边栏样式：'capsule' 胶囊（默认）/ 'classic' 经典可展开 */
+  sidebarStyle?: 'capsule' | 'classic'
   maxFrameRate: number
   backgroundImage: string
   backgroundRandom: boolean
@@ -152,6 +154,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   animationsEnabled: true,
   animationSpeed: 1,
   gpuAcceleration: true,
+  sidebarStyle: 'capsule',
   maxFrameRate: 0,
   backgroundImage: '',
   backgroundRandom: false,

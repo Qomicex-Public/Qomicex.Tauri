@@ -15,6 +15,9 @@ import { PluginSlot } from './PluginSlot.tsx'
 import type { SlotId } from './slots.tsx'
 import { NavItem } from '../components/Sidebar.tsx'
 import { PluginIcon } from '../components/PluginIcon.tsx'
+import { useSidebarExpanded } from '../components/sidebarExpansion.tsx'
+import { useSidebarStyle } from '../hooks/useSidebarStyle.ts'
+import { cn } from '../lib/utils.ts'
 import { API_BASE, apiFetch, apiUrl } from '../api/client.ts'
 import { reportPluginError } from '../lib/telemetry.ts'
 import { registerPluginIconTheme, unregisterPluginIconTheme } from '../theme/index.ts'
@@ -450,6 +453,39 @@ function OverlaySidebarButton({ pluginId, item, overlay }: { pluginId: string; i
       x: 120,
       y: 80,
     })
+  }
+
+  const style = useSidebarStyle()
+  const { expanded } = useSidebarExpanded()
+
+  if (style === 'classic') {
+    const button = (
+      <button
+        onClick={handleClick}
+        aria-label={item.label}
+        className={cn(
+          'relative flex h-11 items-center overflow-hidden rounded-lg text-muted-foreground anim-transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+          expanded ? 'w-full' : 'w-11'
+        )}
+      >
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center text-lg">
+          <PluginIcon
+            pluginId={pluginId}
+            icon={resolvePluginAssetUrl(pluginId, item.icon ?? '')}
+            fallback={item.label[0]}
+            className="h-5 w-5 shrink-0"
+          />
+        </span>
+        <span aria-hidden className={cn('min-w-0 flex-1 truncate whitespace-nowrap text-sm anim-transition', expanded ? 'opacity-100' : 'opacity-0')}>
+          {item.label}
+        </span>
+      </button>
+    )
+    return (
+      <li className="relative flex w-full justify-center">
+        {expanded ? button : <Tooltip content={item.label} side="right">{button}</Tooltip>}
+      </li>
+    )
   }
 
   return (
