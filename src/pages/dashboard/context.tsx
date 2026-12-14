@@ -38,19 +38,30 @@ export interface WidgetDefinition {
 }
 
 export const DEFAULT_WIDGETS: WidgetDefinition[] = [
+  // 桌面默认：8 行画布（实例贴底）
   { id: 'watermark', defaultLayout: { x: 1, y: 2, w: 2, h: 4 }, minW: 1, minH: 1, maxW: 4, maxH: 6 },
   { id: 'account', defaultLayout: { x: 3, y: 0, w: 1, h: 1 }, minW: 1, minH: 1, maxH: 3 },
   { id: 'instance', defaultLayout: { x: 0, y: 7, w: 4, h: 1 }, minW: 1, minH: 1, maxH: 2 },
   { id: 'announcements', defaultLayout: { x: 3, y: 1, w: 1, h: 2 }, minW: 1, minH: 1, maxH: 3 },
 ]
 
+/** 短屏（<560px 高，Android 横屏）默认画布：压到 4 行，展开尺度下一屏放得下 (issue #552)。 */
+const COMPACT_DEFAULT_LAYOUT: Record<string, { x: number; y: number; w: number; h: number }> = {
+  watermark: { x: 1, y: 0, w: 2, h: 2 },
+  account: { x: 3, y: 0, w: 1, h: 1 },
+  announcements: { x: 3, y: 1, w: 1, h: 2 },
+  instance: { x: 0, y: 3, w: 4, h: 1 },
+}
+
 const STORAGE_KEY = 'qomicex.dashboard.layout.v3'
 
+/** 只在没有已存布局（首次启动 / 重置布局）时决定用哪套默认坐标；已有存储一律不覆盖。 */
 function defaultLayoutItems(): WidgetLayoutItem[] {
-  return DEFAULT_WIDGETS.map(d => ({
-    i: d.id, x: d.defaultLayout.x, y: d.defaultLayout.y,
-    w: d.defaultLayout.w, h: d.defaultLayout.h,
-  }))
+  const compact = typeof window !== 'undefined' && window.matchMedia('(max-height: 560px)').matches
+  return DEFAULT_WIDGETS.map((d) => {
+    const pos = (compact ? COMPACT_DEFAULT_LAYOUT[d.id] : undefined) ?? d.defaultLayout
+    return { i: d.id, x: pos.x, y: pos.y, w: pos.w, h: pos.h }
+  })
 }
 
 /** 旧版本存储键 → 当前键迁移（升键时不丢用户已编辑的布局） */

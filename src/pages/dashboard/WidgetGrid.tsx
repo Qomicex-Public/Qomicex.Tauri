@@ -84,8 +84,10 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
 
   const hiddenEntries = widgets.filter(w => hiddenWidgets.includes(w.id))
 
-  // 行高动态填满可视区：rows 取布局最低边界（至少 8 行，保持细粒度），clamp 64~84px
-  const rows = Math.max(8, ...gridLayout.map(it => it.y + it.h))
+  // 行高动态填满可视区：rows 取布局最低边界，clamp 64~84px。
+  // 下限按视口分级：短屏（<560px 高）4 行即可一屏放完，桌面保留 8 行细粒度画布 (issue #552)。
+  const minRows = typeof window !== 'undefined' && window.matchMedia('(max-height:560px)').matches ? 4 : 8
+  const rows = Math.max(minRows, ...gridLayout.map(it => it.y + it.h))
   const rowHeight = areaH > 0 ? Math.min(84, Math.max(64, Math.floor((areaH - (rows + 1) * 12) / rows))) : ROW_HEIGHT
 
   return (
