@@ -2,6 +2,7 @@ package com.tauri_app.qomicex_launcher
 
 import android.app.Application
 import android.os.Build
+import com.qomicex.platform.ExecBridge
 import com.qomicex.platform.PlatformBridge
 import java.io.File
 
@@ -16,6 +17,8 @@ class QomicexApplication : Application() {
         // System.loadLibrary 对同一库是幂等的。这里必须提前加载，否则 nativeInitialize 无符号。
         System.loadLibrary("qomicex_launcher_lib")
         PlatformBridge.init(this)
+        // 主进程与 :game 进程都要尽早加载，确保 JNI_OnLoad 在启动 JVM 之前绑定 ExecBridge。
+        ExecBridge.install(PlatformBridge.dataDir())
         if (currentProcessName() == packageName) {
             GameServiceClient.install(this)
         }
