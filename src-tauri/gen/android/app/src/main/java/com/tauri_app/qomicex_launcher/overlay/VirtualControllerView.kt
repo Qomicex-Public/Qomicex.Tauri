@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
@@ -14,8 +13,6 @@ import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import com.tauri_app.qomicex_launcher.R
-import org.json.JSONArray
-import org.json.JSONObject
 import kotlin.math.hypot
 
 interface VirtualControllerSink {
@@ -28,43 +25,23 @@ interface VirtualControllerSink {
     fun isGrabbing(): Boolean
 }
 
-/** FCL 风格的移动端虚拟按键与触控鼠标，支持多指组合、抓取态、物品栏直点和布局编辑。 */
+/** FCL 风格的移动端虚拟按键与触控鼠标，支持多指组合、抓取态、物品栏直点和按键自定义。 */
 class VirtualControllerView @JvmOverloads constructor(
     context: Context,
     private val sink: VirtualControllerSink,
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
-    private enum class ButtonKind { Key, MouseLeft, MouseRight, MouseMiddle, Keyboard }
-
-    private class KeyButton(
-        val id: String,
-        val label: String,
-        val glfwKey: Int,
-        val kind: ButtonKind,
-        val defaultX: Float,
-        val defaultY: Float,
-        val defaultW: Float,
-        val defaultH: Float,
-    ) {
-        var nx = defaultX
-        var ny = defaultY
-        var nw = defaultW
-        var nh = defaultH
-        val rect = RectF()
-        var held = false
-    }
-
     private val settings = OverlaySettings.get(context)
     private val main = Handler(Looper.getMainLooper())
     private val density = resources.displayMetrics.density
-    private val buttons = buildButtons()
-    private val pointerButtons = mutableMapOf<Int, KeyButton>()
+    private var buttons: List<ControllerButtonConfig> = VirtualControllerLayout.defaults()
+    private val pointerButtons = mutableMapOf<Int, ControllerButtonConfig>()
     private var settingsListening = false
     private val settingsListener: (String) -> Unit = { applySettings() }
 
     private var editMode = false
     private var scale = 1f
-    private var editDragButton: KeyButton? = null
+    private var editDragButton: ControllerButtonConfig? = null
     private var editDragOffsetX = 0f
     private var editDragOffsetY = 0f
 
@@ -92,13 +69,11 @@ class VirtualControllerView @JvmOverloads constructor(
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        color = Color.WHITE
     }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         textSize = sp(13f)
         color = Color.WHITE
-        setShadowLayer(3f * density, 0f, 1f * density, Color.BLACK)
     }
 
     init {
@@ -124,48 +99,13 @@ class VirtualControllerView @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    private fun buildButtons(): List<KeyButton> {
-        val list = mutableListOf<KeyButton>()
-        // 顶部工具栏，与 FCL 一致。
-        list.add(KeyButton("esc", "Esc", 256, ButtonKind.Key, 0.01f, 0.015f, 0.075f, 0.11f))
-        list.add(KeyButton("f3", "F3", 292, ButtonKind.Key, 0.095f, 0.015f, 0.075f, 0.11f))
-        list.add(KeyButton("t", "T", 84, ButtonKind.Key, 0.18f, 0.015f, 0.075f, 0.11f))
-        list.add(
-            KeyButton("input", "Input", 0, ButtonKind.Keyboard, 0.455f, 0.015f, 0.085f, 0.11f),
-        )
-        list.add(KeyButton("enter", "Enter", 257, ButtonKind.Key, 0.80f, 0.015f, 0.085f, 0.11f))
-        list.add(KeyButton("backspace", "BackSp", 259, ButtonKind.Key, 0.895f, 0.015f, 0.095f, 0.11f))
-
-        // 左侧方向键 + 潜行。
-        list.add(KeyButton("w", "▲", 87, ButtonKind.Key, 0.095f, 0.40f, 0.07f, 0.11f))
-        list.add(KeyButton("a", "◀", 65, ButtonKind.Key, 0.02f, 0.52f, 0.07f, 0.11f))
-        list.add(KeyButton("shift", "Shift", 340, ButtonKind.Key, 0.095f, 0.52f, 0.07f, 0.11f))
-        list.add(KeyButton("d", "▶", 68, ButtonKind.Key, 0.17f, 0.52f, 0.07f, 0.11f))
-        list.add(KeyButton("s", "▼", 83, ButtonKind.Key, 0.095f, 0.64f, 0.07f, 0.11f))
-
-        // 右侧动作区。
-        list.add(KeyButton("q", "Q", 81, ButtonKind.Key, 0.91f, 0.22f, 0.07f, 0.10f))
-        list.add(KeyButton("e", "E", 69, ButtonKind.Key, 0.72f, 0.72f, 0.07f, 0.10f))
-        list.add(
-            KeyButton("mouse_left", "○", 0, ButtonKind.MouseLeft, 0.86f, 0.34f, 0.065f, 0.10f),
-        )
-        list.add(
-            KeyButton("mouse_right", "×", 1, ButtonKind.MouseRight, 0.75f, 0.48f, 0.065f, 0.10f),
-        )
-        list.add(
-            KeyButton("mouse_middle", "□", 2, ButtonKind.MouseMiddle, 0.86f, 0.48f, 0.065f, 0.10f),
-        )
-        list.add(KeyButton("space", "Space", 32, ButtonKind.Key, 0.89f, 0.80f, 0.09f, 0.12f))
-        return list
-    }
-
     private fun applySettings() {
         val enabled = settings.virtualControllerEnabled
         editMode = enabled && settings.virtualControllerEditMode
         scale = settings.virtualControllerScale
         alpha = settings.virtualControllerOpacity
         visibility = if (enabled) VISIBLE else GONE
-        loadLayout()
+        buttons = VirtualControllerLayout.parse(settings.virtualControllerLayout)
         rebuildRects()
         if (!enabled || !editMode) {
             editDragButton = null
@@ -173,48 +113,8 @@ class VirtualControllerView @JvmOverloads constructor(
         invalidate()
     }
 
-    private fun loadLayout() {
-        for (button in buttons) {
-            button.nx = button.defaultX
-            button.ny = button.defaultY
-            button.nw = button.defaultW
-            button.nh = button.defaultH
-        }
-        val raw = settings.virtualControllerLayout
-        if (raw.isBlank()) return
-        try {
-            val json = JSONObject(raw)
-            for (button in buttons) {
-                val array = json.optJSONArray(button.id) ?: continue
-                if (array.length() < 4) continue
-                val nx = array.optDouble(0, button.nx.toDouble()).toFloat()
-                val ny = array.optDouble(1, button.ny.toDouble()).toFloat()
-                val nw = array.optDouble(2, button.nw.toDouble()).toFloat()
-                val nh = array.optDouble(3, button.nh.toDouble()).toFloat()
-                if (!nx.isFinite() || !ny.isFinite() || !nw.isFinite() || !nh.isFinite()) continue
-                button.nx = nx.coerceIn(0f, 1f)
-                button.ny = ny.coerceIn(0f, 1f)
-                button.nw = nw.coerceIn(0.03f, 0.4f)
-                button.nh = nh.coerceIn(0.04f, 0.3f)
-            }
-        } catch (_: Exception) {
-            // 损坏的布局记录回退到默认布局。
-        }
-    }
-
     private fun persistLayout() {
-        val json = JSONObject()
-        for (button in buttons) {
-            json.put(
-                button.id,
-                JSONArray()
-                    .put(button.nx.toDouble())
-                    .put(button.ny.toDouble())
-                    .put(button.nw.toDouble())
-                    .put(button.nh.toDouble()),
-            )
-        }
-        settings.virtualControllerLayout = json.toString()
+        settings.virtualControllerLayout = VirtualControllerLayout.encode(buttons)
     }
 
     private fun rebuildRects() {
@@ -239,22 +139,34 @@ class VirtualControllerView @JvmOverloads constructor(
         super.onDraw(canvas)
         val primary = OverlayTheme.palette.primary
         for (button in buttons) {
+            val opacity = button.opacity.coerceIn(0.2f, 1f)
             val radius = 10f * density
             fillPaint.color = if (button.held) {
-                Color.argb(205, Color.red(primary), Color.green(primary), Color.blue(primary))
+                Color.argb(
+                    (205 * opacity).toInt().coerceIn(0, 255),
+                    Color.red(primary),
+                    Color.green(primary),
+                    Color.blue(primary),
+                )
             } else {
-                Color.argb(54, 10, 14, 20)
+                Color.argb((54 * opacity).toInt().coerceIn(0, 255), 10, 14, 20)
             }
-            borderPaint.color = if (button.held || editMode) {
-                Color.argb(220, 255, 255, 255)
-            } else {
-                Color.argb(145, 255, 255, 255)
-            }
+            borderPaint.color = Color.argb(
+                ((if (button.held || editMode) 220 else 145) * opacity).toInt().coerceIn(0, 255),
+                255,
+                255,
+                255,
+            )
             borderPaint.strokeWidth = if (editMode) 2f * density else 1.2f * density
             canvas.drawRoundRect(button.rect, radius, radius, fillPaint)
             canvas.drawRoundRect(button.rect, radius, radius, borderPaint)
 
-            textPaint.color = Color.WHITE
+            textPaint.color = Color.argb(
+                (255 * opacity).toInt().coerceIn(0, 255),
+                255,
+                255,
+                255,
+            )
             textPaint.textSize = when {
                 button.label.length <= 1 -> sp(16f)
                 button.label.length <= 2 -> sp(13f)
@@ -290,7 +202,7 @@ class VirtualControllerView @JvmOverloads constructor(
         val y = event.getY(index)
         val button = findButton(x, y)
         if (button != null) {
-            if (button.kind == ButtonKind.Keyboard) {
+            if (button.kind == ControllerButtonKind.KEYBOARD) {
                 sink.toggleKeyboard()
                 return
             }
@@ -326,26 +238,30 @@ class VirtualControllerView @JvmOverloads constructor(
         }
     }
 
-    private fun pressButton(button: KeyButton) {
+    private fun pressButton(button: ControllerButtonConfig) {
         if (button.held) return
         button.held = true
         when (button.kind) {
-            ButtonKind.Key -> sink.sendKey(button.glfwKey, KEY_PRESS)
-            ButtonKind.MouseLeft, ButtonKind.MouseRight, ButtonKind.MouseMiddle ->
-                sink.sendMouseButton(button.glfwKey, KEY_PRESS)
-            ButtonKind.Keyboard -> Unit
+            ControllerButtonKind.KEY -> sink.sendKey(button.key, KEY_PRESS)
+            ControllerButtonKind.MOUSE_LEFT,
+            ControllerButtonKind.MOUSE_RIGHT,
+            ControllerButtonKind.MOUSE_MIDDLE,
+            -> sink.sendMouseButton(button.key, KEY_PRESS)
+            ControllerButtonKind.KEYBOARD -> Unit
         }
         invalidate()
     }
 
-    private fun releaseButton(button: KeyButton) {
+    private fun releaseButton(button: ControllerButtonConfig) {
         if (!button.held) return
         button.held = false
         when (button.kind) {
-            ButtonKind.Key -> sink.sendKey(button.glfwKey, KEY_RELEASE)
-            ButtonKind.MouseLeft, ButtonKind.MouseRight, ButtonKind.MouseMiddle ->
-                sink.sendMouseButton(button.glfwKey, KEY_RELEASE)
-            ButtonKind.Keyboard -> Unit
+            ControllerButtonKind.KEY -> sink.sendKey(button.key, KEY_RELEASE)
+            ControllerButtonKind.MOUSE_LEFT,
+            ControllerButtonKind.MOUSE_RIGHT,
+            ControllerButtonKind.MOUSE_MIDDLE,
+            -> sink.sendMouseButton(button.key, KEY_RELEASE)
+            ControllerButtonKind.KEYBOARD -> Unit
         }
         invalidate()
     }
@@ -512,7 +428,6 @@ class VirtualControllerView @JvmOverloads constructor(
                 releaseButton(button)
             }
         }
-        // 防止异常路径留下未释放的按下态。
         for (button in buttons) {
             if (button.held) {
                 releaseButton(button)
@@ -520,7 +435,7 @@ class VirtualControllerView @JvmOverloads constructor(
         }
     }
 
-    private fun findButton(x: Float, y: Float): KeyButton? {
+    private fun findButton(x: Float, y: Float): ControllerButtonConfig? {
         for (index in buttons.indices.reversed()) {
             val button = buttons[index]
             if (button.rect.contains(x, y)) return button

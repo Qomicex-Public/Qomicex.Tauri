@@ -341,6 +341,7 @@ object GameSurfaceOverlay {
     fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val host = overlayHost
         if (host != null && host.handleKeyEvent(event)) return true
+        if (host?.isMenuOpen() == true) return false
         val service = serviceRef ?: return false
         if (root == null) return false
         if (host?.isKeyboardOpen() == true) return false

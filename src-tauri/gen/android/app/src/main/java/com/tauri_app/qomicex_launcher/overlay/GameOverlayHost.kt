@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 
 /** 管理悬浮球、悬浮菜单、软键盘与输入拦截层的生命周期，并向菜单模块暴露宿主能力。 */
@@ -130,6 +131,14 @@ class GameOverlayHost(
     /** 菜单打开时消费游戏按键；返回键关闭菜单，软键盘打开时先关闭软键盘。 */
     fun handleKeyEvent(event: KeyEvent): Boolean {
         if (isMenuOpen()) {
+            if (event.keyCode != KeyEvent.KEYCODE_BACK &&
+                event.keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
+                event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN &&
+                event.keyCode != KeyEvent.KEYCODE_VOLUME_MUTE &&
+                root.findFocus() is EditText
+            ) {
+                return false
+            }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_VOLUME_UP,
                 KeyEvent.KEYCODE_VOLUME_DOWN,

@@ -73,5 +73,21 @@
     <string name="overlay_controller_reset">"恢复默认布局"</string>
     <string name="overlay_controller_reset_done">"已恢复默认布局"</string>
     <string name="overlay_controller_enable_first">"请先启用虚拟控制器"</string>
-    <string name="overlay_controller_edit_hint">"拖动按钮调整布局，点击悬浮球返回菜单"</string>
+    <string name="overlay_controller_edit_hint">"拖动按钮调整位置，点击悬浮球返回菜单"</string>
+    <string name="overlay_controller_keys_heading">"按键列表"</string>
+    <string name="overlay_controller_keys_desc">"点击按键选中，可改名、调整大小与单键透明度，或移除按键；位置通过上方「编辑布局」拖动。"</string>
+    <string name="overlay_controller_selected">"编辑按键：%1$s"</string>
+    <string name="overlay_controller_selected_desc">"绑定操作：%1$s"</string>
+    <string name="overlay_controller_name_hint">"显示名称"</string>
+    <string name="overlay_controller_apply_name">"保存名称"</string>
+    <string name="overlay_controller_name_saved">"名称已保存"</string>
+    <string name="overlay_controller_size">"按键大小"</string>
+    <string name="overlay_controller_key_opacity">"该键透明度"</string>
+    <string name="overlay_controller_no_keys">"当前没有虚拟按键，可在下方添加或恢复默认布局。"</string>
+    <string name="overlay_controller_remove">"移除"</string>
+    <string name="overlay_controller_add_heading">"添加按键"</string>
+    <string name="overlay_controller_add_desc">"点击预设添加一个虚拟按键，添加后可在上方列表选中编辑，再进入布局编辑调整位置。"</string>
+    <string name="overlay_controller_added">"已添加 %1$s"</string>
+    <string name="overlay_controller_added_disabled">"已添加 %1$s（虚拟控制器当前关闭）"</string>
+    <string name="overlay_controller_removed">"已移除按键"</string>
 </resources>
