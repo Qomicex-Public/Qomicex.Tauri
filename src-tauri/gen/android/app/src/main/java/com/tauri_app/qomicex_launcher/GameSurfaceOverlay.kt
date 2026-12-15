@@ -22,6 +22,7 @@ import com.tauri_app.qomicex_launcher.overlay.GameTextInputSink
 import com.tauri_app.qomicex_launcher.overlay.GamepadInput
 import com.tauri_app.qomicex_launcher.overlay.GyroInput
 import com.tauri_app.qomicex_launcher.overlay.OverlaySettings
+import com.tauri_app.qomicex_launcher.overlay.VirtualControllerSink
 import java.lang.ref.WeakReference
 import kotlin.math.hypot
 
@@ -170,10 +171,39 @@ object GameSurfaceOverlay {
                     sendInput("textChar") { current.sendChar(ch) }
                 }
             }
+            val controllerSink = object : VirtualControllerSink {
+                override fun sendKey(key: Int, action: Int) {
+                    val current = serviceRef ?: return
+                    sendInput("controllerKey") { current.sendKey(key, 0, action, 0) }
+                }
+
+                override fun sendMouseButton(button: Int, action: Int) {
+                    val current = serviceRef ?: return
+                    sendInput("controllerMouse") { current.sendMouseButton(button, action, 0) }
+                }
+
+                override fun sendCursorPosAbsolute(x: Float, y: Float) {
+                    val current = serviceRef ?: return
+                    sendAbsoluteCursorFromWindow(current, x, y)
+                }
+
+                override fun sendCursorPosRelative(dx: Float, dy: Float) {
+                    val current = serviceRef ?: return
+                    sendRelativeCursor(current, dx, dy, 1f)
+                }
+
+                override fun sendScroll(dy: Double) {
+                    val current = serviceRef ?: return
+                    sendInput("controllerScroll") { current.sendScroll(0.0, dy) }
+                }
+
+                override fun isGrabbing(): Boolean = grabbing
+            }
             val host = GameOverlayHost(
                 activity,
                 container,
                 textInputSink,
+                controllerSink,
                 onReleaseGameInput = { releaseGameInput() },
                 onMenuVisibilityChanged = { open ->
                     menuOpen = open

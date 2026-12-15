@@ -46,6 +46,43 @@ class OverlaySettings private constructor(private val prefs: SharedPreferences) 
             notifyChanged(KEY_GAMEPAD_DEADZONE)
         }
 
+    var virtualControllerEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CONTROLLER_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CONTROLLER_ENABLED, value).apply()
+            notifyChanged(KEY_CONTROLLER_ENABLED)
+        }
+
+    var virtualControllerOpacity: Float
+        get() = prefs.getFloat(KEY_CONTROLLER_OPACITY, 0.6f).coerceIn(0.2f, 1f)
+        set(value) {
+            val clamped = value.coerceIn(0.2f, 1f)
+            prefs.edit().putFloat(KEY_CONTROLLER_OPACITY, clamped).apply()
+            notifyChanged(KEY_CONTROLLER_OPACITY)
+        }
+
+    var virtualControllerScale: Float
+        get() = prefs.getFloat(KEY_CONTROLLER_SCALE, 1f).coerceIn(0.6f, 1.4f)
+        set(value) {
+            val clamped = value.coerceIn(0.6f, 1.4f)
+            prefs.edit().putFloat(KEY_CONTROLLER_SCALE, clamped).apply()
+            notifyChanged(KEY_CONTROLLER_SCALE)
+        }
+
+    var virtualControllerEditMode: Boolean
+        get() = prefs.getBoolean(KEY_CONTROLLER_EDIT_MODE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CONTROLLER_EDIT_MODE, value).apply()
+            notifyChanged(KEY_CONTROLLER_EDIT_MODE)
+        }
+
+    var virtualControllerLayout: String
+        get() = prefs.getString(KEY_CONTROLLER_LAYOUT, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_CONTROLLER_LAYOUT, value).apply()
+            notifyChanged(KEY_CONTROLLER_LAYOUT)
+        }
+
     fun addListener(listener: (String) -> Unit) {
         listeners.add(listener)
     }
@@ -66,6 +103,11 @@ class OverlaySettings private constructor(private val prefs: SharedPreferences) 
         const val KEY_GYRO_SENSITIVITY = "gyro_sensitivity"
         const val KEY_GAMEPAD_ENABLED = "gamepad_enabled"
         const val KEY_GAMEPAD_DEADZONE = "gamepad_deadzone"
+        const val KEY_CONTROLLER_ENABLED = "virtual_controller_enabled"
+        const val KEY_CONTROLLER_OPACITY = "virtual_controller_opacity"
+        const val KEY_CONTROLLER_SCALE = "virtual_controller_scale"
+        const val KEY_CONTROLLER_EDIT_MODE = "virtual_controller_edit_mode"
+        const val KEY_CONTROLLER_LAYOUT = "virtual_controller_layout"
 
         @Volatile
         private var instance: OverlaySettings? = null

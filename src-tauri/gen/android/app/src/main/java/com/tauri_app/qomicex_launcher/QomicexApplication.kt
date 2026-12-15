@@ -11,6 +11,7 @@ import com.tauri_app.qomicex_launcher.overlay.GyroModule
 import com.tauri_app.qomicex_launcher.overlay.LogModule
 import com.tauri_app.qomicex_launcher.overlay.MultiplayerModule
 import com.tauri_app.qomicex_launcher.overlay.OverlayModuleRegistry
+import com.tauri_app.qomicex_launcher.overlay.VirtualControllerModule
 import java.io.File
 
 /**
@@ -32,6 +33,7 @@ class QomicexApplication : Application() {
             if (BuildConfig.DEBUG) {
                 OverlayModuleRegistry.register(DebugOverlayModule(getString(R.string.overlay_debug_title)))
             }
+            OverlayModuleRegistry.register(VirtualControllerModule(this))
             OverlayModuleRegistry.register(ExternalInputModule(this))
             OverlayModuleRegistry.register(GamepadModule(this))
             OverlayModuleRegistry.register(GyroModule(this))

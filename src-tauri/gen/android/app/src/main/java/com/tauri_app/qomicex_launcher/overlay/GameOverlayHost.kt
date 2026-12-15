@@ -12,9 +12,11 @@ class GameOverlayHost(
     activity: Activity,
     private val root: FrameLayout,
     textInputSink: GameTextInputSink,
+    controllerSink: VirtualControllerSink,
     private val onReleaseGameInput: () -> Unit,
     private val onMenuVisibilityChanged: (Boolean) -> Unit = {},
 ) : OverlayModuleHost {
+    private val controller = VirtualControllerView(activity, controllerSink)
     private val blocker = View(activity).apply {
         setBackgroundColor(Color.TRANSPARENT)
         isClickable = true
@@ -32,13 +34,20 @@ class GameOverlayHost(
         blocker.visibility = if (open) View.VISIBLE else View.GONE
         keyboardButton.setActive(open)
         if (open) {
-            onReleaseGameInput()
+            releaseGameInput()
         }
     }
 
     init {
         ball.onClick = { toggleMenu() }
         keyboardButton.onClick = { textInput.toggle() }
+        root.addView(
+            controller,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
         root.addView(
             blocker,
             FrameLayout.LayoutParams(
@@ -84,7 +93,7 @@ class GameOverlayHost(
             if (textInput.isOpen()) {
                 textInput.close()
             }
-            onReleaseGameInput()
+            releaseGameInput()
             menu.open()
             onMenuVisibilityChanged(true)
         }
@@ -97,6 +106,7 @@ class GameOverlayHost(
     }
 
     override fun releaseGameInput() {
+        controller.releaseAll()
         onReleaseGameInput()
     }
 
@@ -136,11 +146,13 @@ class GameOverlayHost(
         }
         textInput.destroy()
         val wasOpen = isMenuOpen()
+        controller.releaseAll()
         menu.destroy()
         root.removeView(menu)
         root.removeView(keyboardButton)
         root.removeView(ball)
         root.removeView(blocker)
+        root.removeView(controller)
         if (wasOpen) {
             onMenuVisibilityChanged(false)
         }
