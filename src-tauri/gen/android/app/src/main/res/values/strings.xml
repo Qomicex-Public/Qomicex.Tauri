@@ -64,7 +64,7 @@
     <string name="overlay_keyboard_toggle">"切换软键盘"</string>
     <string name="overlay_module_virtual_controller">"虚拟控制器"</string>
     <string name="overlay_controller_heading">"虚拟控制器"</string>
-    <string name="overlay_controller_desc">"移动端触控按键与视角拖动；可在游戏内拖动按钮调整布局。"</string>
+    <string name="overlay_controller_desc">"FCL 风格触控布局：顶部 Esc/F3/T/Input/Enter/BackSp，左侧方向键，右侧动作键；抓取态可直接点击底部物品栏切换槽位，也可在游戏内拖动按钮调整布局。"</string>
     <string name="overlay_controller_enabled">"启用虚拟控制器"</string>
     <string name="overlay_controller_opacity">"透明度"</string>
     <string name="overlay_controller_scale">"按钮缩放"</string>

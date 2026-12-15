@@ -16,6 +16,7 @@ class GameOverlayHost(
     private val onReleaseGameInput: () -> Unit,
     private val onMenuVisibilityChanged: (Boolean) -> Unit = {},
 ) : OverlayModuleHost {
+    private val settings = OverlaySettings.get(activity)
     private val controller = VirtualControllerView(activity, controllerSink)
     private val blocker = View(activity).apply {
         setBackgroundColor(Color.TRANSPARENT)
@@ -38,9 +39,15 @@ class GameOverlayHost(
         }
     }
 
+    private val settingsListener: (String) -> Unit = {
+        keyboardButton.visibility = if (settings.virtualControllerEnabled) View.GONE else View.VISIBLE
+    }
+
     init {
         ball.onClick = { toggleMenu() }
         keyboardButton.onClick = { textInput.toggle() }
+        keyboardButton.visibility = if (settings.virtualControllerEnabled) View.GONE else View.VISIBLE
+        settings.addListener(settingsListener)
         root.addView(
             controller,
             FrameLayout.LayoutParams(
@@ -84,6 +91,12 @@ class GameOverlayHost(
 
     fun closeKeyboard() {
         textInput.close()
+    }
+
+    fun toggleKeyboard() {
+        if (!isMenuOpen()) {
+            textInput.toggle()
+        }
     }
 
     fun toggleMenu() {
@@ -141,6 +154,7 @@ class GameOverlayHost(
     }
 
     fun destroy() {
+        settings.removeListener(settingsListener)
         if (textInput.isOpen()) {
             textInput.close()
         }

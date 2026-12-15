@@ -54,7 +54,7 @@ class OverlaySettings private constructor(private val prefs: SharedPreferences) 
         }
 
     var virtualControllerOpacity: Float
-        get() = prefs.getFloat(KEY_CONTROLLER_OPACITY, 0.6f).coerceIn(0.2f, 1f)
+        get() = prefs.getFloat(KEY_CONTROLLER_OPACITY, 0.55f).coerceIn(0.2f, 1f)
         set(value) {
             val clamped = value.coerceIn(0.2f, 1f)
             prefs.edit().putFloat(KEY_CONTROLLER_OPACITY, clamped).apply()

@@ -197,6 +197,10 @@ object GameSurfaceOverlay {
                     sendInput("controllerScroll") { current.sendScroll(0.0, dy) }
                 }
 
+                override fun toggleKeyboard() {
+                    overlayHost?.toggleKeyboard()
+                }
+
                 override fun isGrabbing(): Boolean = grabbing
             }
             val host = GameOverlayHost(
