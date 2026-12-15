@@ -17,6 +17,10 @@ import { scanRuntimes, refreshCustomRuntimes, useJavaRuntimes } from '../stores/
 import { getJavaDownloadCatalog, startJavaDownload, getJavaDownloadProgress } from '../api/java.ts'
 import { getSystemInfo } from '../api/system.ts'
 import type { SystemInfo } from '../types/index.ts'
+import { resolveIsAndroid } from '../lib/platform.ts'
+import { ApiError } from '../api/client.ts'
+import { listRenderers, downloadRenderer, saveInstalledRenderer } from '../api/renderers.ts'
+import type { RendererPackage, InstalledRenderer } from '../api/renderers.ts'
 
 /** 向导必需的四档 Java 主版本（Minecraft 26.1+ 需要 Java 25） */
 const REQUIRED_JAVA_VERSIONS = [8, 17, 21, 25]
@@ -74,12 +78,20 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null)
+  const [rendererList, setRendererList] = useState<RendererPackage[]>([])
+  const [rendererLoading, setRendererLoading] = useState(false)
+  const [rendererListError, setRendererListError] = useState<'empty' | 'failed' | null>(null)
+  const [rendererId, setRendererId] = useState('ng-gl4es')
+  const [rendererInstalled, setRendererInstalled] = useState<InstalledRenderer | null>(null)
+  const [rendererInstalling, setRendererInstalling] = useState(false)
+  const [rendererInstallError, setRendererInstallError] = useState('')
 
   // 步骤序列：quick 6 步（模式/语言/主题/Java/内存/完成），custom 9 步
   const stepCount = mode === 'custom' ? 9 : 6
 
   const isJavaStep = mode === 'quick' ? step === 3 : step === 6
   const isDoneStep = step === stepCount - 1
+  const isAndroid = resolveIsAndroid(sysInfo?.osName)
 
   // 主题即时生效（与 App.tsx setTheme 保持一致）
   useEffect(() => {
@@ -108,6 +120,34 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
       .catch(() => {})
       .finally(() => setJavaScanning(false))
   }
+
+  const loadRendererList = useCallback(async () => {
+    setRendererLoading(true)
+    setRendererListError(null)
+    try {
+      const list = await listRenderers()
+      setRendererList(list)
+      if (list.length === 0) {
+        setRendererListError('empty')
+      } else {
+        setRendererId((cur) =>
+          list.some((p) => p.renderer === cur)
+            ? cur
+            : list.find((p) => p.renderer === 'ng-gl4es')?.renderer ?? list[0].renderer,
+        )
+      }
+    } catch {
+      setRendererList([])
+      setRendererListError('failed')
+    } finally {
+      setRendererLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open || !isJavaStep || !isAndroid) return
+    void loadRendererList()
+  }, [open, isJavaStep, isAndroid, loadRendererList])
 
   // 下载源步骤：测速
 
@@ -138,6 +178,8 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
     () => REQUIRED_JAVA_VERSIONS.every((v) => !!byVersion(v)),
     [byVersion]
   )
+  const selectedRendererInstalled = !!rendererInstalled && rendererInstalled.renderer === rendererId
+  const resourcesReady = javaReady && selectedRendererInstalled
 
   const applyTheme = useCallback((next: 'dark' | 'light') => {
     setTheme(next)
@@ -165,12 +207,12 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
 
   function canNext(): boolean {
     if (step === 1) return !!mode
-    if (isJavaStep) return javaReady && !javaScanning
+    if (isJavaStep) return javaReady && !javaScanning && (!isAndroid || selectedRendererInstalled)
     return true
   }
 
   function handleNext() {
-    if (isJavaStep && !javaReady) return
+    if (isJavaStep && (!javaReady || (isAndroid && !selectedRendererInstalled))) return
     setSaveError('')
     setStep((s) => Math.min(stepCount - 1, s + 1))
   }
@@ -181,10 +223,36 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
   }
 
   async function handleSkipJava() {
+    if (isAndroid) return
     const ok = await confirm(t('wizard.javaSkipConfirm'), t('wizard.javaSkipConfirmTitle'))
     if (!ok) return
     setSaveError('')
     setStep((s) => Math.min(stepCount - 1, s + 1))
+  }
+
+  async function installRenderer() {
+    if (rendererInstalling) return
+    const pkg = rendererList.find((p) => p.renderer === rendererId)
+    if (!pkg) return
+    setRendererInstalling(true)
+    setRendererInstallError('')
+    try {
+      const result = await downloadRenderer(pkg.renderer)
+      const installed: InstalledRenderer = {
+        renderer: pkg.renderer,
+        version: result.version,
+        abi: pkg.abi,
+        license: result.license ?? pkg.license,
+      }
+      saveInstalledRenderer(installed)
+      setRendererInstalled(installed)
+    } catch (e) {
+      setRendererInstallError(
+        e instanceof ApiError ? e.displayMessage : e instanceof Error ? e.message : String(e),
+      )
+    } finally {
+      setRendererInstalling(false)
+    }
   }
 
   async function downloadJava(version: number) {
@@ -238,6 +306,9 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
         defaultMaxMemory,
         initialized: true,
       }
+      if (isAndroid && rendererId) {
+        next.androidRenderer = rendererId
+      }
       if (mode === 'custom') {
         next.gameDir = gameDir
         next.vanillaSourcePreference = vanillaSourcePreference
@@ -262,6 +333,9 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
 
   if (!open) return null
 
+  const javaStepTitle = isAndroid ? t('wizard.resourcesTitle') : t('wizard.javaTitle')
+  const javaStepDesc = isAndroid ? t('wizard.resourcesDesc') : t('wizard.javaDesc')
+
   const stepTitle =
     step === 0
       ? t('wizard.languageTitle')
@@ -272,13 +346,13 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
           : step === 3 && mode === 'custom'
             ? t('wizard.dirTitle')
             : step === 3 && mode === 'quick'
-              ? t('wizard.javaTitle')
+              ? javaStepTitle
               : step === 4 && mode === 'custom'
                 ? t('wizard.dirTitle')
                 : step === 5 && mode === 'custom'
                   ? t('wizard.downloadTitle')
                   : step === 6 && mode === 'custom'
-                    ? t('wizard.javaTitle')
+                    ? javaStepTitle
                     : step === 7 && mode === 'custom'
                       ? t('wizard.memoryTitle')
                       : step === 4 && mode === 'quick'
@@ -295,13 +369,13 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
           : step === 3 && mode === 'custom'
             ? t('wizard.dirDesc')
             : step === 3 && mode === 'quick'
-              ? t('wizard.javaDesc')
+              ? javaStepDesc
               : step === 4 && mode === 'custom'
                 ? t('wizard.dirDesc')
                 : step === 5 && mode === 'custom'
                   ? t('wizard.downloadDesc')
                   : step === 6 && mode === 'custom'
-                    ? t('wizard.javaDesc')
+                    ? javaStepDesc
                     : step === 7 && mode === 'custom'
                       ? t('wizard.memoryDesc')
                       : step === 4 && mode === 'quick'
@@ -342,8 +416,8 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
       </div>
 
       {/* 内容区 */}
-      <div className="flex flex-1 min-h-0 items-center justify-center px-8 py-6">
-        <div className="w-full max-w-lg space-y-5 animate-in slide-up">
+      <div className="flex flex-1 min-h-0 overflow-y-auto px-8 py-6">
+        <div className="m-auto w-full max-w-lg space-y-5 animate-in slide-up">
           <div>
             <h2 className="text-xl font-semibold">{stepTitle}</h2>
             <p className="mt-1 text-sm text-muted-foreground">{stepDesc}</p>
@@ -510,63 +584,145 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
             </div>
           )}
 
-          {/* Java 步骤 */}
+          {/* Java / Android 资源初始化步骤 */}
           {isJavaStep && (
             <div className="space-y-3">
-              {javaScanning ? (
-                <div className="flex items-center gap-3 rounded-lg border px-4 py-3 text-sm text-muted-foreground">
-                  <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
-                  {t('wizard.javaScanning')}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {REQUIRED_JAVA_VERSIONS.map((v) => {
-                    const found = byVersion(v)
-                    const dl = javaDownloads[v]
-                    return (
-                      <div key={v} className="flex items-center gap-3 rounded-lg border px-4 py-3">
-                        <div className="flex-1 min-w-0">
-                          <div className="text-sm font-medium">{t(`wizard.javaVersion${v}`)}</div>
-                          <div className="truncate text-xs text-muted-foreground font-mono">
-                            {found ? found.path : dl ? dl.status : t('wizard.javaMissing')}
-                          </div>
-                        </div>
-                        {found ? (
-                          <span className="flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
-                            <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5"/></svg>
-                            {t('wizard.javaFound')}
-                          </span>
-                        ) : dl && (dl.status === 'downloading' || dl.status === 'queued') ? (
-                          <div className="flex items-center gap-2">
-                            <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
-                              <div className="h-full w-full origin-left rounded-full bg-primary transition-transform" style={{ transform: `scaleX(${Math.max(0, Math.min(100, dl.progress)) / 100})` }} />
+              {isAndroid && <div className="text-sm font-medium">{t('wizard.javaItemTitle')}</div>}
+              <div className="space-y-3">
+                {javaScanning ? (
+                  <div className="flex items-center gap-3 rounded-lg border px-4 py-3 text-sm text-muted-foreground">
+                    <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                    {t('wizard.javaScanning')}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {REQUIRED_JAVA_VERSIONS.map((v) => {
+                      const found = byVersion(v)
+                      const dl = javaDownloads[v]
+                      return (
+                        <div key={v} className="flex items-center gap-3 rounded-lg border px-4 py-3">
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-medium">{t(`wizard.javaVersion${v}`)}</div>
+                            <div className="truncate text-xs text-muted-foreground font-mono">
+                              {found ? found.path : dl ? dl.status : t('wizard.javaMissing')}
                             </div>
-                            <span className="text-xs text-muted-foreground">{t('wizard.javaDownloading', { progress: String(Math.round(dl.progress)) })}</span>
                           </div>
-                        ) : dl && dl.status === 'completed' ? (
-                          <span className="flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
+                          {found ? (
+                            <span className="flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
+                              <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5"/></svg>
+                              {t('wizard.javaFound')}
+                            </span>
+                          ) : dl && (dl.status === 'downloading' || dl.status === 'queued') ? (
+                            <div className="flex items-center gap-2">
+                              <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
+                                <div className="h-full w-full origin-left rounded-full bg-primary transition-transform" style={{ transform: `scaleX(${Math.max(0, Math.min(100, dl.progress)) / 100})` }} />
+                              </div>
+                              <span className="text-xs text-muted-foreground">{t('wizard.javaDownloading', { progress: String(Math.round(dl.progress)) })}</span>
+                            </div>
+                          ) : dl && dl.status === 'completed' ? (
+                            <span className="flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
+                              <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5"/></svg>
+                              {t('wizard.javaDownloaded')}
+                            </span>
+                          ) : (
+                            <Button size="sm" variant="outline" onClick={() => downloadJava(v)} className="gap-1">
+                              <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+                              {t('wizard.javaDownload')}
+                            </Button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                {!javaScanning && (
+                  <div className="flex items-center justify-between">
+                    <span className={cn('text-xs', (isAndroid ? resourcesReady : javaReady) ? 'text-primary' : 'text-muted-foreground')}>
+                      {isAndroid
+                        ? resourcesReady
+                          ? t('wizard.resourcesReady')
+                          : t('wizard.resourcesRequired')
+                        : javaReady
+                          ? t('wizard.javaReady')
+                          : t('wizard.javaRequired')}
+                    </span>
+                    <Button size="sm" variant="ghost" onClick={rescanJava}>
+                      {t('wizard.javaScanAgain')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+              {isAndroid && (
+                <div className="space-y-3">
+                  <div className="text-sm font-medium">{t('wizard.rendererItemTitle')}</div>
+                  {rendererLoading || (!rendererListError && rendererList.length === 0) ? (
+                    <div className="flex items-center gap-3 rounded-lg border px-4 py-3 text-sm text-muted-foreground">
+                      <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                      {t('wizard.rendererLoading')}
+                    </div>
+                  ) : rendererListError ? (
+                    <div className="space-y-2 rounded-lg border border-destructive/40 px-4 py-3">
+                      <p className="text-sm text-destructive">
+                        {rendererListError === 'empty'
+                          ? t('wizard.rendererListEmpty')
+                          : t('wizard.rendererListFailed')}
+                      </p>
+                      <Button size="sm" variant="outline" onClick={() => void loadRendererList()}>
+                        {t('common.retry')}
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <Label>{t('wizard.rendererSelect')}</Label>
+                      <Select
+                        value={rendererId}
+                        onChange={(v) => {
+                          setRendererId(v)
+                          setRendererInstallError('')
+                        }}
+                        className="w-full"
+                      >
+                        {rendererList.map((p) => (
+                          <SelectOption key={p.renderer} value={p.renderer}>
+                            {p.renderer} {p.version}
+                          </SelectOption>
+                        ))}
+                      </Select>
+                      {selectedRendererInstalled ? (
+                        <div className="flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
+                          <div className="truncate text-xs text-muted-foreground font-mono">
+                            {rendererInstalled?.renderer} {rendererInstalled?.version}
+                          </div>
+                          <span className="flex items-center gap-1 shrink-0 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
                             <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5"/></svg>
-                            {t('wizard.javaDownloaded')}
+                            {t('wizard.rendererInstalled')}
                           </span>
-                        ) : (
-                          <Button size="sm" variant="outline" onClick={() => downloadJava(v)} className="gap-1">
+                        </div>
+                      ) : rendererInstalling ? (
+                        <div className="flex items-center gap-3 rounded-lg border px-4 py-3 text-sm text-muted-foreground">
+                          <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                          {t('wizard.rendererInstalling')}
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {rendererInstallError && (
+                            <p className="text-xs text-destructive">
+                              {t('wizard.rendererInstallFailed')}：{rendererInstallError}
+                            </p>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void installRenderer()}
+                            className="gap-1"
+                          >
                             <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-                            {t('wizard.javaDownload')}
+                            {rendererInstallError ? t('common.retry') : t('wizard.rendererInstall')}
                           </Button>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-              {!javaScanning && (
-                <div className="flex items-center justify-between">
-                  <span className={cn('text-xs', javaReady ? 'text-primary' : 'text-muted-foreground')}>
-                    {javaReady ? t('wizard.javaReady') : t('wizard.javaRequired')}
-                  </span>
-                  <Button size="sm" variant="ghost" onClick={rescanJava}>
-                    {t('wizard.javaScanAgain')}
-                  </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -709,7 +865,7 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
           </Button>
         ) : (
           <div className="flex items-center gap-2">
-            {isJavaStep && !javaReady && !javaScanning && (
+            {isJavaStep && !isAndroid && !javaReady && !javaScanning && (
               <Button variant="ghost" onClick={handleSkipJava} disabled={saving} className="gap-1">
                 {t('wizard.javaSkip')}
               </Button>

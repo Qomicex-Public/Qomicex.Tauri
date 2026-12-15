@@ -48,6 +48,7 @@ object GameServiceClient {
                     }
 
                     override fun onExit(code: Int) {
+                        GameSurfaceOverlay.hide()
                         PlatformBridge.deliverJvmExit(handle, code)
                         unbind(handle)
                     }
@@ -57,10 +58,13 @@ object GameServiceClient {
                 } catch (_: RemoteException) {
                     PlatformBridge.deliverJvmExit(handle, -1)
                     unbind(handle)
+                    return
                 }
+                GameSurfaceOverlay.show(service)
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                GameSurfaceOverlay.hide()
                 services.remove(handle)
                 PlatformBridge.deliverJvmExit(handle, -1)
                 // 连接还挂着时 BIND_AUTO_CREATE 会让系统按连接重建服务，形成每秒一次的重启循环。
@@ -80,6 +84,7 @@ object GameServiceClient {
     }
 
     private fun stop(handle: Long) {
+        GameSurfaceOverlay.hide()
         try {
             services[handle]?.stop()
         } catch (_: RemoteException) {

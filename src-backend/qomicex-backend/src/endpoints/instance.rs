@@ -1027,6 +1027,61 @@ async fn launch_instance(
     let authlib_jvm_args = crate::endpoints::local_yggdrasil::launch_args(account.as_ref());
     let auth_options = resolve_auth_options(account);
 
+    #[cfg(target_os = "android")]
+    let pojavexec = crate::services::pojavexec::ensure_installed(&state.http_client)
+        .await
+        .map_err(|e| {
+            state.launch_tracker.cancel_and_remove(&instance_id);
+            ApiError::bad_request(
+                "POJAVEXEC_UNAVAILABLE",
+                format!("Android POJAVEXEC 库不可用，无法启动：{e}"),
+            )
+        })?;
+    #[cfg(target_os = "android")]
+    {
+        let installed = pojavexec.ok_or_else(|| {
+            state.launch_tracker.cancel_and_remove(&instance_id);
+            ApiError::bad_request(
+                "POJAVEXEC_UNAVAILABLE",
+                "Android POJAVEXEC 库未返回安装结果",
+            )
+        })?;
+        crate::services::pojavexec::link_into_natives(
+            &installed,
+            &instance.game_dir,
+            &instance.name,
+        )
+        .map_err(|e| {
+            state.launch_tracker.cancel_and_remove(&instance_id);
+            ApiError::bad_request(
+                "POJAVEXEC_UNAVAILABLE",
+                format!("Android POJAVEXEC 库无法链接到 natives 目录：{e}"),
+            )
+        })?;
+    }
+
+    #[cfg(target_os = "android")]
+    let android_renderer = {
+        let settings = crate::settings::load_settings();
+        let renderer_id = settings.android_renderer.trim();
+        let renderer_id = if renderer_id.is_empty() {
+            "ng-gl4es"
+        } else {
+            renderer_id
+        };
+        let installed =
+            crate::services::renderers::ensure_installed(&state.http_client, renderer_id)
+                .await
+                .map_err(|e| {
+                    state.launch_tracker.cancel_and_remove(&instance_id);
+                    ApiError::bad_request(
+                        "RENDERER_UNAVAILABLE",
+                        format!("Android 渲染器 `{renderer_id}` 不可用，无法启动：{e}"),
+                    )
+                })?;
+        (renderer_id.to_string(), installed)
+    };
+
     // issue #319：auto 模式在每次启动前按实际模组数重算，并落盘供设置页展示。
     let mut max_memory = instance.max_memory;
     if auto_memory::is_auto_mode(&instance) {
@@ -1294,6 +1349,15 @@ async fn launch_instance(
                             &authlib_jvm_args,
                         );
                         args.extend(gc_args);
+                        #[cfg(target_os = "android")]
+                        {
+                            let (renderer_id, installed) = &android_renderer;
+                            args.push(format!(
+                                "-Dorg.lwjgl.opengl.libname={}",
+                                installed.lib_path.display()
+                            ));
+                            args.push(format!("-Dqomicex.renderer={renderer_id}"));
+                        }
                         (!args.is_empty()).then_some(args)
                     },
                 }),

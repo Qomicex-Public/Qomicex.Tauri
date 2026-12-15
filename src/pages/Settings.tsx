@@ -72,6 +72,9 @@ import type { Dependency } from '../constants/credits.ts'
 import { LegalDialog } from '../components/LegalDialog.tsx'
 import { PrivacyDialog } from '../components/PrivacyDialog.tsx'
 import { fetchSponsors, type Sponsor } from '../api/sponsors.ts'
+import { resolveIsAndroid } from '../lib/platform.ts'
+import { listRenderers, readInstalledRenderer, saveInstalledRenderer } from '../api/renderers.ts'
+import type { InstalledRenderer } from '../api/renderers.ts'
 
 const CATEGORIES = [
   { id: 'launcher', icon: Rocket },
@@ -350,6 +353,9 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
   const [privacyDialogOpen, setPrivacyDialogOpen] = useState(false)
   const [sponsors, setSponsors] = useState<Sponsor[]>([])
   const [sponsorsFailed, setSponsorsFailed] = useState(false)
+  const isAndroid = resolveIsAndroid(sysInfo?.osName)
+  const [installedRenderer, setInstalledRenderer] = useState<InstalledRenderer | null>(() => readInstalledRenderer())
+  const [rendererLoading, setRendererLoading] = useState(false)
   /**
    * 「有可用更新」的唯一事实源（#147）：App.tsx 启动时的后台检查与本页「检查更新」
    * 都写入 store，本页更新行据此常驻提示。此前该事实只存在于 App 局部 state，
@@ -376,6 +382,38 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
       .then(setSponsors)
       .catch(() => setSponsorsFailed(true))
   }, [])
+  useEffect(() => {
+    if (!isAndroid) return
+    let cancelled = false
+    setRendererLoading(true)
+    listRenderers()
+      .then((list) => {
+        if (cancelled) return
+        const local = readInstalledRenderer()
+        if (!local) {
+          setInstalledRenderer(null)
+          return
+        }
+        const pkg = list.find((p) => p.renderer === local.renderer)
+        if (!pkg) {
+          setInstalledRenderer(local)
+          return
+        }
+        const updated: InstalledRenderer = {
+          ...local,
+          version: pkg.version,
+          abi: pkg.abi,
+          license: pkg.license,
+        }
+        saveInstalledRenderer(updated)
+        setInstalledRenderer(updated)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setRendererLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [isAndroid])
   // 版本徽章按发布列车渲染。旧实现用 `/-/ && !includes('release')` 判定，
   // 会把正式版 `1.2.3-release5.0` 之外的所有带 `-` 版本都算 beta，
   // 且 alpha 显示"测试版"、裸版本（开发构建）显示"稳定版"。
@@ -519,6 +557,51 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
           </div>
         </div>
       </SettingSection>
+
+      {isAndroid && (
+        <SettingSection title={t('settings.about.renderer')} icon={<Zap className="h-4 w-4" />}>
+          <div className="p-4">
+            {rendererLoading && !installedRenderer ? (
+              <div className="text-sm text-muted-foreground">{t('common.loading')}</div>
+            ) : installedRenderer ? (
+              <div className="rounded-lg bg-background p-4 text-sm space-y-1.5">
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">{t('settings.about.rendererId')}</span>
+                  <span className="font-mono">{installedRenderer.renderer}</span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">{t('settings.about.rendererVersion')}</span>
+                  <span>{installedRenderer.version}</span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">{t('settings.about.rendererLicense')}</span>
+                  <button
+                    type="button"
+                    onClick={() => openUrl(installedRenderer.license.url).catch(() => window.open(installedRenderer.license.url, '_blank'))}
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                  >
+                    {installedRenderer.license.name}
+                    <ExternalLink className="h-3 w-3" />
+                  </button>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">{t('settings.about.rendererSource')}</span>
+                  <button
+                    type="button"
+                    onClick={() => openUrl(installedRenderer.license.url).catch(() => window.open(installedRenderer.license.url, '_blank'))}
+                    className="inline-flex min-w-0 items-center gap-1 text-primary hover:underline"
+                  >
+                    <span className="max-w-[240px] truncate">{installedRenderer.license.url}</span>
+                    <ExternalLink className="h-3 w-3 shrink-0" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-sm text-muted-foreground">{t('settings.about.rendererNotInstalled')}</div>
+            )}
+          </div>
+        </SettingSection>
+      )}
 
       {licenseStatus && !(licenseStatus.valid && !licenseStatus.licenseId) && (
       <SettingSection title={t('settings.about.license')} icon={<ShieldHalf className="h-4 w-4" />}>
