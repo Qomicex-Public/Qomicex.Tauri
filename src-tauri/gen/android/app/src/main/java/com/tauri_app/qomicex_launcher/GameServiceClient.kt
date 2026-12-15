@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.os.RemoteException
 import androidx.core.content.ContextCompat
 import com.qomicex.platform.PlatformBridge
+import com.tauri_app.qomicex_launcher.overlay.GameLogBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -44,6 +45,8 @@ object GameServiceClient {
                 services[handle] = service
                 val callback = object : IGameCallback.Stub() {
                     override fun onLog(stream: Int, line: String) {
+                        GameLogBuffer.append(line)
+                        GameLogBuffer.notifyListeners()
                         PlatformBridge.deliverJvmLog(handle, stream, line)
                     }
 
@@ -51,6 +54,10 @@ object GameServiceClient {
                         GameSurfaceOverlay.hide()
                         PlatformBridge.deliverJvmExit(handle, code)
                         unbind(handle)
+                    }
+
+                    override fun onGrabStateChanged(grabbing: Boolean) {
+                        GameSurfaceOverlay.onGrabStateChanged(grabbing)
                     }
                 }
                 try {
