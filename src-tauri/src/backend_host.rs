@@ -140,7 +140,12 @@ async fn start(app: &tauri::AppHandle) -> Result<RunningBackend, String> {
         data_dir.join("backend_endpoint.json"),
         endpoint_json.to_string(),
     ) {
-        log::warn!("[backend-host] write backend_endpoint.json failed: {error}");
+        let message = format!("写入后端端点文件失败: {error}");
+        log::error!("[backend-host] {message}");
+        let _ = shutdown_tx.send(true);
+        serve.abort();
+        services.abort();
+        return Err(message);
     }
 
     Ok(RunningBackend {
