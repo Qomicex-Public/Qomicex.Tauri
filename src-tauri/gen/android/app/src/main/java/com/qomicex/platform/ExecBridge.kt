@@ -7,8 +7,9 @@ import java.io.File
 /**
  * libpojavexec.so 的 Kotlin 契约：JNI_OnLoad 按此类的 native 方法注册 ART 侧绑定。
  *
- * 库不在 APK 的 nativeLibraryDir，而是后端安装到 `<dataDir>/exec/libpojavexec.so`，
- * 因此必须由 [install] 用绝对路径 `System.load`，且要在 :game 启动 JVM 之前完成。
+ * 库不在 APK 的 nativeLibraryDir，而是后端安装到应用数据根目录的 `exec/libpojavexec.so`
+ * （`ApplicationInfo.dataDir`，不是 `filesDir`），因此必须由 [install] 用绝对路径
+ * `System.load`，且要在 :game 启动 JVM 之前完成。
  */
 object ExecBridge {
     private const val TAG = "QomicexExecBridge"
@@ -17,11 +18,11 @@ object ExecBridge {
     private var loaded = false
 
     @JvmStatic
-    fun install(dataDir: String): Boolean {
+    fun install(appDataDir: String): Boolean {
         if (loaded) return true
         synchronized(this) {
             if (loaded) return true
-            val path = File(dataDir, "exec/libpojavexec.so").absolutePath
+            val path = File(appDataDir, "exec/libpojavexec.so").absolutePath
             if (!File(path).isFile) {
                 Log.e(TAG, "ExecBridge 库不存在: $path")
                 return false

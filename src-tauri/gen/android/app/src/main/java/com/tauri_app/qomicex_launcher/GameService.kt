@@ -106,7 +106,7 @@ class GameService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val installed = ExecBridge.install(PlatformBridge.dataDir())
+        val installed = ExecBridge.install(applicationInfo.dataDir)
         if (!installed) {
             Log.e(TAG, "ExecBridge 未加载，输入与 Surface 调用会失败")
             return
