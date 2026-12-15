@@ -84,6 +84,34 @@ fn dest_path(base: &Path) -> PathBuf {
     install_dir(base).join(LIB_NAME)
 }
 
+/// 把 libpojavexec.so 以符号链接暴露到实例 natives 目录（`java.library.path`）。
+///
+/// 游戏 JVM 里的 GLFW 替身会 `System.loadLibrary("pojavexec")`，需要 JNI_OnLoad
+/// 以游戏 JVM 再执行一次；符号链接指向 ART 已加载的同一文件，避免 bionic 载入两份
+/// 独立静态状态（那样 runtimeJavaVMPtr 永远为空）。仅在 Android 启动前调用。
+#[cfg(target_os = "android")]
+pub fn link_into_natives(
+    installed: &Installed,
+    game_dir: &str,
+    version_name: &str,
+) -> Result<PathBuf, String> {
+    let natives_dir = Path::new(game_dir)
+        .join("versions")
+        .join(version_name)
+        .join(format!("{version_name}-natives"));
+    std::fs::create_dir_all(&natives_dir)
+        .map_err(|e| format!("创建 natives 目录失败 {}: {e}", natives_dir.display()))?;
+    let link = natives_dir.join(LIB_NAME);
+    match std::fs::remove_file(&link) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("清理旧 {} 失败: {e}", link.display())),
+    }
+    std::os::unix::fs::symlink(&installed.path, &link)
+        .map_err(|e| format!("创建 {} 符号链接失败: {e}", link.display()))?;
+    Ok(link)
+}
+
 /// 公开清单：仅 Android 请求接口，其他平台返回空列表。
 pub async fn list(client: &reqwest::Client) -> Vec<PojavexecPackage> {
     match fetch_packages(client).await {
