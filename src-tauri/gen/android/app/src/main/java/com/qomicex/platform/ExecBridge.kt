@@ -1,5 +1,8 @@
 package com.qomicex.platform
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.util.Log
 import android.view.Surface
 import java.io.File
@@ -21,6 +24,14 @@ object ExecBridge {
     @Volatile
     var grabStateListener: ((Boolean) -> Unit)? = null
 
+    @Volatile
+    private var appContext: Context? = null
+
+    @JvmStatic
+    fun setApplicationContext(context: Context) {
+        appContext = context.applicationContext
+    }
+
     @JvmStatic
     fun onGrabStateChanged(grabbing: Boolean) {
         grabStateListener?.invoke(grabbing)
@@ -28,6 +39,38 @@ object ExecBridge {
 
     @JvmStatic
     fun onDirectInputEnable() = Unit
+
+    /** 可选剪贴板 helper：C 侧优先调用，异常或缺失时回退反射。 */
+    @JvmStatic
+    fun accessAndroidClipboard(action: Int, copy: String?): String? {
+        val context = appContext ?: return null
+        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return null
+        return try {
+            when (action) {
+                CLIPBOARD_COPY -> {
+                    if (copy != null) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Qomicex", copy))
+                    }
+                    null
+                }
+                CLIPBOARD_PASTE -> {
+                    if (!clipboard.hasPrimaryClip()) {
+                        ""
+                    } else {
+                        val item = clipboard.primaryClip?.getItemAt(0)
+                        item?.coerceToText(context)?.toString() ?: item?.text?.toString() ?: ""
+                    }
+                }
+                else -> null
+            }
+        } catch (error: Throwable) {
+            Log.w(TAG, "accessAndroidClipboard 失败: action=$action", error)
+            null
+        }
+    }
+
+    private const val CLIPBOARD_COPY = 2000
+    private const val CLIPBOARD_PASTE = 2001
 
     @JvmStatic
     fun install(appDataDir: String): Boolean {

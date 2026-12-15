@@ -15,8 +15,10 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import com.tauri_app.qomicex_launcher.overlay.GameOverlayHost
+import com.tauri_app.qomicex_launcher.overlay.GameTextInputSink
 import com.tauri_app.qomicex_launcher.overlay.GamepadInput
 import com.tauri_app.qomicex_launcher.overlay.GyroInput
 import com.tauri_app.qomicex_launcher.overlay.OverlaySettings
@@ -39,6 +41,7 @@ object GameSurfaceOverlay {
     private var settingsListener: ((String) -> Unit)? = null
     private var gyroInput: GyroInput? = null
     private var gamepadInput: GamepadInput? = null
+    private var previousSoftInputMode: Int? = null
     private val pressedKeyboardKeys = mutableSetOf<Int>()
 
     @Volatile
@@ -153,9 +156,24 @@ object GameSurfaceOverlay {
                     sendInput("resetGamepad") { current.resetGamepad() }
                 }
             })
+            val textInputSink = object : GameTextInputSink {
+                override fun sendKey(key: Int) {
+                    val current = serviceRef ?: return
+                    sendInput("textKey") {
+                        current.sendKey(key, 0, KeyMapping.GLFW_PRESS, 0)
+                        current.sendKey(key, 0, KeyMapping.GLFW_RELEASE, 0)
+                    }
+                }
+
+                override fun sendChar(ch: Char) {
+                    val current = serviceRef ?: return
+                    sendInput("textChar") { current.sendChar(ch) }
+                }
+            }
             val host = GameOverlayHost(
                 activity,
                 container,
+                textInputSink,
                 onReleaseGameInput = { releaseGameInput() },
                 onMenuVisibilityChanged = { open ->
                     menuOpen = open
@@ -165,6 +183,8 @@ object GameSurfaceOverlay {
                     updateGyro()
                 },
             )
+            previousSoftInputMode = activity.window.attributes.softInputMode
+            activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
             settingsRef = settings
             gyroInput = gyro
             gamepadInput = gamepad
@@ -247,6 +267,10 @@ object GameSurfaceOverlay {
             activeMouseButton = -1
             touchMousePressed = false
             pressedKeyboardKeys.clear()
+            previousSoftInputMode?.let { mode ->
+                activityRef?.get()?.window?.setSoftInputMode(mode)
+            }
+            previousSoftInputMode = null
             Log.i(TAG, "覆盖层已移除")
         }
     }
@@ -273,6 +297,7 @@ object GameSurfaceOverlay {
     fun onActivityPause() {
         main.post {
             activityResumed = false
+            overlayHost?.closeKeyboard()
             gyroInput?.setActive(false)
             gamepadInput?.reset()
             releaseGameInput()
@@ -284,6 +309,7 @@ object GameSurfaceOverlay {
         if (host != null && host.handleKeyEvent(event)) return true
         val service = serviceRef ?: return false
         if (root == null) return false
+        if (host?.isKeyboardOpen() == true) return false
         if (GamepadInput.isGamepadSource(event.source)) {
             return gamepadInput?.handleKeyEvent(event) ?: false
         }
@@ -361,6 +387,7 @@ object GameSurfaceOverlay {
     }
 
     private fun handleTouch(service: IGameService, touched: View, event: MotionEvent): Boolean {
+        if (overlayHost?.isKeyboardOpen() == true) return true
         if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
             event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
         ) {

@@ -61,4 +61,5 @@
     <string name="overlay_multiplayer_kicked">"已踢出玩家"</string>
     <string name="overlay_multiplayer_kick_failed">"踢出失败：%1$s"</string>
     <string name="overlay_multiplayer_unavailable">"暂不可用：%1$s"</string>
+    <string name="overlay_keyboard_toggle">"切换软键盘"</string>
 </resources>
