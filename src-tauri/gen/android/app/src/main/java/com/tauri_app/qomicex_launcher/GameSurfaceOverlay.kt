@@ -1,6 +1,7 @@
 package com.tauri_app.qomicex_launcher
 
 import android.app.Activity
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
@@ -12,16 +13,21 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import com.tauri_app.qomicex_launcher.overlay.GameOverlayHost
 import java.lang.ref.WeakReference
 
 /**
- * 主进程侧的全屏 SurfaceView 覆盖层：Surface 只经 AIDL 交给 :game 的 GameService，
- * 由平台 EGL 桥消费；触摸与按键经同一通道转发。
+ * 主进程侧的全屏游戏覆盖层：Surface 经 AIDL 交给 :game 的 GameService，
+ * 触摸与按键经同一通道转发；悬浮球与可注入的悬浮菜单叠在游戏画面之上。
  */
 object GameSurfaceOverlay {
     private val main = Handler(Looper.getMainLooper())
     private var activityRef: WeakReference<Activity>? = null
-    private var view: SurfaceView? = null
+    private var root: FrameLayout? = null
+    private var surfaceView: SurfaceView? = null
+    private var overlayHost: GameOverlayHost? = null
+    private var hiddenChildren = mutableListOf<Pair<View, Int>>()
     private var serviceRef: IGameService? = null
     @Volatile private var windowWidth = 0
     @Volatile private var windowHeight = 0
@@ -38,11 +44,18 @@ object GameSurfaceOverlay {
             return
         }
         main.post {
-            if (view != null) return@post
-            val surfaceView = SurfaceView(activity)
-            surfaceView.setZOrderOnTop(true)
-            surfaceView.holder.setFormat(PixelFormat.OPAQUE)
-            surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            if (root != null) return@post
+            val parent = activity.findViewById<ViewGroup>(android.R.id.content)
+            if (parent == null) {
+                Log.w(TAG, "找不到 Activity 内容视图，跳过覆盖层")
+                return@post
+            }
+            val container = FrameLayout(activity).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+            }
+            val gameSurface = SurfaceView(activity)
+            gameSurface.holder.setFormat(PixelFormat.OPAQUE)
+            gameSurface.holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
                     call("setSurface") {
                         if (!service.setSurface(holder.surface)) {
@@ -63,21 +76,43 @@ object GameSurfaceOverlay {
                     call("surfaceDestroyed") { service.surfaceDestroyed() }
                 }
             })
-            surfaceView.setOnTouchListener { touched, event ->
+            gameSurface.setOnTouchListener { touched, event ->
                 handleTouch(service, touched, event)
             }
-            val parent = activity.findViewById<ViewGroup>(android.R.id.content)
-            if (parent == null) {
-                Log.w(TAG, "找不到 Activity 内容视图，跳过覆盖层")
-                return@post
+            container.addView(
+                gameSurface,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            val host = GameOverlayHost(activity, container) { releaseGameInput(service) }
+
+            val previous = mutableListOf<Pair<View, Int>>()
+            for (index in 0 until parent.childCount) {
+                val child = parent.getChildAt(index)
+                if (child !== container) {
+                    previous.add(child to child.visibility)
+                }
             }
             parent.addView(
-                surfaceView,
+                container,
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            view = surfaceView
+            for ((child, visibility) in previous) {
+                if (visibility != View.GONE) {
+                    child.visibility = View.INVISIBLE
+                }
+            }
+
+            root = container
+            surfaceView = gameSurface
+            overlayHost = host
             serviceRef = service
+            hiddenChildren = previous
+            windowWidth = 0
+            windowHeight = 0
             inputErrorLogged = false
             Log.i(TAG, "覆盖层已添加")
         }
@@ -85,24 +120,41 @@ object GameSurfaceOverlay {
 
     fun hide() {
         main.post {
-            val surfaceView = view ?: return@post
-            view = null
+            val container = root ?: return@post
+            overlayHost?.destroy()
+            overlayHost = null
+            (container.parent as? ViewGroup)?.removeView(container)
+            for ((child, visibility) in hiddenChildren) {
+                child.visibility = visibility
+            }
+            hiddenChildren.clear()
+            root = null
+            surfaceView = null
             serviceRef = null
             windowWidth = 0
             windowHeight = 0
-            (surfaceView.parent as? ViewGroup)?.removeView(surfaceView)
             Log.i(TAG, "覆盖层已移除")
         }
     }
 
     fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val host = overlayHost
+        if (host != null && host.handleKeyEvent(event)) return true
         val service = serviceRef ?: return false
-        if (view == null) return false
+        if (root == null) return false
         val key = KeyMapping.glfwKey(event.keyCode) ?: return false
         val action = KeyMapping.glfwAction(event) ?: return false
         val mods = KeyMapping.glfwMods(event)
         sendInput("sendKey") { service.sendKey(key, 0, action, mods) }
         return true
+    }
+
+    private fun releaseGameInput(service: IGameService) {
+        sendInput("releaseGameInput") {
+            for (button in 0..2) {
+                service.sendMouseButton(button, KeyMapping.GLFW_RELEASE, 0)
+            }
+        }
     }
 
     private fun handleTouch(service: IGameService, touched: View, event: MotionEvent): Boolean {

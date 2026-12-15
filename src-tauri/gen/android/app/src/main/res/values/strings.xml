@@ -3,4 +3,17 @@
     <string name="main_activity_title">"Qomicex Launcher"</string>
     <string name="game_service_channel">"游戏运行"</string>
     <string name="game_service_title">"Minecraft 正在运行"</string>
+    <string name="overlay_menu_title">"游戏菜单"</string>
+    <string name="overlay_close">"关闭"</string>
+    <string name="overlay_state_on">"开"</string>
+    <string name="overlay_state_off">"关"</string>
+    <string name="overlay_debug_title">"测试模块"</string>
+    <string name="overlay_debug_heading">"模块注入测试"</string>
+    <string name="overlay_debug_description">"此页面由调试模块动态注入，用于验证悬浮菜单扩展机制。"</string>
+    <string name="overlay_debug_badge">"调试模块"</string>
+    <string name="overlay_debug_switch">"测试开关"</string>
+    <string name="overlay_debug_switch_message">"测试开关：%1$s"</string>
+    <string name="overlay_debug_slider">"测试滑杆"</string>
+    <string name="overlay_debug_button">"测试按钮"</string>
+    <string name="overlay_debug_button_message">"已触发测试按钮"</string>
 </resources>
