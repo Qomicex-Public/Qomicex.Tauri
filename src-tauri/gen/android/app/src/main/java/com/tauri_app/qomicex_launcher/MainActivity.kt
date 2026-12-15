@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import com.qomicex.platform.PlatformBridge
@@ -43,6 +44,22 @@ class MainActivity : TauriActivity() {
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     if (GameSurfaceOverlay.dispatchKeyEvent(event)) return true
     return super.dispatchKeyEvent(event)
+  }
+
+  // 外接鼠标悬浮移动/滚轮与手柄摇杆轴事件。
+  override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+    if (GameSurfaceOverlay.dispatchGenericMotionEvent(event)) return true
+    return super.dispatchGenericMotionEvent(event)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    GameSurfaceOverlay.onActivityResume()
+  }
+
+  override fun onPause() {
+    GameSurfaceOverlay.onActivityPause()
+    super.onPause()
   }
 
   private companion object {

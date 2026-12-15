@@ -23,10 +23,13 @@ import com.qomicex.platform.PlatformBridge
  */
 class GameService : Service() {
     private val channelId = "qomicex_game"
+    @Volatile
+    private var callbackRef: IGameCallback? = null
 
     private val binder = object : IGameService.Stub() {
         override fun start(planJson: String, callback: IGameCallback) {
             ensureForeground()
+            callbackRef = callback
             Thread({
                 val code = PlatformBridge.runJvmInService(planJson) { stream, line ->
                     try {
@@ -39,6 +42,7 @@ class GameService : Service() {
                     callback.onExit(code)
                 } catch (_: RemoteException) {
                 }
+                callbackRef = null
                 stopSelf()
             }, "qomicex-game-jvm").start()
         }
@@ -111,11 +115,23 @@ class GameService : Service() {
             Log.e(TAG, "ExecBridge 未加载，输入与 Surface 调用会失败")
             return
         }
+        ExecBridge.grabStateListener = { grabbing ->
+            try {
+                callbackRef?.onGrabStateChanged(grabbing)
+            } catch (_: RemoteException) {
+            }
+        }
         try {
             Log.i(TAG, "ExecBridge getContentScale=${ExecBridge.getContentScale()}")
         } catch (error: Throwable) {
             Log.e(TAG, "ExecBridge getContentScale 失败", error)
         }
+    }
+
+    override fun onDestroy() {
+        ExecBridge.grabStateListener = null
+        callbackRef = null
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder

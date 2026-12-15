@@ -17,6 +17,18 @@ object ExecBridge {
     @Volatile
     private var loaded = false
 
+    /** libpojavexec.so 通过反射调用的可选回调，缺失时自身静默跳过。 */
+    @Volatile
+    var grabStateListener: ((Boolean) -> Unit)? = null
+
+    @JvmStatic
+    fun onGrabStateChanged(grabbing: Boolean) {
+        grabStateListener?.invoke(grabbing)
+    }
+
+    @JvmStatic
+    fun onDirectInputEnable() = Unit
+
     @JvmStatic
     fun install(appDataDir: String): Boolean {
         if (loaded) return true

@@ -10,6 +10,7 @@ class GameOverlayHost(
     activity: Activity,
     private val root: FrameLayout,
     private val onReleaseGameInput: () -> Unit,
+    private val onMenuVisibilityChanged: (Boolean) -> Unit = {},
 ) : OverlayModuleHost {
     private val ball = FloatingBallView(activity)
     private val menu = FloatingMenuView(activity, this)
@@ -40,11 +41,14 @@ class GameOverlayHost(
         } else {
             onReleaseGameInput()
             menu.open()
+            onMenuVisibilityChanged(true)
         }
     }
 
     override fun closeMenu() {
+        if (!isMenuOpen()) return
         menu.close()
+        onMenuVisibilityChanged(false)
     }
 
     override fun releaseGameInput() {
@@ -74,8 +78,12 @@ class GameOverlayHost(
     }
 
     fun destroy() {
+        val wasOpen = isMenuOpen()
         menu.destroy()
         root.removeView(menu)
         root.removeView(ball)
+        if (wasOpen) {
+            onMenuVisibilityChanged(false)
+        }
     }
 }

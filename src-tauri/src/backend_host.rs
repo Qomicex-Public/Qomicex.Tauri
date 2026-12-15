@@ -85,7 +85,7 @@ pub async fn backend_base_url(
 
 /// 后端数据目录：Android 没有 `LocalAppData`，必须显式指向应用私有目录，
 /// 否则 `settings::resolve_base_dir()` 会落到不可写路径。
-fn prepare_home(app: &tauri::AppHandle) -> Result<(), String> {
+fn prepare_home(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
     let data_dir = app
         .path()
@@ -93,11 +93,11 @@ fn prepare_home(app: &tauri::AppHandle) -> Result<(), String> {
         .map_err(|error| format!("解析应用数据目录失败: {error}"))?;
     std::fs::create_dir_all(&data_dir).map_err(|error| format!("创建数据目录失败: {error}"))?;
     std::env::set_var("QOMICEX_HOME", &data_dir);
-    Ok(())
+    Ok(data_dir)
 }
 
 async fn start(app: &tauri::AppHandle) -> Result<RunningBackend, String> {
-    prepare_home(app)?;
+    let data_dir = prepare_home(app)?;
     let token = uuid::Uuid::new_v4().simple().to_string();
     let (state, router) = qomicex_backend::embedded_router_with_token(token.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -130,8 +130,21 @@ async fn start(app: &tauri::AppHandle) -> Result<RunningBackend, String> {
         return Err(error);
     }
 
+    let base_url = format!("http://{addr}");
+    // 主进程 Kotlin 菜单模块读取本机后端端点；只写应用私有数据目录。
+    let endpoint_json = serde_json::json!({
+        "baseUrl": base_url,
+        "token": token,
+    });
+    if let Err(error) = std::fs::write(
+        data_dir.join("backend_endpoint.json"),
+        endpoint_json.to_string(),
+    ) {
+        log::warn!("[backend-host] write backend_endpoint.json failed: {error}");
+    }
+
     Ok(RunningBackend {
-        base_url: format!("http://{addr}"),
+        base_url,
         token,
         shutdown_tx,
     })
