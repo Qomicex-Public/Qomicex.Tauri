@@ -1028,6 +1028,17 @@ async fn launch_instance(
     let auth_options = resolve_auth_options(account);
 
     #[cfg(target_os = "android")]
+    let _pojavexec = crate::services::pojavexec::ensure_installed(&state.http_client)
+        .await
+        .map_err(|e| {
+            state.launch_tracker.cancel_and_remove(&instance_id);
+            ApiError::bad_request(
+                "POJAVEXEC_UNAVAILABLE",
+                format!("Android POJAVEXEC 库不可用，无法启动：{e}"),
+            )
+        })?;
+
+    #[cfg(target_os = "android")]
     let android_renderer = {
         let settings = crate::settings::load_settings();
         let renderer_id = settings.android_renderer.trim();

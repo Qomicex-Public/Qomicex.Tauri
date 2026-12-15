@@ -22,6 +22,7 @@ pub mod modpack;
 pub mod modpack_update;
 pub mod plugin;
 pub mod plugin_store;
+pub mod pojavexec;
 pub mod progress_sse;
 pub mod renderers;
 pub mod resource;

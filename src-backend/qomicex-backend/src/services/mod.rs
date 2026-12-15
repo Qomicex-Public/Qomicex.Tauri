@@ -41,6 +41,7 @@ pub mod plugin_process;
 pub mod plugin_runtime;
 pub mod plugin_signature;
 pub mod plugin_store;
+pub mod pojavexec;
 pub mod region;
 pub mod renderers;
 pub mod resource_favorite;

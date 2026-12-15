@@ -65,7 +65,7 @@ pub struct Installed {
     pub version: String,
 }
 
-fn target_arch() -> Option<&'static str> {
+pub(crate) fn target_arch() -> Option<&'static str> {
     match std::env::consts::ARCH {
         "aarch64" => Some("arm64"),
         "arm" => Some("arm32"),
@@ -143,7 +143,7 @@ pub fn install_dir(base: &Path, package: &RendererPackage) -> PathBuf {
         .join(&package.abi)
 }
 
-fn is_safe_component(value: &str) -> bool {
+pub(crate) fn is_safe_component(value: &str) -> bool {
     !value.is_empty()
         && value != "."
         && value != ".."
@@ -151,7 +151,7 @@ fn is_safe_component(value: &str) -> bool {
         && !value.contains('\\')
 }
 
-fn verify_sha1(name: &str, expected: &str, actual: &str) -> Result<(), String> {
+pub(crate) fn verify_sha1(name: &str, expected: &str, actual: &str) -> Result<(), String> {
     if actual.eq_ignore_ascii_case(expected.trim()) {
         Ok(())
     } else {
@@ -244,7 +244,7 @@ async fn ensure_package(
         .await
         .map_err(|e| format!("创建渲染器临时目录失败（{}）：{e}", temp_dir.display()))?;
 
-    let download = download_all(client, &temp_dir, &package.files).await;
+    let download = download_files(client, &temp_dir, &package.files).await;
     if let Err(e) = download {
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         return Err(e);
@@ -292,7 +292,7 @@ fn installed(package: &RendererPackage, dir: PathBuf, lib_name: &str) -> Install
     }
 }
 
-async fn download_all(
+pub(crate) async fn download_files(
     client: &reqwest::Client,
     dir: &Path,
     files: &[RendererFile],
@@ -308,7 +308,7 @@ async fn download_all(
     match tokio::time::timeout(DOWNLOAD_TOTAL_TIMEOUT, work).await {
         Ok(result) => result,
         Err(_) => Err(format!(
-            "渲染器文件下载超时（{} 分钟）",
+            "文件下载超时（{} 分钟）",
             DOWNLOAD_TOTAL_TIMEOUT.as_secs() / 60
         )),
     }
