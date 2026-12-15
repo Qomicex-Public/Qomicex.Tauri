@@ -2,12 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useSyncExternalStore } from 'react'
-import { getSettings, getSettingsLoadState, onSettingsChange } from '../api/settings.ts'
+import { getSettings, getSettingsLoadState, onSettingsChange, onSettingsLoadStateChange } from '../api/settings.ts'
 
 /** `loading` 等待首次设置；`failed` 表示重试耗尽，需由界面提供重试入口。 */
 export type SidebarStyle = 'capsule' | 'classic' | 'loading' | 'failed'
 
-const subscribe = (onChange: () => void) => onSettingsChange(() => onChange())
+function subscribe(onChange: () => void): () => void {
+  const offValues = onSettingsChange(() => onChange())
+  const offLoad = onSettingsLoadStateChange(() => onChange())
+  return () => {
+    offValues()
+    offLoad()
+  }
+}
+
 const snapshot = (): SidebarStyle => {
   const load = getSettingsLoadState()
   if (load === 'failed') return 'failed'
