@@ -1,7 +1,6 @@
 package com.tauri_app.qomicex_launcher
 
 import android.app.Activity
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
@@ -41,8 +40,7 @@ object GameSurfaceOverlay {
         main.post {
             if (view != null) return@post
             val surfaceView = SurfaceView(activity)
-            surfaceView.setZOrderOnTop(false)
-            surfaceView.setBackgroundColor(Color.BLACK)
+            surfaceView.setZOrderOnTop(true)
             surfaceView.holder.setFormat(PixelFormat.OPAQUE)
             surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
