@@ -209,9 +209,8 @@ if [ ${#failed[@]} -gt 0 ]; then
   for pc in "${failed[@]}"; do
     echo "--- 诊断 $pc.pc:" >&2
     find "$SYSROOT" -name "$pc.pc" 2>/dev/null | head -3 >&2
-    pkg-config --exists "$pc" 2>&1 || true
-    echo "  pkg-config rc=$?" >&2
-    find "$SYSROOT" -name "${pc%%-*}.pc" 2>/dev/null | head -3 >&2
+    echo "  requires: $(pkg-config --print-requires "$pc" 2>&1 | tr '\n' ' ')" >&2
+    echo "  cflags-err: $(pkg-config --cflags "$pc" 2>&1 >/dev/null)" >&2
   done
   die "FreeBSD sysroot 缺少关键 .pc: ${failed[*]}"
 fi
