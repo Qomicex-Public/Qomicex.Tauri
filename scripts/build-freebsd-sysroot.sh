@@ -186,6 +186,7 @@ while IFS=$'\t' read -r pkg_name pkg_path; do
   fi
 done < "$WORK/packages.tsv"
 log "已解包 $(wc -l < "$WORK/packages.tsv") 个包，sysroot 内 .pc 数量: $(find "$SYSROOT" -name '*.pc' | wc -l)"
+log "示例 .pc: $(find "$SYSROOT" -name '*.pc' -printf '%f ' 2>/dev/null | cut -c1-300)"
 
 PKGCONFIG_LIBDIR="$SYSROOT/usr/local/libdata/pkgconfig:$SYSROOT/usr/local/lib/pkgconfig:$SYSROOT/usr/libdata/pkgconfig:$SYSROOT/usr/share/pkgconfig"
 export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
@@ -205,6 +206,13 @@ for pc in "${REQUIRED_PC[@]}"; do
 done
 if [ ${#failed[@]} -gt 0 ]; then
   printf 'pkg-config 搜索路径:\n  %s\n' "${PKGCONFIG_LIBDIR//:/ }" >&2
+  for pc in "${failed[@]}"; do
+    echo "--- 诊断 $pc.pc:" >&2
+    find "$SYSROOT" -name "$pc.pc" 2>/dev/null | head -3 >&2
+    pkg-config --exists "$pc" 2>&1 || true
+    echo "  pkg-config rc=$?" >&2
+    find "$SYSROOT" -name "${pc%%-*}.pc" 2>/dev/null | head -3 >&2
+  done
   die "FreeBSD sysroot 缺少关键 .pc: ${failed[*]}"
 fi
 
