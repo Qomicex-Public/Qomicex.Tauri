@@ -17,7 +17,7 @@ import { useMessageBox } from '../components/ui'
 import { useI18n } from '../i18n/index.tsx'
 import { hookable } from '../plugins/hookable.ts'
 import { useRunningStore } from '../stores/runningStore.ts'
-import type { LaunchResult, LaunchProgress, CrashDialogState } from '../types/index.ts'
+import type { LaunchResult, LaunchProgress, CrashDialogState, JavaRuntime } from '../types/index.ts'
 
 export interface JavaCheckInfo {
   path?: string | null
@@ -233,8 +233,8 @@ export function RunningProvider({ children }: { children: ReactNode }) {
    * `versions/<version>/<version>.json` 读要求，传纯游戏版本会查不到文件。 */
   const ensureJavaForLaunch = useCallback(async (id: string, version: string, javaInfo: JavaCheckInfo, seq: number): Promise<boolean> => {
     if (!version || !javaInfo.gameDir) return true
-    // 用户明确指定了 Java：尊重其选择，只走既有的版本不匹配确认弹窗，不自动下载
-    if (javaInfo.path) return true
+    // 用户明确指定了 Java（实例或全局默认）：尊重其选择，只走既有的版本不匹配确认弹窗，不自动下载
+    if (javaInfo.path || getSettings().defaultJavaPath) return true
 
     let required = 0
     try {
@@ -264,7 +264,14 @@ export function RunningProvider({ children }: { children: ReactNode }) {
 
     // 预检必须用合并列表（`/java/list`）：后端启动选 Java 用的就是它，含深扫缓存
     // 与下载目录。用 `/java/search` 看不到缓存条目，会为了一个已经扫到的 Java 白下载。
-    let runtimes = await getJavaList('quick').catch(() => [])
+    let runtimes: JavaRuntime[]
+    try {
+      runtimes = await getJavaList('quick')
+    } catch (e) {
+      // 查询失败不等于本机没有 Java；此时自动下载只会重复安装已有运行时。
+      logWarn('java.list.lookup-failed', e, { instance: id, version })
+      return true
+    }
     if (hasMatch(runtimes)) return true
 
     setLaunchProgress({

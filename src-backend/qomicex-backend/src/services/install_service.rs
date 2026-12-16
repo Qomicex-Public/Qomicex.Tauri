@@ -1187,6 +1187,9 @@ pub(crate) async fn resolve_java_path(
     required_java: i32,
     download_manager: &Arc<DownloadManager>,
 ) -> Result<String, String> {
+    if let Some(path) = crate::endpoints::java::default_java_path_for(core, required_java) {
+        return Ok(path);
+    }
     let mut javas = valid_java_runtimes(core, game_dir).await;
     if !javas.iter().any(|j| satisfies(j, required_java)) {
         tracing::info!(
