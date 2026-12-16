@@ -611,6 +611,82 @@ try {
     JSON.stringify(gated),
   )
 
+  // --- 场景 5：「下载新版本」分类卡随列表滚动收起/展开（useHideOnScroll）---
+  // stub 默认没有远程版本清单，这里补一份，才能拿到可滚动的列表容器。
+  const remoteVersions = Array.from({ length: 60 }, (_, i) => ({
+    id: `1.20.${60 - i}`,
+    type: 'release',
+    releaseTime: new Date(2024, 0, 1 + (60 - i)).toISOString(),
+  }))
+  for (const host of ['http://127.0.0.1:5000', 'http://localhost:5000']) {
+    await page.route(`${host}/api/versions/remote*`, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(remoteVersions) }))
+  }
+
+  await page.click('a[href="/instances"]').catch(async () => {
+    await page.evaluate(() => document.querySelector('a[href="/instances"]').click())
+  })
+  // 首启动可能有 Java/EULA 弹窗挡住点击：先连续 Esc 关掉，再用页面内点击绕过遮罩
+  for (let i = 0; i < 5; i++) {
+    if (!(await page.$('div.fixed.inset-0.z-50'))) break
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+  }
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('下载新版本')),
+    undefined,
+    { timeout: 30000 },
+  )
+  await page.evaluate(() => {
+    const b = [...document.querySelectorAll('button')].find((x) => (x.textContent ?? '').includes('下载新版本'))
+    b?.click()
+  })
+  await page.waitForSelector('[data-testid="version-filter-card"]', { timeout: 30000 })
+  await page.waitForSelector('[data-testid="version-list-scroll"]', { timeout: 30000 })
+  await page.waitForTimeout(600)
+
+  const filterCard = () => page.evaluate(() => {
+    const card = document.querySelector('[data-testid="version-filter-card"]')
+    const list = document.querySelector('[data-testid="version-list-scroll"]')
+    return {
+      h: card ? Math.round(card.getBoundingClientRect().height) : null,
+      pointerEvents: card ? getComputedStyle(card).pointerEvents : null,
+      scrollTop: list ? Math.round(list.scrollTop) : null,
+      scrollable: list ? list.scrollHeight - list.clientHeight : null,
+    }
+  })
+
+  const shown = await filterCard()
+  check('分类卡：进入下载新版本视图时可见', (shown.h ?? 0) > 0, JSON.stringify(shown))
+
+  // 向下滚动列表（超过 24px 阈值）→ 卡片收起
+  const hidden = await page.evaluate(async () => {
+    const list = document.querySelector('[data-testid="version-list-scroll"]')
+    if (!list) return null
+    list.scrollTop = 200
+    list.dispatchEvent(new Event('scroll'))
+    await new Promise((r) => setTimeout(r, 500))
+    const card = document.querySelector('[data-testid="version-filter-card"]')
+    return { h: card ? Math.round(card.getBoundingClientRect().height) : null, pointerEvents: card ? getComputedStyle(card).pointerEvents : null }
+  })
+  check(
+    '分类卡：列表下滑后收起且不可点',
+    !!hidden && hidden.h === 0 && hidden.pointerEvents === 'none',
+    JSON.stringify(hidden),
+  )
+
+  // 反向滚回顶部 → 卡片展开
+  const restored = await page.evaluate(async () => {
+    const list = document.querySelector('[data-testid="version-list-scroll"]')
+    if (!list) return null
+    list.scrollTop = 0
+    list.dispatchEvent(new Event('scroll'))
+    await new Promise((r) => setTimeout(r, 500))
+    const card = document.querySelector('[data-testid="version-filter-card"]')
+    return { h: card ? Math.round(card.getBoundingClientRect().height) : null, scrollTop: Math.round(list.scrollTop) }
+  })
+  check('分类卡：上滑回顶后恢复高度', (restored?.h ?? 0) > 0, JSON.stringify(restored))
+
   check(
     '无页面级 JS 异常',
     errors.length === 0,

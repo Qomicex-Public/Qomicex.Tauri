@@ -148,6 +148,8 @@
 - [ADR-144 core 与启动器的能力边界与复用规则](1-决策记录/ADR-144-core-与启动器的能力边界与复用规则.md)
 - [ADR-145 插件常驻与定时任务：保活 + 启动器调度](1-决策记录/ADR-145-插件常驻与定时任务-保活与启动器调度.md)
 - [ADR-146 移动端进程内后端与传输](1-决策记录/ADR-146-移动端进程内后端与传输.md)
+- [ADR-147 Android JVM 服务进程与JNI绑定](1-决策记录/ADR-147-Android-JVM-服务进程与JNI绑定.md)
+- [ADR-148 Android 渲染器与窗口层](1-决策记录/ADR-148-Android渲染器与窗口层.md)
 - [Batch Plan: Full Migration C# → Rust + Axum→IPC](1-决策记录/BATCH-PLAN-CSharp到Rust迁移批次计划.md)
 - [复测记录：connector 房主身份解析修复 + host_port game_info/game_mods 增强](1-决策记录/VERIFICATION_LOG-联机房主解析复测.md)
 

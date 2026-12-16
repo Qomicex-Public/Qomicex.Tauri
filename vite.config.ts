@@ -18,6 +18,7 @@ export default defineConfig(() => ({
   define: {
     __GIT_SHA__: JSON.stringify(process.env.GITHUB_SHA || "unknown"),
     __APP_VERSION__: JSON.stringify(appVersion),
+    __TAURI_ENV_PLATFORM__: JSON.stringify(process.env.TAURI_ENV_PLATFORM ?? ""),
   },
   // 依赖预构建的入口显式指定为 index.html。
   //

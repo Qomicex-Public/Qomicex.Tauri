@@ -280,6 +280,41 @@
     mask-repeat: no-repeat;
   }
 
+  /* 页面滚动容器：桌面保持 p-8；短屏（Android 横屏 360dp 高）收紧到 8px 并让出底部安全区。
+     阈值 560px 与 Sidebar 的紧凑断点一致 —— 只影响矮窗口，桌面 800+ 视觉不变（issue #552）。 */
+  .page-scroll {
+    overflow-y: auto;
+    padding: 2rem;
+    padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* 分栏页（设置）：外层不滚动，左右两栏各自滚动。 */
+  .page-panes {
+    overflow: hidden;
+    padding: 2rem;
+  }
+
+  /* 对话框短屏固定的头/尾栏：背景与正文取自同一透明度源（--dialog-opacity），
+     再叠 backdrop-blur 保证滚动内容经过时被模糊遮挡，而不是被不透明底盖住或直接透出。 */
+  @media (max-height: 560px) {
+    .dialog-pinned-bar {
+      background-color: hsl(var(--popover) / var(--dialog-opacity, 0.75));
+      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: blur(12px);
+    }
+  }
+
+  @media (max-height: 560px) {
+    .page-scroll {
+      padding: 0.5rem;
+      padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .page-panes {
+      padding: 0.5rem;
+    }
+  }
+
   input[type="range"] {
     -webkit-appearance: none;
     appearance: none;

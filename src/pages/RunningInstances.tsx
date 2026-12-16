@@ -71,7 +71,7 @@ export default function RunningInstances() {
   }, [confirmingId, runningInstances])
 
   return (
-    <PageShell className="overflow-y-auto p-8">
+    <PageShell className="page-scroll">
       <PageHeader
         title={t('running.title')}
         subtitle={runningInstances.length > 0 ? t('running.instancesRunning', { count: runningInstances.length }) : undefined}

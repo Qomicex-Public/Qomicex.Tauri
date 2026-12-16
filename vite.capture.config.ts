@@ -19,6 +19,7 @@ export default defineConfig({
   define: {
     __GIT_SHA__: JSON.stringify("capture"),
     __APP_VERSION__: JSON.stringify(appVersion),
+    __TAURI_ENV_PLATFORM__: JSON.stringify(""),
   },
   resolve: {
     alias: [

@@ -45,6 +45,7 @@ import { useI18n } from '../i18n/index.tsx'
 import { LANGS } from '../i18n/lang.ts'
 import type { LangChoice } from '../i18n/lang.ts'
 import { cn } from '../lib/utils.ts'
+import { memoryAutoMb, memorySliderMax, MEMORY_MIN_MB, MEMORY_STEP_MB } from '../lib/memory.ts'
 import { normalizeHex, THEME_COLOR_MODE_BACKGROUND } from '../lib/themeColor.ts'
 import { applySettingsToDom } from '../lib/applySettingsToDom.ts'
 import { logError, logWarn } from '../lib/frontendLog.ts'
@@ -72,6 +73,9 @@ import type { Dependency } from '../constants/credits.ts'
 import { LegalDialog } from '../components/LegalDialog.tsx'
 import { PrivacyDialog } from '../components/PrivacyDialog.tsx'
 import { fetchSponsors, type Sponsor } from '../api/sponsors.ts'
+import { resolveIsAndroid } from '../lib/platform.ts'
+import { listRenderers, readInstalledRenderer, saveInstalledRenderer } from '../api/renderers.ts'
+import type { InstalledRenderer } from '../api/renderers.ts'
 
 const CATEGORIES = [
   { id: 'launcher', icon: Rocket },
@@ -350,6 +354,9 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
   const [privacyDialogOpen, setPrivacyDialogOpen] = useState(false)
   const [sponsors, setSponsors] = useState<Sponsor[]>([])
   const [sponsorsFailed, setSponsorsFailed] = useState(false)
+  const isAndroid = resolveIsAndroid(sysInfo?.osName)
+  const [installedRenderer, setInstalledRenderer] = useState<InstalledRenderer | null>(() => readInstalledRenderer())
+  const [rendererLoading, setRendererLoading] = useState(false)
   /**
    * 「有可用更新」的唯一事实源（#147）：App.tsx 启动时的后台检查与本页「检查更新」
    * 都写入 store，本页更新行据此常驻提示。此前该事实只存在于 App 局部 state，
@@ -376,6 +383,38 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
       .then(setSponsors)
       .catch(() => setSponsorsFailed(true))
   }, [])
+  useEffect(() => {
+    if (!isAndroid) return
+    let cancelled = false
+    setRendererLoading(true)
+    listRenderers()
+      .then((list) => {
+        if (cancelled) return
+        const local = readInstalledRenderer()
+        if (!local) {
+          setInstalledRenderer(null)
+          return
+        }
+        const pkg = list.find((p) => p.renderer === local.renderer)
+        if (!pkg) {
+          setInstalledRenderer(local)
+          return
+        }
+        const updated: InstalledRenderer = {
+          ...local,
+          version: pkg.version,
+          abi: pkg.abi,
+          license: pkg.license,
+        }
+        saveInstalledRenderer(updated)
+        setInstalledRenderer(updated)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setRendererLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [isAndroid])
   // 版本徽章按发布列车渲染。旧实现用 `/-/ && !includes('release')` 判定，
   // 会把正式版 `1.2.3-release5.0` 之外的所有带 `-` 版本都算 beta，
   // 且 alpha 显示"测试版"、裸版本（开发构建）显示"稳定版"。
@@ -519,6 +558,51 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
           </div>
         </div>
       </SettingSection>
+
+      {isAndroid && (
+        <SettingSection title={t('settings.about.renderer')} icon={<Zap className="h-4 w-4" />}>
+          <div className="p-4">
+            {rendererLoading && !installedRenderer ? (
+              <div className="text-sm text-muted-foreground">{t('common.loading')}</div>
+            ) : installedRenderer ? (
+              <div className="rounded-lg bg-background p-4 text-sm space-y-1.5">
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">{t('settings.about.rendererId')}</span>
+                  <span className="font-mono">{installedRenderer.renderer}</span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">{t('settings.about.rendererVersion')}</span>
+                  <span>{installedRenderer.version}</span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">{t('settings.about.rendererLicense')}</span>
+                  <button
+                    type="button"
+                    onClick={() => openUrl(installedRenderer.license.url).catch(() => window.open(installedRenderer.license.url, '_blank'))}
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                  >
+                    {installedRenderer.license.name}
+                    <ExternalLink className="h-3 w-3" />
+                  </button>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">{t('settings.about.rendererSource')}</span>
+                  <button
+                    type="button"
+                    onClick={() => openUrl(installedRenderer.license.url).catch(() => window.open(installedRenderer.license.url, '_blank'))}
+                    className="inline-flex min-w-0 items-center gap-1 text-primary hover:underline"
+                  >
+                    <span className="max-w-[240px] truncate">{installedRenderer.license.url}</span>
+                    <ExternalLink className="h-3 w-3 shrink-0" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-sm text-muted-foreground">{t('settings.about.rendererNotInstalled')}</div>
+            )}
+          </div>
+        </SettingSection>
+      )}
 
       {licenseStatus && !(licenseStatus.valid && !licenseStatus.licenseId) && (
       <SettingSection title={t('settings.about.license')} icon={<ShieldHalf className="h-4 w-4" />}>
@@ -1016,7 +1100,7 @@ export default function Settings() {
         setSysInfo(info)
         const cur = settingsRef.current
         if (cur.memoryMode === 'auto') {
-          const autoVal = Math.max(512, Math.floor(info.availableMemory * 0.7))
+          const autoVal = memoryAutoMb(info.memory)
           if (autoVal !== cur.defaultMaxMemory) {
             const next = { ...cur, defaultMaxMemory: autoVal }
             setSettings(next)
@@ -1032,8 +1116,8 @@ export default function Settings() {
 
   useEffect(() => {
     if (!loadedRef.current) return
-    if (settings.memoryMode === 'auto') {
-      const autoVal = Math.max(512, Math.floor((sysInfo?.availableMemory ?? 0) * 0.7))
+    if (settings.memoryMode === 'auto' && sysInfo) {
+      const autoVal = memoryAutoMb(sysInfo.memory)
       if (autoVal !== settings.defaultMaxMemory) {
         const next = { ...settings, defaultMaxMemory: autoVal }
         setSettings(next)
@@ -1377,11 +1461,11 @@ export default function Settings() {
   }
 
   return (
-    <PageShell className="p-8 space-y-6 overflow-y-auto scroll-fade-mask">
+    <PageShell className="page-panes space-y-6">
       <PageHeader title={t('layout.sidebar.settings')} />
 
-      <div className="flex gap-4">
-        <div className="sticky top-0 self-start flex w-48 shrink-0 flex-col">
+      <div className="flex min-h-0 flex-1 gap-4">
+        <div className="flex w-48 shrink-0 flex-col overflow-y-auto scroll-fade-mask [@media(max-height:560px)]:w-32">
           <Tabs
             tabs={CATEGORIES.filter(cat => cat.id !== 'debug' || debugState.unlocked).map(cat => ({ id: cat.id, label: t(`settings.category.${cat.id}`), icon: <cat.icon className="h-4 w-4" /> }))}
             activeTab={category}
@@ -1390,7 +1474,7 @@ export default function Settings() {
           />
         </div>
 
-        <div className="flex-1 min-w-0 space-y-4">
+        <div data-scroll-root className="min-h-0 flex-1 min-w-0 space-y-4 overflow-y-auto pb-6 pr-1 scroll-fade-mask">
           <TabContent direction="vertical" activeTab={category} tabId="launcher">
             <div className="space-y-6">
             <SettingSection title={t('settings.category.basic')} icon={<SettingsIcon className="h-4 w-4" />}>
@@ -2150,7 +2234,7 @@ export default function Settings() {
                     <div className="flex items-center gap-2">
                       <button onClick={() => {
                         const next = { ...settings, memoryMode: 'auto' as const }
-                        if (sysInfo) next.defaultMaxMemory = Math.max(512, Math.floor(sysInfo.availableMemory * 0.7))
+                        if (sysInfo) next.defaultMaxMemory = memoryAutoMb(sysInfo.memory)
                         setSettings(next)
                         saveSettings(next)
                         notify(t('settings.saved'), 'success')
@@ -2167,9 +2251,9 @@ export default function Settings() {
                         <div className="flex items-center gap-3 py-1">
                           <input
                             type="range"
-                            min={512}
-                            max={Math.max(512, Math.floor(sysInfo.availableMemory))}
-                            step={256}
+                            min={MEMORY_MIN_MB}
+                            max={memorySliderMax(sysInfo.memory)}
+                            step={MEMORY_STEP_MB}
                             value={settings.defaultMaxMemory}
                             disabled={settings.memoryMode === 'auto'}
                             onChange={(e) => update('defaultMaxMemory', parseInt(e.target.value))}
@@ -2184,10 +2268,10 @@ export default function Settings() {
                           const totalMb = sysInfo.memory
                           const availMb = sysInfo.availableMemory
                           const usedMb = Math.max(0, totalMb - availMb)
-                          const gameMb = Math.min(settings.defaultMaxMemory, availMb)
+                          const gameMb = Math.min(settings.defaultMaxMemory, totalMb)
                           const totalPx = totalMb
                           const usedPct = (usedMb / totalPx) * 100
-                          const gamePct = (gameMb / totalPx) * 100
+                          const gamePct = Math.min((gameMb / totalPx) * 100, Math.max(0, 100 - usedPct))
                           return (
                             <div className="space-y-1">
                               <div className="flex h-2 overflow-hidden rounded-full bg-muted">
@@ -2198,7 +2282,7 @@ export default function Settings() {
                                 <span>{t('settings.java.totalMemory', { value: (totalMb / 1024).toFixed(1) })}</span>
                                 <span>{t('settings.java.usedMemory', { value: (usedMb / 1024).toFixed(1) })}</span>
                                 <span>{t('settings.java.gameMemory', { value: (gameMb / 1024).toFixed(1) })}</span>
-                                <span>{t('settings.java.remainingMemory', { value: ((availMb - gameMb) / 1024).toFixed(1) })}</span>
+                                <span>{t('settings.java.remainingMemory', { value: (Math.max(0, availMb - settings.defaultMaxMemory) / 1024).toFixed(1) })}</span>
                               </div>
                             </div>
                           )
@@ -2208,9 +2292,9 @@ export default function Settings() {
                       <div className="flex items-center gap-3">
                         <input
                           type="range"
-                          min={512}
-                          max={16384}
-                          step={256}
+                          min={MEMORY_MIN_MB}
+                          max={memorySliderMax(16384)}
+                          step={MEMORY_STEP_MB}
                           value={settings.defaultMaxMemory}
                           disabled={settings.memoryMode === 'auto'}
                           onChange={(e) => update('defaultMaxMemory', parseInt(e.target.value))}

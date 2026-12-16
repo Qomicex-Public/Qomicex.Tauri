@@ -237,7 +237,7 @@ export default function AccountDetail() {
   const skinLoadFailed = failedTextureUrl === textureUrl
 
   return (
-    <PageShell className="space-y-6 p-8 overflow-y-auto scroll-fade-mask">
+    <PageShell className="page-scroll space-y-6 scroll-fade-mask">
       <div className="flex items-center gap-3">
         <Button variant="ghost" size="icon" onClick={() => navigate('/accounts')}>
           <ArrowLeft className="h-4 w-4" />

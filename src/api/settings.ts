@@ -131,6 +131,8 @@ export interface AppSettings {
   gameWindowHeight?: number | null
   /** 资源文件下载命名格式（ENH-10）：cn-name-ver / name-cn-ver / cn-name / name-ver / name */
   fileNaming?: string
+  /** Android 渲染器 id（`GET /api/renderer` 清单中的 `renderer`）；缺省 ng-gl4es */
+  androidRenderer?: string
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {

@@ -8,6 +8,9 @@ import { cn } from '../lib/utils.ts'
 function getScrollEl(): HTMLElement {
   const main = document.querySelector('main')
   if (!main) return document.documentElement
+  // 页面可显式声明滚动容器（如设置页两栏布局的内容栏），优先于下面的「main 直接子元素」探测
+  const declared = main.querySelector<HTMLElement>('[data-scroll-root]')
+  if (declared) return declared
   for (const child of main.children) {
     if (child instanceof HTMLElement) {
       const style = getComputedStyle(child)

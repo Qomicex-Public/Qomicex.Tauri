@@ -8,13 +8,12 @@ import { Eye, Pencil, Plus, RotateCcw, X } from 'lucide-react'
 import 'react-grid-layout/css/styles.css'
 import { cn } from '../../lib/utils.ts'
 import { Button, Tooltip } from '../../components/ui'
-import { useDashboard, DEFAULT_WIDGETS, WidgetSizeProvider } from './context.tsx'
+import { useDashboard, DEFAULT_WIDGETS, WidgetSizeProvider, isCompactDashboard, DASHBOARD_COLS, COMPACT_DASHBOARD_COLS } from './context.tsx'
 import type { WidgetId } from './context.tsx'
 import { useI18n } from '../../i18n/index.tsx'
 import { useCustomWidgetStore } from './custom/store.ts'
 import { WidgetEditorDialog } from './custom/WidgetEditorDialog.tsx'
 
-const COLS = 4
 const ROW_HEIGHT = 72
 /** 拖动位移超过该值（px）的 mouseup 不视为 click（与 RGL 3px drag threshold 配合） */
 const DRAG_CLICK_SLOP = 4
@@ -84,8 +83,11 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
 
   const hiddenEntries = widgets.filter(w => hiddenWidgets.includes(w.id))
 
-  // 行高动态填满可视区：rows 取布局最低边界（至少 8 行，保持细粒度），clamp 64~84px
-  const rows = Math.max(8, ...gridLayout.map(it => it.y + it.h))
+  // 行高动态填满可视区：rows 取布局最低边界，clamp 64~84px。
+  // 下限与列数按视口分级：短屏（<560px 高）4 行 / 6 列，桌面 8 行 / 4 列 (issue #552)。
+  const compact = isCompactDashboard()
+  const cols = compact ? COMPACT_DASHBOARD_COLS : DASHBOARD_COLS
+  const rows = Math.max(compact ? 4 : 8, ...gridLayout.map(it => it.y + it.h))
   const rowHeight = areaH > 0 ? Math.min(84, Math.max(64, Math.floor((areaH - (rows + 1) * 12) / rows))) : ROW_HEIGHT
 
   return (
@@ -178,7 +180,7 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
               className={cn('dashboard-grid', editing && 'dashboard-editing')}
               width={width}
               layout={gridLayout}
-              gridConfig={{ cols: COLS, rowHeight: rowHeight, margin: [12, 12] }}
+              gridConfig={{ cols: cols, rowHeight: rowHeight, margin: [12, 12] }}
               dragConfig={{ enabled: editing, cancel: '.no-drag' }}
               resizeConfig={{ enabled: editing, handles: ['se', 'e', 's'] }}
               compactor={noCompactor}

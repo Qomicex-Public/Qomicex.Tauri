@@ -46,7 +46,7 @@ const NAV_LIST_ID = 'sidebar-nav'
  * 底部两项不在滑动列表内，选中时直接铺底。
  */
 const TILE =
-  'relative z-10 flex h-12 w-12 items-center justify-center rounded-2xl anim-tap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+  'relative z-10 flex h-12 w-12 items-center justify-center rounded-2xl anim-tap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(max-height:560px)]:h-8 [@media(max-height:560px)]:w-11'
 
 /** tooltip 用主题 popover 配色，只把圆角改成全圆角 */
 const TOOLTIP_CLASS = 'rounded-full border-border/60 bg-popover px-3 py-1 text-[13px] font-medium text-popover-foreground shadow-xl shadow-black/20'
@@ -178,6 +178,15 @@ function CapsuleSidebar() {
     }
   }, [])
 
+  // 短屏（< 560px 高）隐藏胶囊饰条，贴合 issue #552 的短屏一屏放下。
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-height: 560px)').matches)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-height: 560px)')
+    const onChange = () => setCompact(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
   // 胶囊入场：整条从左侧滑入；关闭动画时直接落终态，不写内联 opacity/transform。
   useEffect(() => {
     const el = navRef.current
@@ -238,21 +247,23 @@ function CapsuleSidebar() {
   return (
     <nav
       ref={navRef}
-      className="relative z-20 my-3 ml-3 flex w-[4.25rem] shrink-0 flex-col items-center rounded-[2rem] bg-card py-3 text-card-foreground shadow-2xl shadow-black/30 ring-1 ring-border/60 transition-colors duration-300 anim-transition"
+      className="relative z-20 my-3 ml-3 flex w-[4.25rem] shrink-0 flex-col items-center rounded-[2rem] bg-card py-3 text-card-foreground shadow-2xl shadow-black/30 ring-1 ring-border/60 transition-colors duration-300 anim-transition [@media(max-height:560px)]:my-1 [@media(max-height:560px)]:ml-1 [@media(max-height:560px)]:py-1"
     >
-      <div className="flex h-12 w-12 items-center justify-center">
-        <img src="/logo.svg" alt="Qomicex" className="h-9 w-9 rounded-xl object-cover" />
-      </div>
+      {!compact && (
+        <div className="flex h-12 w-12 items-center justify-center">
+          <img src="/logo.svg" alt="Qomicex" className="h-9 w-9 rounded-xl object-cover" />
+        </div>
+      )}
 
       <ul
         id={NAV_LIST_ID}
         ref={listRef}
-        className="relative mt-2 flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="relative mt-2 flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden px-2 py-1 [@media(max-height:560px)]:gap-0.5 [@media(max-height:560px)]:py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <span
           aria-hidden
           className={cn(
-            'anim-indicator pointer-events-none absolute left-1/2 top-0 h-12 w-12 rounded-2xl bg-primary',
+            'anim-indicator pointer-events-none absolute left-1/2 top-0 h-12 w-12 rounded-2xl bg-primary [@media(max-height:560px)]:h-8 [@media(max-height:560px)]:w-11',
             indicatorY === null ? 'opacity-0' : 'opacity-100'
           )}
           style={{
@@ -265,7 +276,7 @@ function CapsuleSidebar() {
         ))}
       </ul>
 
-      <div className="flex w-full flex-col items-center gap-1 px-2 pt-1">
+      <div className="flex w-full shrink-0 flex-col items-center gap-1 px-2 pt-1">
         <span aria-hidden className="mb-1 h-px w-6 bg-border" />
         <BottomNavItem to="/running" label={t('layout.sidebar.running')} icon={Gamepad2} showPingDot={hasRunning} />
         <BottomNavItem to="/settings" label={t('layout.sidebar.settings')} icon={Settings} />

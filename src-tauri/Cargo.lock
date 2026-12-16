@@ -6245,9 +6245,11 @@ dependencies = [
 [[package]]
 name = "qomicex-platform"
 version = "0.1.0"
-source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=ba5522da79ed326ab9c0bbef5e2dda5e763cf34b#ba5522da79ed326ab9c0bbef5e2dda5e763cf34b"
+source = "git+https://github.com/Qomicex-Public/Qomicex.Platform?rev=6c60ca35173ed88b666ad50c30882ed814ea8c4b#6c60ca35173ed88b666ad50c30882ed814ea8c4b"
 dependencies = [
  "jni 0.21.1",
+ "libc",
+ "libloading 0.8.9",
  "log",
  "raw-window-handle",
  "rfd 0.16.1",

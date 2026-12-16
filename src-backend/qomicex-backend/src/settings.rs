@@ -20,6 +20,11 @@ fn default_proxy_mode() -> String {
     "system".to_string()
 }
 
+/// Android 渲染器默认 id（`ng-gl4es`）。
+fn default_android_renderer() -> String {
+    "ng-gl4es".to_string()
+}
+
 /// 「文件下载源」默认值：系统时区为 UTC+8（中国大陆及周边）时取镜像源（1），
 /// 其余时区官方源（0）。供 serde default（老配置缺字段）与全新安装共用。
 fn default_auto_select_source() -> Option<bool> {
@@ -94,11 +99,17 @@ pub(crate) fn official_game_dir() -> PathBuf {
             })
             .unwrap_or_else(|| PathBuf::from("minecraft"))
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     {
         dirs::home_dir()
             .map(|h| h.join(".minecraft"))
             .unwrap_or_else(|| PathBuf::from(".minecraft"))
+    }
+    // Android 上没有官方启动器，且 `dirs::home_dir()` 按 ROM 取值（常为 `/`），
+    // 拼出的 `/.minecraft` 不可写，因此游戏目录落在启动器自己的数据目录下。
+    #[cfg(target_os = "android")]
+    {
+        resolve_base_dir().join("game")
     }
 }
 
@@ -147,6 +158,29 @@ mod default_dir_tests {
             std::path::PathBuf::from(default_game_dir()),
             official_game_dir()
         );
+    }
+
+    #[test]
+    fn legacy_android_default_game_dir_migrates() {
+        assert_eq!(migrate_legacy_game_dir("/.minecraft"), default_game_dir());
+        assert_eq!(migrate_legacy_game_dir(" /.minecraft "), default_game_dir());
+    }
+
+    #[test]
+    fn custom_game_dir_is_kept() {
+        for raw in [
+            "/data/user/0/com.example/game",
+            "/storage/emulated/0/Android/data/com.example/files/game",
+            r"C:\Users\someone\.minecraft",
+            "~/.minecraft",
+            "",
+        ] {
+            assert_eq!(
+                migrate_legacy_game_dir(raw),
+                raw,
+                "unexpected rewrite: {raw}"
+            );
+        }
     }
 }
 
@@ -367,6 +401,9 @@ pub struct SettingsResponse {
     pub game_window_width: Option<i32>,
     #[serde(default)]
     pub game_window_height: Option<i32>,
+    /// Android 渲染器 id（`GET /api/renderer` 清单中的 `renderer`）；默认 `ng-gl4es`。
+    #[serde(default = "default_android_renderer")]
+    pub android_renderer: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -452,6 +489,7 @@ impl Default for SettingsResponse {
             game_window_mode: None,
             game_window_width: None,
             game_window_height: None,
+            android_renderer: default_android_renderer(),
         }
     }
 }
@@ -520,6 +558,21 @@ fn normalize_loaded_settings(s: &mut SettingsResponse) {
     // `gameDir` 落盘后必须是绝对路径：相对值只可能来自旧配置/手改，交给
     // [`normalize_game_dir`] 一次解析干净，避免每个消费点各自按 cwd 猜。
     s.game_dir = normalize_game_dir(&s.game_dir);
+    // Android 早期版本把默认目录落到 `/.minecraft`（home 展开的结果），该路径不可写；
+    // 升级后不迁移会让老用户一直卡在坏目录上。
+    #[cfg(target_os = "android")]
+    {
+        s.game_dir = migrate_legacy_game_dir(&s.game_dir);
+    }
+}
+
+/// 只迁移历史上那个不可用的默认值，用户自选的绝对路径原样保留。
+#[cfg(any(test, target_os = "android"))]
+fn migrate_legacy_game_dir(raw: &str) -> String {
+    if raw.trim() == "/.minecraft" {
+        return default_game_dir();
+    }
+    raw.to_string()
 }
 
 /// 读盘与保存（PUT /settings）共用，保证内存与磁盘一致。
