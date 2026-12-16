@@ -109,9 +109,50 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 
 内置 NG-GL4ES 保留 MIT 声明文件；MobileGlues 不打包，仅在 UI 提示用户自行安装并附来源链接。`libpojavexec.so` 上游为 PojavLauncher v3（LGPL-3.0-only，附 GPLv3 补充条款），源码与 LICENSE 归档在 Qomicex.Libraries，分发清单带来源与许可说明。
 
+### 游戏内悬浮层与窗口方式（#555）
+
+游戏内悬浮球、悬浮菜单、虚拟控制器、性能 HUD 与输入拦截层统一采用**应用内 overlay**，不申请 `SYSTEM_ALERT_WINDOW`。
+
+#### 窗口方式对比
+
+| 维度 | `SYSTEM_ALERT_WINDOW` 系统悬浮窗 | 应用内 overlay |
+|---|---|---|
+| 权限成本 | 需用户手动授予「显示在其他应用上层」，首次使用需引导跳转设置 | 无特殊权限，随应用正常权限模型 |
+| 上架政策 | 应用商店对悬浮窗权限与用途有额外审查与限制 | 不触发悬浮窗权限相关政策 |
+| 跨进程可行性 | 需 `WindowManager` 维护跨进程窗口，与已通过 AIDL 转发的 `Surface`/输入通道不统一 | 与现有 `MainActivity` + AIDL 单通道一致，无新增跨进程窗口 |
+| 输入/Surface 复杂度 | 输入需经系统悬浮窗或额外注入，与游戏 `Surface` 的层级和焦点关系复杂 | `SurfaceView` 与 overlay 同处一个 Activity 的 View 层级，`Surface` 与输入已通过 AIDL 转发，无额外窗口 |
+
+#### 结论与理由
+
+采用应用内 overlay：主进程 `MainActivity` 在内容根视图上叠加统一的 `FrameLayout` 宿主，游戏期间隐藏底层 WebView 内容并把 `SurfaceView` 放回普通 z-order，悬浮球、菜单、控制器、性能 HUD 与输入拦截层都作为同一窗口内的子 View 叠加在游戏画面之上。
+
+- 主 Activity 在游戏运行期间持续处于前台，`Surface` 与输入已经通过 AIDL 从主进程转发给 `:game`。
+- FCL/ZL2 风格的输入层同样是在同 Activity 内叠加，不引入系统悬浮窗。
+
+#### 行为说明
+
+- 悬浮球可拖动并自动吸附屏幕左/右边缘，点击后在悬浮球所在侧贴边展开菜单（非固定居中）。
+- 菜单默认内容由 `OverlayModule` 模块注入（游戏操作、虚拟控制器、外接键鼠、手柄、陀螺仪、界面、日志、快捷输入、联机等）。
+- 虚拟按键支持切换显示/隐藏与编辑布局。
+- 性能浮层显示 FPS（应用侧帧回调统计的帧率，不等同于渲染器 GPU 帧统计）与设备内存，可拖动并持久化位置；返回启动器期间暂停刷新。
+- 快捷输入在关闭菜单后依次向游戏发送 `T`、文本字符与 `Enter`。
+- 触控视角与手柄右摇杆灵敏度可调。
+- 「返回启动器」保留已挂载的 `SurfaceView`/EGL Surface 与 `GameServiceClient` 绑定，将启动器 WebView 恢复到前景并临时关闭覆盖层输入，避免销毁 EGL 上下文导致渲染线程异常；启动器右下角提供「继续游戏」按钮重新显示覆盖层，游戏进程不停止。
+- 「停止游戏」复用 `GameServiceClient.stopActiveGames()` -> `service.stop()` 结束 `:game` 并回填退出状态。
+
+#### 降级
+
+本设计不申请 `SYSTEM_ALERT_WINDOW`，因此不存在悬浮窗权限被拒绝的降级路径；对下列异常做不崩溃降级：
+
+- 宿主 Activity 缺失或不可用：跳过 overlay 挂载并记录日志，不影响游戏启动与 `Surface`/输入转发。
+- 内容根视图缺失：跳过 overlay 挂载并记录日志。
+- `GameService` 未就绪或断连：隐藏 overlay 并回填退出状态；快捷输入等服务的远程调用异常被捕获并忽略，不崩溃。
+- 菜单动作不可用：停止游戏在当前无活动服务时为空操作，返回启动器在覆盖层为空时为空操作，不崩溃。
+- 通知栏停止入口由 #551 单独跟踪，不依赖悬浮窗权限。
+
 ### 不做（本 ADR 范围外）
 
-触摸虚拟控制器 UI 与移动端手势映射（#554 后续阶段）、Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥接协议（`ExecBridge`、`libpojavexec`）属于本 ADR 范围。
+Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥接协议（`ExecBridge`、`libpojavexec`）、触摸虚拟控制器与游戏内悬浮层属于本 ADR 的 Android 实现范围。
 
 ## 影响
 
@@ -147,3 +188,4 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 | 2026-12-14 | v1.3 | 决策 1 改为 Service + AIDL 单通道、Surface 经 AIDL 传递，不新增 Activity；影响与风险同步 | AI Agent |
 | 2026-12-15 | v1.4 | 补充 ExecBridge 契约、`libpojavexec.so` 下载校验与实例 natives 链接、渲染器启动前预载/env/cwd、Android x64 与 `classifierKeep` 兼容库规则、`LogGate` pid=0 修复与许可证说明；同步影响/风险/验收 | AI Agent |
 | 2026-12-15 | v1.5 | 按实现校正文档：渲染器全路径与在线下载约定、ExecBridge 主进程首次加载限制、下载大小校验与删旧再 rename 流程、缺失库自动补全与失败验收 | AI Agent |
+| 2026-12-16 | v1.6 | 补充 #555 游戏内悬浮层：SYSTEM_ALERT_WINDOW 与应用内 overlay 对比、选择理由、行为说明（贴边菜单、返回启动器/继续游戏/停止游戏、虚拟按键、性能浮层、快捷输入、灵敏度）与不崩溃降级 | AI Agent |
