@@ -101,8 +101,9 @@ pub(crate) async fn merged_java_runtimes(
         .collect()
 }
 
-/// 带时间预算的深度扫描（合并下载目录与自定义注册），只返回 Valid。
+/// 带时间预算的深度扫描，只返回 Valid。
 ///
+/// 深扫结果在内部通过 `search_and_cache` 写入扫描缓存，安装完成后启动/预检能复用同一批运行时（issue #522）。
 /// 全盘 BFS 在机械盘/大容量盘上可能跑很久，超时返回 `None` 让调用方继续走别的
 /// 分支（扫描线程自行跑完，结果丢弃）。放在 `spawn_blocking` 里跑，避免占住
 /// 异步 worker（scanner 是同步实现）。
@@ -118,15 +119,23 @@ pub(crate) async fn deep_scan_java_runtimes(
             mode: JavaSearchMode::Deep,
             ..Default::default()
         };
-        let results = handle.block_on(store.get_merged(&options));
-        results
-            .into_iter()
-            .filter_map(dto_to_result)
-            .filter(|j| j.state == JavaState::Valid)
-            .collect::<Vec<_>>()
+        handle
+            .block_on(store.search_and_cache(&options))
+            .map(|results| {
+                results
+                    .into_iter()
+                    .filter_map(dto_to_result)
+                    .filter(|j| j.state == JavaState::Valid)
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|e| e.to_string())
     });
     match tokio::time::timeout(budget, scan).await {
-        Ok(Ok(results)) => Some(results),
+        Ok(Ok(Ok(results))) => Some(results),
+        Ok(Ok(Err(e))) => {
+            tracing::warn!(error = %e, "深度扫描失败");
+            None
+        }
         // 扫描任务 panic / 被取消：与超时区分开，否则调用方只会写"超时"，
         // 把真正的失败原因埋掉。
         Ok(Err(e)) => {
@@ -135,6 +144,31 @@ pub(crate) async fn deep_scan_java_runtimes(
         }
         Err(_) => None,
     }
+}
+
+/// 全局设置里显式指定的默认 Java 路径；空或文件已不存在时视为未设置。
+pub(crate) fn default_java_path() -> Option<String> {
+    let settings = crate::settings::load_settings();
+    let path = settings.default_java_path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let exe = resolve_java_executable(path)?;
+    Path::new(&exe).is_file().then_some(exe)
+}
+
+/// 默认 Java 路径在满足实例所需大版本时生效；不兼容时返回 None 回落到自动选择。
+pub(crate) fn default_java_path_for(core: &Arc<GameCore>, required: i32) -> Option<String> {
+    let path = default_java_path()?;
+    let major = core
+        .java_provider()
+        .java_major_from_path(Path::new(&path))?;
+    let matches = if required == 8 {
+        major == 8
+    } else {
+        major >= required
+    };
+    matches.then_some(path)
 }
 
 /// 安装链路兜底：本机没有满足要求的 Java 时自动下载并注册，返回注册后的 java 路径。
@@ -377,6 +411,27 @@ impl JavaRuntimeStore {
             merged.insert(full_path(&r.path), r);
         }
         merged.into_values().collect()
+    }
+
+    /// 扫描并写入扫描缓存：`/java/search` 与安装链路深扫共用，保证每个扫描入口
+    /// 的结果都能被后续 `/java/list`、启动选择看到（issue #522）。
+    async fn search_and_cache(
+        &self,
+        options: &JavaSearchOptions,
+    ) -> Result<Vec<JavaRuntimeDto>, qomicex_core::error::Error> {
+        let results = self.core.java_provider().search(options).await?;
+        // 合并启动器自带的下载目录（C# 原版只有 /list 合并；前端扫描走 /search，
+        // 不加则下载安装的 Java 永远不出现在扫描结果，见 javaStore.scanRuntimes）
+        let mut merged: HashMap<String, JavaRuntimeDto> = HashMap::new();
+        for r in results {
+            merged.insert(full_path(&r.path), JavaRuntimeDto::from(r));
+        }
+        for r in self.scan_java_download_dir().await {
+            merged.entry(full_path(&r.path)).or_insert(r);
+        }
+        let list: Vec<JavaRuntimeDto> = merged.into_values().collect();
+        self.save_scan_cache(&list, options.mode);
+        Ok(list)
     }
 
     /// 扫描缓存与 `java-runtimes.json` 同目录。
@@ -1048,25 +1103,11 @@ async fn search(
         mode,
         ..Default::default()
     };
-    let results = java_data(&s)
-        .core
-        .java_provider()
-        .search(&options)
+    let list = java_data(&s)
+        .store
+        .search_and_cache(&options)
         .await
         .map_err(map_core_error)?;
-    // 合并启动器自带的下载目录（C# 原版只有 /list 合并；前端扫描走 /search，
-    // 不加则下载安装的 Java 永远不出现在扫描结果，见 javaStore.scanRuntimes）
-    let data = java_data(&s);
-    let mut merged: HashMap<String, JavaRuntimeDto> = HashMap::new();
-    for r in results {
-        merged.insert(full_path(&r.path), JavaRuntimeDto::from(r));
-    }
-    for r in data.store.scan_java_download_dir().await {
-        merged.entry(full_path(&r.path)).or_insert(r);
-    }
-    let list: Vec<JavaRuntimeDto> = merged.into_values().collect();
-    // 记下这次扫描结果：启动/安装等路径只读列表，不再自己扫盘（issue #426）。
-    data.store.save_scan_cache(&list, mode);
     Ok(Json(list))
 }
 
@@ -2283,5 +2324,66 @@ mod tests {
         let got = requirement_for(&root, "1.20.1-Forge-47.1.0").await.unwrap();
         assert_eq!(got.required_major_version, 17);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn search_and_cache_persists_scan_result() {
+        let _lock = crate::services::error_report::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "qomicex-java-search-cache-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let home = root.join("jdk17");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("QML")).unwrap();
+        let exe = home
+            .join("bin")
+            .join(if cfg!(windows) { "java.exe" } else { "java" });
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(
+            home.join("release"),
+            "JAVA_VERSION=\"17.0.1\"\nOS_ARCH=\"x86_64\"\n",
+        )
+        .unwrap();
+
+        let old_home = std::env::var_os("QOMICEX_HOME");
+        std::env::set_var("QOMICEX_HOME", &root);
+        let core = crate::test_support::core();
+        let store = JavaRuntimeStore {
+            core,
+            file_path: root.join("QML").join("java-runtimes.json"),
+            file_lock: Mutex::new(()),
+        };
+        let options = JavaSearchOptions {
+            mode: JavaSearchMode::Custom,
+            custom_root_path: Some(home.to_string_lossy().into_owned()),
+            scan_hidden_folders: true,
+            max_depth: 2,
+            max_results: 20,
+            ..Default::default()
+        };
+        let found = store.search_and_cache(&options).await.unwrap();
+        let cached = store.read_scan_cache_raw();
+        match old_home {
+            Some(v) => std::env::set_var("QOMICEX_HOME", v),
+            None => std::env::remove_var("QOMICEX_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+
+        let exe_path = exe.to_string_lossy().into_owned();
+        assert!(
+            found
+                .iter()
+                .any(|r| path_eq(&full_path(&r.path), &exe_path)),
+            "扫描结果缺少 {exe_path}: {found:?}"
+        );
+        assert!(
+            cached
+                .iter()
+                .any(|r| path_eq(&full_path(&r.path), &exe_path)),
+            "扫描结果未写入缓存: {cached:?}"
+        );
     }
 }

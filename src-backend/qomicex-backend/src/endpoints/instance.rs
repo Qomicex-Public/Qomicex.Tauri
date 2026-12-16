@@ -939,7 +939,7 @@ async fn memory_recommendation(
         .instance
         .get_by_id(&id)
         .ok_or_else(|| instance_not_found(&id))?;
-    let (total_mb, available_mb) = crate::util::sysinfo::memory();
+    let (total_mb, _available_mb) = crate::util::sysinfo::memory();
     let modpack = auto_memory::is_modpack(&instance);
     let expert = auto_memory::is_expert(&instance);
     // 与启动链路同口径：加载器（Cleanroom/Babric）可能把要求的 Java 版本抬高。
@@ -954,13 +954,7 @@ async fn memory_recommendation(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::internal)?;
-    let plan = auto_memory::recommend(
-        available_mb as f64,
-        total_mb as f64,
-        mod_count,
-        modpack,
-        expert,
-    );
+    let plan = auto_memory::recommend(total_mb as f64, mod_count, modpack, expert);
     Ok(Json(MemoryRecommendationDto {
         recommended_mb: plan.recommended_mb,
         mod_count,
@@ -1085,7 +1079,7 @@ async fn launch_instance(
     // issue #319：auto 模式在每次启动前按实际模组数重算，并落盘供设置页展示。
     let mut max_memory = instance.max_memory;
     if auto_memory::is_auto_mode(&instance) {
-        let (total_mb, available_mb) = crate::util::sysinfo::memory();
+        let (total_mb, _available_mb) = crate::util::sysinfo::memory();
         let snapshot = instance.clone();
         let scan = tokio::task::spawn_blocking(move || auto_memory::count_mods(&snapshot)).await;
         let mod_count = match scan {
@@ -1111,7 +1105,6 @@ async fn launch_instance(
             // 在锁内按**最新**记录重算：扫描期间用户可能切换了专家模式。
             let plan = |inst: &GameInstance| {
                 auto_memory::recommend(
-                    available_mb as f64,
                     total_mb as f64,
                     mod_count,
                     auto_memory::is_modpack(inst),
@@ -2518,9 +2511,9 @@ pub(crate) fn required_java_version(game_dir: &str, version: &str) -> i32 {
     required_java_from_path(&path, game_dir)
 }
 
-/// 选择启动用 Java 路径：用户指定优先，否则从与手动选择器同源的候选集
-/// （`merged_java_runtimes`：quick 扫描 + 扫描缓存 + 自定义注册 + 下载目录）里，
-/// 按版本 JSON 要求的大版本选"刚好够用"的那个。供普通启动与联机建房复用。
+/// 选择启动用 Java 路径：实例指定优先，其次全局默认 Java，否则从与手动选择器
+/// 同源的候选集（`merged_java_runtimes`：quick 扫描 + 扫描缓存 + 自定义注册 +
+/// 下载目录）里，按版本 JSON 要求的大版本选"刚好够用"的那个。供普通启动与联机建房复用。
 pub(crate) async fn resolve_java_path(
     core: &Arc<GameCore>,
     game_dir: &str,
@@ -2533,6 +2526,9 @@ pub(crate) async fn resolve_java_path(
     let required_java = required_java_version(game_dir, name);
     let loader_lower = instance_loader(game_dir, name).unwrap_or_default();
     let effective_required = apply_loader_java_requirement(&loader_lower, name, required_java);
+    if let Some(path) = java::default_java_path_for(core, effective_required) {
+        return Ok(path);
+    }
     // 候选集必须和 `/java/list`（手动选择器）一致：启动前自动下载的 Java 经
     // add_custom 注册、用户扫描过的运行时在扫描缓存里，只看 quick 扫描会漏掉它们。
     // 传 game_dir 才能覆盖 `{gameDir}/runtime` 里的运行时。这里不做全盘扫描。
@@ -3431,5 +3427,75 @@ mod java_resolution_tests {
 
         let picked = picked.expect("应选中自定义列表里的 Java 21");
         assert_eq!(picked_major, Some(21), "选中的不是 Java 21: {picked}");
+    }
+
+    #[tokio::test]
+    async fn resolve_java_path_prefers_compatible_default_java() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let root =
+            std::env::temp_dir().join(format!("qomicex-java-default-{}", uuid::Uuid::new_v4()));
+        let default_dir = root.join("default17");
+        let default_exe = write_fake_java(&default_dir, 17);
+        let custom_exe = write_fake_java(&root.join("custom21"), 21);
+        std::fs::create_dir_all(root.join("QML")).unwrap();
+        std::fs::write(
+            root.join("QML").join("java-runtimes.json"),
+            serde_json::to_string(&vec![serde_json::json!({ "path": custom_exe.clone() })])
+                .unwrap(),
+        )
+        .unwrap();
+        let settings = serde_json::json!({
+            "gameDir": ".minecraft",
+            "downloadThreads": 64,
+            "versionIsolation": true,
+            "closeAfterLaunch": false,
+            "defaultMaxMemory": 4096,
+            "jvmArgs": "",
+            "language": "zh-CN",
+            "defaultJavaPath": default_dir.to_string_lossy(),
+            "downloadTimeout": 60,
+            "translationProvider": "index",
+            "cornerRadius": 8,
+            "windowCorners": true,
+            "curseforgeVersionFetchConcurrency": 10,
+            "curseforgeVersionCacheTtlSeconds": 300
+        });
+        std::fs::write(root.join("QML").join("settings.json"), settings.to_string()).unwrap();
+
+        let game_dir = root.join("game");
+        for (name, major) in [("1.20.1", 17), ("1.21.1", 21)] {
+            let version_dir = game_dir.join("versions").join(name);
+            std::fs::create_dir_all(&version_dir).unwrap();
+            std::fs::write(
+                version_dir.join(format!("{name}.json")),
+                format!(r#"{{"javaVersion":{{"majorVersion":{major}}}}}"#),
+            )
+            .unwrap();
+        }
+
+        let old_home = std::env::var_os("QOMICEX_HOME");
+        std::env::set_var("QOMICEX_HOME", &root);
+        let core = crate::test_support::core();
+        let picked_17 =
+            resolve_java_path(&core, &game_dir.to_string_lossy(), "1.20.1", &None).await;
+        let picked_21 =
+            resolve_java_path(&core, &game_dir.to_string_lossy(), "1.21.1", &None).await;
+        let picked_21_major = picked_21.as_ref().ok().and_then(|p| {
+            core.java_provider()
+                .java_major_from_path(std::path::Path::new(p))
+        });
+        match old_home {
+            Some(v) => std::env::set_var("QOMICEX_HOME", v),
+            None => std::env::remove_var("QOMICEX_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+
+        let picked_17 = picked_17.expect("默认 Java 17 应生效");
+        assert_eq!(picked_17, default_exe);
+        assert_eq!(
+            picked_21_major,
+            Some(21),
+            "应回落选择 Java 21: {picked_21:?}"
+        );
     }
 }
