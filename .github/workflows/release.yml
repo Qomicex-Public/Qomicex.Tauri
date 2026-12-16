@@ -43,7 +43,7 @@ on:
         default: false
         type: boolean
       buildPlatform:
-        description: '构建平台（all=windows+linux+macos；all+loongarch64 额外构建龙芯）'
+        description: '构建平台（all=windows+linux+macos；all+loongarch64 额外构建龙芯；all+extras=全部含 FreeBSD x64/arm64 与 Android arm64/arm32/x86_64）'
         required: true
         default: 'all'
         type: choice
@@ -52,10 +52,13 @@ on:
           - linux
           - macos
           - loongarch64
+          - freebsd
+          - android
           - all
           - all+loongarch64
+          - all+extras
       linuxBundles:
-        description: 'Linux 打包格式（仅 linux/all/all+loongarch64 时有效）'
+        description: 'Linux 打包格式（仅 linux/all/all+loongarch64/all+extras 时有效）'
         required: false
         default: 'appimage,deb,rpm'
         type: choice
@@ -68,7 +71,7 @@ on:
           - deb
           - rpm
       macosArch:
-        description: 'macOS 架构（仅 macos/all/all+loongarch64 时有效）'
+        description: 'macOS 架构（仅 macos/all/all+loongarch64/all+extras 时有效）'
         required: false
         default: 'both'
         type: choice
@@ -77,7 +80,7 @@ on:
           - arm64
           - x64
       windowsArch:
-        description: 'Windows 架构（仅 windows/all/all+loongarch64 时有效）'
+        description: 'Windows 架构（仅 windows/all/all+loongarch64/all+extras 时有效）'
         required: false
         default: 'both'
         type: choice
@@ -86,7 +89,7 @@ on:
           - arm64
           - x64
       linuxArch:
-        description: 'Linux 架构（仅 linux/all/all+loongarch64 时有效）'
+        description: 'Linux 架构（仅 linux/all/all+loongarch64/all+extras 时有效）'
         required: false
         default: 'both'
         type: choice
@@ -94,8 +97,26 @@ on:
           - both
           - arm64
           - x64
+      freebsdArch:
+        description: 'FreeBSD 架构（仅 freebsd/all+extras 时有效）'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - x64
+          - arm64
+      androidAbis:
+        description: 'Android ABI（仅 android/all+extras 时有效）'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - arm64
+          - arm32
+          - x64
       publish:
-        # 只构建、不发版：验证构建时长或试跑改动时用，避免把测试产物推到更新通道。
         description: '是否发版（false = 只构建产物，不创建 Release、不改更新清单）'
         required: false
         default: true
@@ -106,9 +127,6 @@ on:
 env:
   CARGO_TERM_COLORS: always
   GITHUB_SHA: ${{ github.sha }}
-  # 后端配置注入（issue #159）：appsettings.json 不再入库，由 build.rs 以
-  # appsettings.example.json 为模板 + 这两个环境变量在构建期生成。
-  # 未配置的 secret 展开为空串 → build.rs 视为「未提供」→ 回退模板基线（构建不失败）。
   CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
   MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
 
@@ -150,10 +168,6 @@ jobs:
             PATCH="${{ github.event.inputs.patch }}"
             RNUM="${{ github.event.inputs.releaseNum }}"
 
-            # 这些输入会拼进 VERSION 并流到持有 TAURI_SIGNING_PRIVATE_KEY 的
-            # 步骤。虽然下游一律经 step env 传递、不拼进 run 体，仍在此按预期
-            # 格式白名单校验一次：版本号只应是数字，releaseNum 只应是数字，
-            # releaseType 只应是三个已知取值。不合格直接失败，不产生任何 tag。
             case "$RTYPE" in
               release|beta|alpha) ;;
               *) echo "::error::releaseType 非法: $RTYPE"; exit 1 ;;
@@ -161,7 +175,6 @@ jobs:
             for pair in "major:$MAJOR" "minor:$MINOR" "patch:$PATCH" "releaseNum:$RNUM"; do
               name="${pair%%:*}"
               value="${pair#*:}"
-              # releaseNum 可为空（非必填）；其余必须是纯数字
               if [ -z "$value" ] && [ "$name" = "releaseNum" ]; then continue; fi
               case "$value" in
                 ''|*[!0-9]*) echo "::error::$name 必须是纯数字，实际: '$value'"; exit 1 ;;
@@ -219,1469 +232,22 @@ jobs:
         with:
           pat: ${{ secrets.QOMICEX_PAT }}
 
-  windows-x64:
-    if: |
-      github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' &&
-        (github.event.inputs.buildPlatform == 'windows' || github.event.inputs.buildPlatform == 'all' ||
-         github.event.inputs.buildPlatform == 'all+loongarch64') &&
-        (github.event.inputs.windowsArch == 'both' || github.event.inputs.windowsArch == 'x64'))
-    # 与 quality-gate 并行：release 汇总时仍要求 gate 通过，坏产物不会发布
+  build-platforms:
     needs: [setup]
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          token: ${{ secrets.QOMICEX_PAT }}
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: x86_64-pc-windows-msvc }
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          sccache: 'true'
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7.0.0
-        with: { node-version: '22', cache: pnpm }
-      - run: node scripts/bump-version.mjs "${{ needs.setup.outputs.version }}"
-        shell: pwsh
-      - name: Setup connector build
-        id: connector
-        uses: ./.github/actions/setup-connector-build
-        with:
-          pat: ${{ secrets.QOMICEX_PAT }}
-      # tauri 打包工具（nsis-3.11.zip / nsis_tauri_utils.dll）每次 release 都重下，
-      # 缓存这个目录省掉下载与解压。
-      - uses: actions/cache@v4
-        with:
-          path: ~\AppData\Local\tauri
-          key: tauri-bundler-${{ runner.os }}
-      # link.exe 是单线程的，链接是 Windows 这一段的固定大头。rust-lld 不在 PATH 上，
-      # 它在 <sysroot>/lib/rustlib/<host>/bin/；host 必须是宿主三元组——ARM64 作业在
-      # x64 runner 上交叉编译，可执行的 rust-lld 在 x64 目录下（lld 本身能跨架构链接）。
-      # 找不到再退回 VS 的 lld-link.exe。末尾显式 exit 0：残留的 $LASTEXITCODE 非零
-      # 会让 pwsh 步骤整体失败。
-      - name: Prefer rust-lld
-        shell: pwsh
-        run: |
-          $sysroot = (rustc --print sysroot)
-          $hostTriple = ((rustc -vV) | Where-Object { $_ -like 'host: *' }) -replace '^host:\s*', ''
-          $candidates = @(
-            (Join-Path $sysroot "lib/rustlib/$hostTriple/bin/rust-lld.exe"),
-            "C:\Program Files\LLVM\bin\lld-link.exe"
-          )
-          $lld = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-          if ($lld) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Output "linker: $lld"
-          } else {
-            Write-Output "::warning::未找到 rust-lld / lld-link，退回 link.exe"
-          }
-          exit 0
-      # src-tauri 用 include_bytes! 把下面阶段的 backend.exe / Packet.dll / wintun.dll
-      # / updater.exe 编进主程序，而后端这时还没编完。先放空占位文件，让 src-tauri 的
-      # 依赖树并行编起来；真实产物替换后由 cargo clean -p 强制重编这一个 crate。
-      - name: Prepare binary placeholders
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
-          foreach ($name in @("backend.exe", "Packet.dll", "wintun.dll", "updater.exe")) {
-            New-Item -ItemType File -Force "src-tauri/binaries/$name" | Out-Null
-          }
-      # backend 与 src-tauri 是独立 target 目录，可以并行编译；tauri build 之后仍会
-      # 调 cargo，只有 launcher 需要重编（见 Stage backend binary 末尾的 clean）。
-      - name: Build Rust backend
-        shell: pwsh
-        env:
-          PROTOC: ${{ steps.connector.outputs.protoc-path }}
-          VC_LTL: ""
-          YY_THUNKS: ""
-        run: |
-          # x64 的 host 就是目标架构：不传 --target，产物落在 src-tauri/target/release，
-          # 与后面 `tauri build`（同样不传 --target）共用同一份产物；传了 --target 会落到
-          # target/x86_64-pc-windows-msvc/release，tauri build 反而重新编一遍。
-          $tauriLog = Join-Path $env:RUNNER_TEMP "tauri-cargo-build.log"
-          $tauriJob = Start-Process -FilePath "cargo" -NoNewWindow -PassThru -ArgumentList @(
-            "build", "--release", "--manifest-path", "src-tauri/Cargo.toml", "-j", "2"
-          ) -RedirectStandardOutput $tauriLog -RedirectStandardError "$tauriLog.err"
-
-          $features = @()
-          if ("${{ needs.setup.outputs.licenseRequired }}" -eq "true") { $features = @("--features", "license-required") }
-          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target x86_64-pc-windows-msvc @features
-          if ($LASTEXITCODE -ne 0) { throw "backend build failed" }
-
-          $tauriJob.WaitForExit()
-          if ($tauriJob.ExitCode -ne 0) {
-            Get-Content -Path $tauriLog -Tail 40
-            Get-Content -Path "$tauriLog.err" -Tail 40
-            throw "src-tauri cargo build failed: $($tauriJob.ExitCode)"
-          }
-      - name: Stage backend binary
-        shell: pwsh
-        run: |
-          # binaries/ 被 gitignore，CI checkout 后不存在，需先创建
-          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
-          Move-Item -Force src-backend/qomicex-backend/target/x86_64-pc-windows-msvc/release/qomicex-backend.exe src-tauri/binaries/backend.exe
-          # Packet.dll: 需与后端 exe 同目录(npcap)，一并打进 binaries/
-          Copy-Item -Force qomicex-connector-rust/easytier/third_party/x86_64/Packet.dll src-tauri/binaries/Packet.dll
-          # wintun.dll: easytier TUN 模式（管理员运行）动态加载
-          Copy-Item -Force qomicex-connector-rust/easytier/third_party/x86_64/wintun.dll src-tauri/binaries/wintun.dll
-          # 自更新器（Qomicex.Updater submodule）：include_bytes 嵌入主程序
-          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml --target x86_64-pc-windows-msvc
-          Copy-Item -Force Qomicex.Updater/target/x86_64-pc-windows-msvc/release/qomicex-updater.exe src-tauri/binaries/updater.exe
-          # 占位文件已被真实产物替换：清掉 launcher 的产物，确保 tauri build 重新
-          # include_bytes（只有这一个 crate 重编，其余依赖复用并行编译的结果）。
-          cargo clean --release --manifest-path src-tauri/Cargo.toml -p qomicex-launcher
-          # 兜底断言：产物必须比它嵌入的后端大，否则说明嵌进去的是占位文件。
-          $staged = (Get-Item "src-tauri/binaries/backend.exe").Length
-          if ((Get-Item "src-tauri/binaries/updater.exe").Length -lt 100000) { throw "updater.exe 疑似占位文件" }
-          Write-Output "staged backend bytes: $staged"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @qomicex/plugin-ui build
-      # tauri 用 `pnpm exec` 调起，不要写回 `pnpm run tauri -- build`：
-      # pnpm 对 `--` 的剥离行为随版本而变（实测 11.11 剥离、11.19 原样透传给 CLI），
-      # 透传时 clap 直接报 "unexpected argument 'build' found"（run 36157803787 全平台即此因挂掉）。
-      - run: pnpm exec tauri build --bundles nsis
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Generate update manifest fragment
-        shell: pwsh
-        run: |
-          $version = "${{ needs.setup.outputs.displayVersion }}"
-          # 断言主程序是在真实二进制就位之后重编的：占位文件方案若没触发重编，
-          # exe 的修改时间会早于 backend.exe，产物里就是空后端。
-          $exe = Get-Item "src-tauri/target/release/Qomicex Launcher.exe"
-          $be = Get-Item "src-tauri/binaries/backend.exe"
-          if ($exe.LastWriteTime -lt $be.LastWriteTime) { throw "主程序比后端旧（$($exe.LastWriteTime) < $($be.LastWriteTime)），include_bytes 未取到真实产物" }
-          Write-Output "=== Bundle dir contents ==="
-          $bundleDir = "src-tauri/target/release/bundle"
-          Get-ChildItem -Recurse -Path $bundleDir | Select-Object FullName
-          # createUpdaterArtifacts 产出 setup.exe.sig；从 sig 反推安装包名
-          $sigFile = Get-ChildItem -Path $bundleDir -Recurse -Filter "*.exe.sig" | Select-Object -First 1
-          $platform = "windows-x86_64"
-          if ($sigFile) {
-            $exeName = $sigFile.Name -replace '\.sig$',''
-            $signature = (Get-Content -Path $sigFile.FullName -Raw).Trim()
-            $url = "${{ github.server_url }}/${{ github.repository }}/releases/download/$version/$exeName"
-            $fragment = @{ $platform = @{ url = $url; signature = $signature } }
-          } else {
-            Write-Warning "No .exe.sig found (TAURI_SIGNING_PRIVATE_KEY missing?); emitting unsigned fragment"
-            $exe = Get-ChildItem -Path $bundleDir -Recurse -Filter "*.exe" | Where-Object { $_.Name -notmatch "uninst" } | Select-Object -First 1
-            if (-not $exe) { throw "No installer found" }
-            $url = "${{ github.server_url }}/${{ github.repository }}/releases/download/$version/$($exe.Name)"
-            $fragment = @{ $platform = @{ url = $url } }
-          }
-          $json = $fragment | ConvertTo-Json -Compress -Depth 10
-          Set-Content -Path "update-fragment-$platform.json" -Value $json
-          Write-Output "Fragment: $json"
-      - name: Generate self-update package (windows-x86_64)
-        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # 走 step env 而非 run 体插值：workflow_dispatch 的版本输入会经
-          # needs.setup.outputs.version 流到这里，run 体里的 ${{ }} 是文本拼接，
-          # 构造的版本文本会在持有签名私钥的步骤里被执行。
-          RELEASE_TAG: ${{ needs.setup.outputs.displayVersion }}
-        run: |
-          # 文件布局更新包：NSIS /S 静默安装到收集目录，打包安装后的目录内容
-          $setup = Get-ChildItem -Path "src-tauri/target/release/bundle" -Recurse -Filter "*setup.exe" | Where-Object { $_.Name -notmatch "uninst" } | Select-Object -First 1
-          if (-not $setup) { throw "No NSIS setup.exe found" }
-          $collect = Join-Path $env:RUNNER_TEMP "qomicex-install-collect"
-          New-Item -ItemType Directory -Force $collect | Out-Null
-          $log = Join-Path $env:RUNNER_TEMP "nsis-install.log"
-          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S", "/D=$collect" -Wait -PassThru -RedirectStandardError $log
-          if ($p.ExitCode -ne 0) { Get-Content $log; throw "NSIS silent install failed: $($p.ExitCode)" }
-          if (-not (Test-Path (Join-Path $collect "Qomicex Launcher.exe"))) { throw "NSIS silent install produced no launcher exe" }
-          $pkg = "qomicex-update-windows-x86_64.zip"
-          Compress-Archive -Path (Join-Path $collect '*') -DestinationPath $pkg -Force
-          npx tauri signer sign $pkg
-          Write-Output "self-update package: $pkg"
-          # 自更新包索引条目：release 作业靠 update-package-fragment-*.json 合并
-          # updates.json，缺这一步则该平台在索引里没有条目、自更新选不到包。
-          $urlBase = "${{ github.server_url }}/${{ github.repository }}/releases/download/$env:RELEASE_TAG"
-          $sig = (Get-Content -Path "$pkg.sig" -Raw).Trim()
-          $fragment = @{ "windows-x86_64" = @{ url = "$urlBase/$pkg"; signature = $sig; strategy = "dir" } }
-          $json = $fragment | ConvertTo-Json -Compress -Depth 10
-          Set-Content -Path "update-package-fragment-windows-x86_64.json" -Value $json
-          Write-Output "Fragment: $json"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-windows-x64
-          path: |
-            qomicex-update-*.zip
-            qomicex-update-*.zip.sig
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-fragment-${{ github.job }}
-          path: update-package-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-fragment-${{ github.job }}
-          path: update-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: qomicex-launcher-windows-x64
-          path: |
-            src-tauri/target/release/bundle/**/*.exe
-            src-tauri/target/release/bundle/**/*.exe.sig
-
-  windows-arm64:
-    if: |
-      github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' &&
-        (github.event.inputs.buildPlatform == 'windows' || github.event.inputs.buildPlatform == 'all' ||
-         github.event.inputs.buildPlatform == 'all+loongarch64') &&
-        (github.event.inputs.windowsArch == 'both' || github.event.inputs.windowsArch == 'arm64'))
-    # 与 quality-gate 并行：release 汇总时仍要求 gate 通过，坏产物不会发布
-    needs: [setup]
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          token: ${{ secrets.QOMICEX_PAT }}
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: aarch64-pc-windows-msvc }
-      # rust-toolchain.toml 钉住 1.95.0，dtolnay 动作只把 target 装进 `stable`；
-      # cargo 在仓库目录内解析到被钉住的 1.95.0，交叉 target 缺失 → E0463 can't find crate for `core`。
-      # rustup target add 不带 --toolchain 时按 rust-toolchain.toml 解析，正好装进 1.95.0。
-      - name: Install cross target for pinned toolchain
-        run: rustup target add aarch64-pc-windows-msvc
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          sccache: 'true'
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7.0.0
-        with: { node-version: '22', cache: pnpm }
-      - run: node scripts/bump-version.mjs "${{ needs.setup.outputs.version }}"
-        shell: pwsh
-      - name: Setup connector build
-        id: connector
-        uses: ./.github/actions/setup-connector-build
-        with:
-          pat: ${{ secrets.QOMICEX_PAT }}
-      # tauri 打包工具（nsis-3.11.zip / nsis_tauri_utils.dll）每次 release 都重下，
-      # 缓存这个目录省掉下载与解压。
-      - uses: actions/cache@v4
-        with:
-          path: ~\AppData\Local\tauri
-          key: tauri-bundler-${{ runner.os }}
-      # link.exe 是单线程的，链接是 Windows 这一段的固定大头。rust-lld 不在 PATH 上，
-      # 它在 <sysroot>/lib/rustlib/<host>/bin/；host 必须是宿主三元组——ARM64 作业在
-      # x64 runner 上交叉编译，可执行的 rust-lld 在 x64 目录下（lld 本身能跨架构链接）。
-      # 找不到再退回 VS 的 lld-link.exe。末尾显式 exit 0：残留的 $LASTEXITCODE 非零
-      # 会让 pwsh 步骤整体失败。
-      - name: Prefer rust-lld
-        shell: pwsh
-        run: |
-          $sysroot = (rustc --print sysroot)
-          $hostTriple = ((rustc -vV) | Where-Object { $_ -like 'host: *' }) -replace '^host:\s*', ''
-          $candidates = @(
-            (Join-Path $sysroot "lib/rustlib/$hostTriple/bin/rust-lld.exe"),
-            "C:\Program Files\LLVM\bin\lld-link.exe"
-          )
-          $lld = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-          if ($lld) {
-            "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Output "linker: $lld"
-          } else {
-            Write-Output "::warning::未找到 rust-lld / lld-link，退回 link.exe"
-          }
-          exit 0
-      # src-tauri 用 include_bytes! 把下面阶段的 backend.exe / Packet.dll / wintun.dll
-      # / updater.exe 编进主程序，而后端这时还没编完。先放空占位文件，让 src-tauri 的
-      # 依赖树并行编起来；真实产物替换后由 cargo clean -p 强制重编这一个 crate。
-      - name: Prepare binary placeholders
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
-          foreach ($name in @("backend.exe", "Packet.dll", "wintun.dll", "updater.exe")) {
-            New-Item -ItemType File -Force "src-tauri/binaries/$name" | Out-Null
-          }
-      # backend 与 src-tauri 是独立 target 目录，可以并行编译；tauri build 之后仍会
-      # 调 cargo，只有 launcher 需要重编（见 Stage backend binary 末尾的 clean）。
-      - name: Build Rust backend
-        shell: pwsh
-        env:
-          PROTOC: ${{ steps.connector.outputs.protoc-path }}
-          VC_LTL: ""
-          YY_THUNKS: ""
-        run: |
-          $target = "aarch64-pc-windows-msvc"
-          $tauriLog = Join-Path $env:RUNNER_TEMP "tauri-cargo-build.log"
-          $tauriJob = Start-Process -FilePath "cargo" -NoNewWindow -PassThru -ArgumentList @(
-            "build", "--release", "--manifest-path", "src-tauri/Cargo.toml",
-            "--target", $target, "-j", "2"
-          ) -RedirectStandardOutput $tauriLog -RedirectStandardError "$tauriLog.err"
-
-          $features = @()
-          if ("${{ needs.setup.outputs.licenseRequired }}" -eq "true") { $features = @("--features", "license-required") }
-          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target $target @features
-          if ($LASTEXITCODE -ne 0) { throw "backend build failed" }
-
-          $tauriJob.WaitForExit()
-          if ($tauriJob.ExitCode -ne 0) {
-            Get-Content -Path $tauriLog -Tail 40
-            Get-Content -Path "$tauriLog.err" -Tail 40
-            throw "src-tauri cargo build failed: $($tauriJob.ExitCode)"
-          }
-      - name: Stage backend binary
-        shell: pwsh
-        run: |
-          # binaries/ 被 gitignore，CI checkout 后不存在，需先创建
-          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
-          Move-Item -Force src-backend/qomicex-backend/target/aarch64-pc-windows-msvc/release/qomicex-backend.exe src-tauri/binaries/backend.exe
-          # Packet.dll: ARM64 进程必须用 ARM64 版（x64 版加载失败 0xC0000135）
-          Copy-Item -Force qomicex-connector-rust/easytier/third_party/arm64/Packet.dll src-tauri/binaries/Packet.dll
-          # wintun.dll: easytier TUN 模式（管理员运行）动态加载，ARM64 版
-          Copy-Item -Force qomicex-connector-rust/easytier/third_party/arm64/wintun.dll src-tauri/binaries/wintun.dll
-          # 自更新器（Qomicex.Updater submodule）：include_bytes 嵌入主程序
-          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml --target aarch64-pc-windows-msvc
-          Copy-Item -Force Qomicex.Updater/target/aarch64-pc-windows-msvc/release/qomicex-updater.exe src-tauri/binaries/updater.exe
-          # 占位文件已被真实产物替换：清掉 launcher 的产物，确保 tauri build 重新
-          # include_bytes（只有这一个 crate 重编，其余依赖复用并行编译的结果）。
-          cargo clean --release --target aarch64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p qomicex-launcher
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @qomicex/plugin-ui build
-      - run: pnpm exec tauri build --bundles nsis --target aarch64-pc-windows-msvc
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Generate update manifest fragment
-        shell: pwsh
-        run: |
-          $version = "${{ needs.setup.outputs.displayVersion }}"
-          # 断言主程序是在真实二进制就位之后重编的：占位文件方案若没触发重编，
-          # exe 的修改时间会早于 backend.exe，产物里就是空后端。
-          $exe = Get-Item "src-tauri/target/aarch64-pc-windows-msvc/release/Qomicex Launcher.exe"
-          $be = Get-Item "src-tauri/binaries/backend.exe"
-          if ($exe.LastWriteTime -lt $be.LastWriteTime) { throw "主程序比后端旧（$($exe.LastWriteTime) < $($be.LastWriteTime)），include_bytes 未取到真实产物" }
-          Write-Output "=== Bundle dir contents ==="
-          $bundleDir = "src-tauri/target/aarch64-pc-windows-msvc/release/bundle"
-          Get-ChildItem -Recurse -Path $bundleDir | Select-Object FullName
-          # createUpdaterArtifacts 产出 setup.exe.sig；从 sig 反推安装包名
-          $sigFile = Get-ChildItem -Path $bundleDir -Recurse -Filter "*.exe.sig" | Select-Object -First 1
-          $platform = "windows-aarch64"
-          if ($sigFile) {
-            $exeName = $sigFile.Name -replace '\.sig$',''
-            $signature = (Get-Content -Path $sigFile.FullName -Raw).Trim()
-            $url = "${{ github.server_url }}/${{ github.repository }}/releases/download/$version/$exeName"
-            $fragment = @{ $platform = @{ url = $url; signature = $signature } }
-          } else {
-            Write-Warning "No .exe.sig found (TAURI_SIGNING_PRIVATE_KEY missing?); emitting unsigned fragment"
-            $exe = Get-ChildItem -Path $bundleDir -Recurse -Filter "*.exe" | Where-Object { $_.Name -notmatch "uninst" } | Select-Object -First 1
-            if (-not $exe) { throw "No installer found" }
-            $url = "${{ github.server_url }}/${{ github.repository }}/releases/download/$version/$($exe.Name)"
-            $fragment = @{ $platform = @{ url = $url } }
-          }
-          $json = $fragment | ConvertTo-Json -Compress -Depth 10
-          Set-Content -Path "update-fragment-$platform.json" -Value $json
-          Write-Output "Fragment: $json"
-      - name: Generate self-update package (windows-aarch64)
-        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # 走 step env 而非 run 体插值：workflow_dispatch 的版本输入会经
-          # needs.setup.outputs.version 流到这里，run 体里的 ${{ }} 是文本拼接，
-          # 构造的版本文本会在持有签名私钥的步骤里被执行。
-          RELEASE_TAG: ${{ needs.setup.outputs.displayVersion }}
-        run: |
-          $setup = Get-ChildItem -Path "src-tauri/target/aarch64-pc-windows-msvc/release/bundle" -Recurse -Filter "*setup.exe" | Where-Object { $_.Name -notmatch "uninst" } | Select-Object -First 1
-          if (-not $setup) { throw "No NSIS setup.exe found" }
-          if (-not $setup) { throw "No NSIS setup.exe found" }
-          $collect = Join-Path $env:RUNNER_TEMP "qomicex-install-collect"
-          New-Item -ItemType Directory -Force $collect | Out-Null
-          $log = Join-Path $env:RUNNER_TEMP "nsis-install.log"
-          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S", "/D=$collect" -Wait -PassThru -RedirectStandardError $log
-          if ($p.ExitCode -ne 0) { Get-Content $log; throw "NSIS silent install failed: $($p.ExitCode)" }
-          if (-not (Test-Path (Join-Path $collect "Qomicex Launcher.exe"))) { throw "NSIS silent install produced no launcher exe" }
-          $pkg = "qomicex-update-windows-aarch64.zip"
-          Compress-Archive -Path (Join-Path $collect '*') -DestinationPath $pkg -Force
-          npx tauri signer sign $pkg
-          Write-Output "self-update package: $pkg"
-          # 自更新包索引条目：release 作业靠 update-package-fragment-*.json 合并
-          # updates.json，缺这一步则该平台在索引里没有条目、自更新选不到包。
-          $urlBase = "${{ github.server_url }}/${{ github.repository }}/releases/download/$env:RELEASE_TAG"
-          $sig = (Get-Content -Path "$pkg.sig" -Raw).Trim()
-          $fragment = @{ "windows-aarch64" = @{ url = "$urlBase/$pkg"; signature = $sig; strategy = "dir" } }
-          $json = $fragment | ConvertTo-Json -Compress -Depth 10
-          Set-Content -Path "update-package-fragment-windows-aarch64.json" -Value $json
-          Write-Output "Fragment: $json"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-windows-arm64
-          path: |
-            qomicex-update-*.zip
-            qomicex-update-*.zip.sig
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-fragment-${{ github.job }}
-          path: update-package-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-fragment-${{ github.job }}
-          path: update-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: qomicex-launcher-windows-arm64
-          path: |
-            src-tauri/target/aarch64-pc-windows-msvc/release/bundle/**/*.exe
-            src-tauri/target/aarch64-pc-windows-msvc/release/bundle/**/*.exe.sig
-
-  linux-x64:
-    if: |
-      github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' &&
-        (github.event.inputs.buildPlatform == 'linux' || github.event.inputs.buildPlatform == 'all' ||
-         github.event.inputs.buildPlatform == 'all+loongarch64') &&
-        (github.event.inputs.linuxArch == 'both' || github.event.inputs.linuxArch == 'x64'))
-    # 与 quality-gate 并行：release 汇总时仍要求 gate 通过，坏产物不会发布
-    needs: [setup]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          token: ${{ secrets.QOMICEX_PAT }}
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: x86_64-unknown-linux-gnu }
-      - uses: ./.github/actions/setup-rust-cache
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7.0.0
-        with: { node-version: '22', cache: pnpm }
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm cpio xdg-utils libglib2.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
-      - run: node scripts/bump-version.mjs "${{ needs.setup.outputs.version }}"
-      - name: Setup connector build
-        id: connector
-        uses: ./.github/actions/setup-connector-build
-        with:
-          pat: ${{ secrets.QOMICEX_PAT }}
-      - name: Build Rust backend
-        env:
-          PROTOC: ${{ steps.connector.outputs.protoc-path }}
-          VC_LTL: ""
-          YY_THUNKS: ""
-        run: |
-          FEATURES=""
-          if [ "${{ needs.setup.outputs.licenseRequired }}" = "true" ]; then FEATURES="--features license-required"; fi
-          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target x86_64-unknown-linux-gnu $FEATURES
-      - name: Stage backend binary
-        run: |
-          # binaries/ 被 gitignore，CI checkout 后不存在，需先创建
-          mkdir -p src-tauri/binaries
-          mv src-backend/qomicex-backend/target/x86_64-unknown-linux-gnu/release/qomicex-backend src-tauri/binaries/backend
-          # 自更新器（Qomicex.Updater submodule）：include_bytes 嵌入主程序
-          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml
-          cp Qomicex.Updater/target/release/qomicex-updater src-tauri/binaries/updater
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @qomicex/plugin-ui build
-      - name: Build bundles (retry on transient network errors)
-        env:
-          LINUX_BUNDLES_INPUT: ${{ github.event.inputs.linuxBundles }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          BUNDLES="${LINUX_BUNDLES_INPUT:-appimage,deb,rpm}"
-          # workflow_dispatch 输入经 API 可绕过 choices 白名单，必须经 step env
-          # 传入并校验 token，直接 run 体插值会把输入当 shell 代码执行
-          IFS=',' read -ra BUNDLE_TOKENS <<< "$BUNDLES"
-          for token in "${BUNDLE_TOKENS[@]}"; do
-            case "$token" in
-              appimage | deb | rpm) ;;
-              *) echo "::error::invalid linuxBundles token: $token"; exit 1 ;;
-            esac
-          done
-          OK=0
-          for i in 1 2 3; do
-            if pnpm exec tauri build --bundles "${BUNDLES:-appimage,deb,rpm}"; then
-              OK=1
-              break
-            fi
-            echo "::warning::Bundle attempt $i failed, retrying in 15s (likely transient network reset)..."
-            sleep 15
-          done
-          if [ "$OK" -ne 1 ]; then exit 1; fi
-      # #202：捆绑的 libwayland-* 遮蔽宿主 Mesa 依赖，较新 Wayland 主机上
-      # EGL 初始化失败中止；移除后重新打包并重签，后续步骤基于新产物
-      - name: Strip bundled Wayland libs from AppImage
-        env:
-          LINUX_BUNDLES_INPUT: ${{ github.event.inputs.linuxBundles }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          BUNDLES="${LINUX_BUNDLES_INPUT:-appimage,deb,rpm}"
-          # workflow_dispatch 输入经 API 可绕过 choices 白名单，必须经 step env
-          # 传入并校验 token，直接 run 体插值会把输入当 shell 代码执行
-          IFS=',' read -ra BUNDLE_TOKENS <<< "$BUNDLES"
-          for token in "${BUNDLE_TOKENS[@]}"; do
-            case "$token" in
-              appimage | deb | rpm) ;;
-              *) echo "::error::invalid linuxBundles token: $token"; exit 1 ;;
-            esac
-          done
-          case ",$BUNDLES," in
-            *,appimage,*)
-              found=0
-              for f in src-tauri/target/release/bundle/appimage/*.AppImage; do
-                [ -e "$f" ] || continue
-                found=1
-                bash scripts/linux/fix-appimage.sh "$f" x86_64
-              done
-              if [ "$found" -ne 1 ]; then echo "::warning::appimage selected but no AppImage bundle found"; fi
-              ;;
-            *) echo "BUNDLES does not include appimage; skipping Wayland strip" ;;
-          esac
-      - name: Generate update manifest fragment
-        run: |
-          VERSION="${{ needs.setup.outputs.displayVersion }}"
-          BUNDLE_DIR="src-tauri/target/release/bundle"
-          echo "=== Bundle dir contents ==="
-          find "$BUNDLE_DIR" -type f | head -30
-          PLATFORM="linux-x86_64"
-          # createUpdaterArtifacts 产出 AppImage.sig；从 sig 反推资产名
-          SIG_FILE=$(find "$BUNDLE_DIR" -name "*.AppImage.sig" 2>/dev/null | head -1)
-          if [ -n "$SIG_FILE" ]; then
-            ASSET_NAME=$(basename "${SIG_FILE%.sig}")
-            URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$VERSION/$ASSET_NAME"
-            SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
-            echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
-          else
-            echo "::warning::No .AppImage.sig found; emitting unsigned fragment"
-            BUNDLE=$(find "$BUNDLE_DIR" -name '*.AppImage' 2>/dev/null | head -1)
-            if [ -z "$BUNDLE" ]; then BUNDLE=$(find "$BUNDLE_DIR" -name '*.deb' 2>/dev/null | head -1); fi
-            if [ -z "$BUNDLE" ]; then BUNDLE=$(find "$BUNDLE_DIR" -name '*.rpm' 2>/dev/null | head -1); fi
-            if [ -z "$BUNDLE" ]; then echo "ERROR: No bundle found"; exit 1; fi
-            ASSET_NAME=$(basename "$BUNDLE")
-            URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$VERSION/$ASSET_NAME"
-            echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
-          fi
-          cat "update-fragment-$PLATFORM.json"
-      - name: Generate self-update packages (linux-x86_64)
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          LINUX_BUNDLES_INPUT: ${{ github.event.inputs.linuxBundles }}
-        run: |
-          VERSION="${{ needs.setup.outputs.version }}"
-          BUNDLE_DIR="src-tauri/target/release/bundle"
-          URL_BASE="${{ github.server_url }}/${{ github.repository }}/releases/download/$VERSION"
-
-          # 选了却不存在的格式要报错，没选的才允许缺失：前者是构建异常，
-          # 静默跳过会让该通道的用户收不到更新且没有失败信号。
-          # 这里再归一化一次（去空格、转小写）：Build bundles 步骤会拒绝这类非
-          # 法 token，但本步骤不应依赖上游的校验顺序。
-          BUNDLES="${LINUX_BUNDLES_INPUT:-appimage,deb,rpm}"
-          BUNDLES="${BUNDLES// /}"
-          BUNDLES="${BUNDLES,,}"
-          has_bundle() { case ",$BUNDLES," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
-
-          # 托管 runner 每次的工作区都是干净的，这里清掉的只是本步骤自身可能留下
-          # 的旧片段；跨 attempt 的残留由 release 汇总作业的 artifact 合并处理。
-          rm -f update-package-fragment-*.json
-
-          # AppImage 包：zip 内放 AppImage 本体（updater appimage 策略整文件替换）
-          APPIMAGE=$(find "$BUNDLE_DIR" -name '*.AppImage' | head -1)
-          if [ -n "$APPIMAGE" ]; then
-            PKG_APP="qomicex-update-linux-x86_64-appimage.zip"
-            rm -f "$PKG_APP" "$PKG_APP.sig"
-            zip -j "$PKG_APP" "$APPIMAGE"
-            npx tauri signer sign "$PKG_APP"
-            echo "{\"linux-x86_64-appimage\":{\"url\":\"$URL_BASE/$PKG_APP\",\"signature\":\"$(tr -d '\n' < "$PKG_APP.sig")\",\"strategy\":\"appimage\"}}" > "update-package-fragment-linux-x86_64-appimage.json"
-          elif has_bundle appimage; then
-            echo "::error::linuxBundles 包含 appimage，但 bundle 目录里没有 AppImage"
-            exit 1
-          else
-            echo "::warning::AppImage 未在选择中，跳过 linux-x86_64-appimage 自更新包"
-          fi
-
-          # system 包：安装后的 / 相对布局。deb 与 rpm 装到同一套路径（两者包内
-          # 路径一致），故 linuxBundles 只选 rpm 时从 rpm 负载解出同样布局，避免
-          # RPM 安装用户拿不到自更新包。
-          DEB=$(find "$BUNDLE_DIR" -name '*.deb' | head -1)
-          RPM=$(find "$BUNDLE_DIR" -name '*.rpm' | head -1)
-          STAGING=""
-          if [ -n "$DEB" ]; then
-            STAGING=$(mktemp -d)
-            dpkg-deb -x "$DEB" "$STAGING"
-          elif [ -n "$RPM" ]; then
-            STAGING=$(mktemp -d)
-            (cd "$STAGING" && rpm2cpio "$RPM" | cpio -idm --quiet)
-            # 默认 shell 是 bash -e 且没有 pipefail：rpm2cpio 失败时 cpio 读到空
-            # 输入仍可能返回 0。空目录会被打成一个空的自更新包，客户端用它覆盖
-            # 安装会损坏程序，故断言解出了内容。
-            # 不写死文件名：tauri 按 mainBinaryName（"Qomicex Launcher"，含空格）
-            # 安装二进制，只有 loong64 的自行组包用 qomicex-launcher。
-            if [ -z "$(find "$STAGING/usr" -type f -print -quit 2>/dev/null)" ]; then
-              echo "::error::从 rpm 解包后 usr/ 为空，拒绝生成自更新包"
-              exit 1
-            fi
-          fi
-          if [ -n "$STAGING" ]; then
-            PKG_SYS="qomicex-update-linux-x86_64-system.zip"
-            rm -f "$PKG_SYS" "$PKG_SYS.sig"
-            (cd "$STAGING" && zip -qr "$OLDPWD/$PKG_SYS" .)
-            npx tauri signer sign "$PKG_SYS"
-            rm -rf "$STAGING"
-            echo "{\"linux-x86_64-system\":{\"url\":\"$URL_BASE/$PKG_SYS\",\"signature\":\"$(tr -d '\n' < "$PKG_SYS.sig")\",\"strategy\":\"system\"}}" > "update-package-fragment-linux-x86_64-system.json"
-          elif has_bundle deb || has_bundle rpm; then
-            echo "::error::linuxBundles 包含 deb/rpm，但 bundle 目录里两者都没有"
-            exit 1
-          else
-            echo "::warning::deb/rpm 未在选择中，跳过 linux-x86_64-system 自更新包"
-          fi
-          cat update-package-fragment-*.json 2>/dev/null || echo "::warning::本次未产出自更新包"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-linux-x64
-          path: |
-            qomicex-update-*.zip
-            qomicex-update-*.zip.sig
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-fragment-${{ github.job }}
-          path: update-package-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-fragment-${{ github.job }}
-          path: update-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: qomicex-launcher-linux-x64
-          path: |
-            src-tauri/target/release/bundle/**/*.AppImage
-            src-tauri/target/release/bundle/**/*.AppImage.sig
-            src-tauri/target/release/bundle/**/*.deb
-            src-tauri/target/release/bundle/**/*.rpm
-
-  linux-arm64:
-    if: |
-      github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' &&
-        (github.event.inputs.buildPlatform == 'linux' || github.event.inputs.buildPlatform == 'all' ||
-         github.event.inputs.buildPlatform == 'all+loongarch64') &&
-        (github.event.inputs.linuxArch == 'both' || github.event.inputs.linuxArch == 'arm64'))
-    # 与 quality-gate 并行：release 汇总时仍要求 gate 通过，坏产物不会发布
-    needs: [setup]
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          token: ${{ secrets.QOMICEX_PAT }}
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: aarch64-unknown-linux-gnu }
-      - uses: ./.github/actions/setup-rust-cache
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7.0.0
-        with: { node-version: '22', cache: pnpm }
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm cpio xdg-utils libglib2.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
-      - run: node scripts/bump-version.mjs "${{ needs.setup.outputs.version }}"
-      - name: Setup connector build
-        id: connector
-        uses: ./.github/actions/setup-connector-build
-        with:
-          pat: ${{ secrets.QOMICEX_PAT }}
-      - name: Build Rust backend
-        env:
-          PROTOC: ${{ steps.connector.outputs.protoc-path }}
-          VC_LTL: ""
-          YY_THUNKS: ""
-        run: |
-          FEATURES=""
-          if [ "${{ needs.setup.outputs.licenseRequired }}" = "true" ]; then FEATURES="--features license-required"; fi
-          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target aarch64-unknown-linux-gnu $FEATURES
-      - name: Stage backend binary
-        run: |
-          # binaries/ 被 gitignore，CI checkout 后不存在，需先创建
-          mkdir -p src-tauri/binaries
-          mv src-backend/qomicex-backend/target/aarch64-unknown-linux-gnu/release/qomicex-backend src-tauri/binaries/backend
-          # 自更新器（Qomicex.Updater submodule）：include_bytes 嵌入主程序
-          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml
-          cp Qomicex.Updater/target/release/qomicex-updater src-tauri/binaries/updater
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @qomicex/plugin-ui build
-      - name: Build bundles (retry on transient network errors)
-        env:
-          LINUX_BUNDLES_INPUT: ${{ github.event.inputs.linuxBundles }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          BUNDLES="${LINUX_BUNDLES_INPUT:-appimage,deb,rpm}"
-          # workflow_dispatch 输入经 API 可绕过 choices 白名单，必须经 step env
-          # 传入并校验 token，直接 run 体插值会把输入当 shell 代码执行
-          IFS=',' read -ra BUNDLE_TOKENS <<< "$BUNDLES"
-          for token in "${BUNDLE_TOKENS[@]}"; do
-            case "$token" in
-              appimage | deb | rpm) ;;
-              *) echo "::error::invalid linuxBundles token: $token"; exit 1 ;;
-            esac
-          done
-          OK=0
-          for i in 1 2 3; do
-            if pnpm exec tauri build --bundles "${BUNDLES:-appimage,deb,rpm}"; then
-              OK=1
-              break
-            fi
-            echo "::warning::Bundle attempt $i failed, retrying in 15s (likely transient network reset)..."
-            sleep 15
-          done
-          if [ "$OK" -ne 1 ]; then exit 1; fi
-      # #202：捆绑的 libwayland-* 遮蔽宿主 Mesa 依赖，较新 Wayland 主机上
-      # EGL 初始化失败中止；移除后重新打包并重签，后续步骤基于新产物
-      - name: Strip bundled Wayland libs from AppImage
-        env:
-          LINUX_BUNDLES_INPUT: ${{ github.event.inputs.linuxBundles }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          BUNDLES="${LINUX_BUNDLES_INPUT:-appimage,deb,rpm}"
-          # workflow_dispatch 输入经 API 可绕过 choices 白名单，必须经 step env
-          # 传入并校验 token，直接 run 体插值会把输入当 shell 代码执行
-          IFS=',' read -ra BUNDLE_TOKENS <<< "$BUNDLES"
-          for token in "${BUNDLE_TOKENS[@]}"; do
-            case "$token" in
-              appimage | deb | rpm) ;;
-              *) echo "::error::invalid linuxBundles token: $token"; exit 1 ;;
-            esac
-          done
-          case ",$BUNDLES," in
-            *,appimage,*)
-              found=0
-              for f in src-tauri/target/release/bundle/appimage/*.AppImage; do
-                [ -e "$f" ] || continue
-                found=1
-                bash scripts/linux/fix-appimage.sh "$f" aarch64
-              done
-              if [ "$found" -ne 1 ]; then echo "::warning::appimage selected but no AppImage bundle found"; fi
-              ;;
-            *) echo "BUNDLES does not include appimage; skipping Wayland strip" ;;
-          esac
-      - name: Generate update manifest fragment
-        run: |
-          VERSION="${{ needs.setup.outputs.displayVersion }}"
-          BUNDLE_DIR="src-tauri/target/release/bundle"
-          echo "=== Bundle dir contents ==="
-          find "$BUNDLE_DIR" -type f | head -30
-          PLATFORM="linux-aarch64"
-          # createUpdaterArtifacts 产出 AppImage.sig；从 sig 反推资产名
-          SIG_FILE=$(find "$BUNDLE_DIR" -name "*.AppImage.sig" 2>/dev/null | head -1)
-          if [ -n "$SIG_FILE" ]; then
-            ASSET_NAME=$(basename "${SIG_FILE%.sig}")
-            URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$VERSION/$ASSET_NAME"
-            SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
-            echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
-          else
-            echo "::warning::No .AppImage.sig found; emitting unsigned fragment"
-            BUNDLE=$(find "$BUNDLE_DIR" -name '*.AppImage' 2>/dev/null | head -1)
-            if [ -z "$BUNDLE" ]; then BUNDLE=$(find "$BUNDLE_DIR" -name '*.deb' 2>/dev/null | head -1); fi
-            if [ -z "$BUNDLE" ]; then BUNDLE=$(find "$BUNDLE_DIR" -name '*.rpm' 2>/dev/null | head -1); fi
-            if [ -z "$BUNDLE" ]; then echo "ERROR: No bundle found"; exit 1; fi
-            ASSET_NAME=$(basename "$BUNDLE")
-            URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$VERSION/$ASSET_NAME"
-            echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
-          fi
-          cat "update-fragment-$PLATFORM.json"
-      - name: Generate self-update packages (linux-aarch64)
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # 走 step env 而非 run 体插值：workflow_dispatch 的版本输入会经
-          # needs.setup.outputs.version 流到这里，run 体里的 ${{ }} 是文本拼接，
-          # 构造的版本文本会在持有签名私钥的步骤里被执行。
-          RELEASE_TAG: ${{ needs.setup.outputs.displayVersion }}
-          LINUX_BUNDLES_INPUT: ${{ github.event.inputs.linuxBundles }}
-        run: |
-          BUNDLE_DIR="src-tauri/target/release/bundle"
-          # 下载 URL 必须用带 v 前缀的 displayVersion：release 作业按
-          # needs.setup.outputs.displayVersion 建 tag，用不带 v 的 version 会 404。
-          URL_BASE="${{ github.server_url }}/${{ github.repository }}/releases/download/$RELEASE_TAG"
-
-          # 选了却不存在的格式要报错，没选的才允许缺失：前者是构建异常，
-          # 静默跳过会让该通道的用户收不到更新且没有失败信号。
-          # 这里再归一化一次（去空格、转小写）：Build bundles 步骤会拒绝这类非
-          # 法 token，但本步骤不应依赖上游的校验顺序。
-          BUNDLES="${LINUX_BUNDLES_INPUT:-appimage,deb,rpm}"
-          BUNDLES="${BUNDLES// /}"
-          BUNDLES="${BUNDLES,,}"
-          has_bundle() { case ",$BUNDLES," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
-
-          # 托管 runner 每次的工作区都是干净的，这里清掉的只是本步骤自身可能留下
-          # 的旧片段；跨 attempt 的残留由 release 汇总作业的 artifact 合并处理。
-          rm -f update-package-fragment-*.json
-
-          # AppImage 包：zip 内放 AppImage 本体（updater appimage 策略整文件替换）。
-          APPIMAGE=$(find "$BUNDLE_DIR" -name '*.AppImage' | head -1)
-          if [ -n "$APPIMAGE" ]; then
-            PKG_APP="qomicex-update-linux-aarch64-appimage.zip"
-            rm -f "$PKG_APP" "$PKG_APP.sig"
-            zip -j "$PKG_APP" "$APPIMAGE"
-            npx tauri signer sign "$PKG_APP"
-            echo "{\"linux-aarch64-appimage\":{\"url\":\"$URL_BASE/$PKG_APP\",\"signature\":\"$(tr -d '\n' < "$PKG_APP.sig")\",\"strategy\":\"appimage\"}}" > "update-package-fragment-linux-aarch64-appimage.json"
-          elif has_bundle appimage; then
-            echo "::error::linuxBundles 包含 appimage，但 bundle 目录里没有 AppImage"
-            exit 1
-          else
-            echo "::warning::AppImage 未在选择中，跳过 linux-aarch64-appimage 自更新包"
-          fi
-
-          # system 包：安装后的 / 相对布局。deb 与 rpm 装到同一套路径（两者包内
-          # 路径一致），故 linuxBundles 只选 rpm 时从 rpm 负载解出同样布局，避免
-          # RPM 安装用户拿不到自更新包。
-          DEB=$(find "$BUNDLE_DIR" -name '*.deb' | head -1)
-          RPM=$(find "$BUNDLE_DIR" -name '*.rpm' | head -1)
-          STAGING=""
-          if [ -n "$DEB" ]; then
-            STAGING=$(mktemp -d)
-            dpkg-deb -x "$DEB" "$STAGING"
-          elif [ -n "$RPM" ]; then
-            STAGING=$(mktemp -d)
-            (cd "$STAGING" && rpm2cpio "$RPM" | cpio -idm --quiet)
-            # 默认 shell 是 bash -e 且没有 pipefail：rpm2cpio 失败时 cpio 读到空
-            # 输入仍可能返回 0。空目录会被打成一个空的自更新包，客户端用它覆盖
-            # 安装会损坏程序，故断言解出了内容。
-            # 不写死文件名：tauri 按 mainBinaryName（"Qomicex Launcher"，含空格）
-            # 安装二进制，只有 loong64 的自行组包用 qomicex-launcher。
-            if [ -z "$(find "$STAGING/usr" -type f -print -quit 2>/dev/null)" ]; then
-              echo "::error::从 rpm 解包后 usr/ 为空，拒绝生成自更新包"
-              exit 1
-            fi
-          fi
-          if [ -n "$STAGING" ]; then
-            PKG_SYS="qomicex-update-linux-aarch64-system.zip"
-            rm -f "$PKG_SYS" "$PKG_SYS.sig"
-            (cd "$STAGING" && zip -qr "$OLDPWD/$PKG_SYS" .)
-            npx tauri signer sign "$PKG_SYS"
-            rm -rf "$STAGING"
-            echo "{\"linux-aarch64-system\":{\"url\":\"$URL_BASE/$PKG_SYS\",\"signature\":\"$(tr -d '\n' < "$PKG_SYS.sig")\",\"strategy\":\"system\"}}" > "update-package-fragment-linux-aarch64-system.json"
-          elif has_bundle deb || has_bundle rpm; then
-            echo "::error::linuxBundles 包含 deb/rpm，但 bundle 目录里两者都没有"
-            exit 1
-          else
-            echo "::warning::deb/rpm 未在选择中，跳过 linux-aarch64-system 自更新包"
-          fi
-          cat update-package-fragment-*.json 2>/dev/null || echo "::warning::no self-update package produced for this bundle selection"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-linux-arm64
-          path: |
-            qomicex-update-*.zip
-            qomicex-update-*.zip.sig
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-fragment-${{ github.job }}
-          path: update-package-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-fragment-${{ github.job }}
-          path: update-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: qomicex-launcher-linux-arm64
-          path: |
-            src-tauri/target/release/bundle/**/*.AppImage
-            src-tauri/target/release/bundle/**/*.AppImage.sig
-            src-tauri/target/release/bundle/**/*.deb
-            src-tauri/target/release/bundle/**/*.rpm
-
-  loongarch64:
-    if: |
-      github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' &&
-        (github.event.inputs.buildPlatform == 'loongarch64' ||
-         github.event.inputs.buildPlatform == 'all+loongarch64'))
-    # 与 quality-gate 并行：release 汇总时仍要求 gate 通过，坏产物不会发布
-    needs: [setup]
-    runs-on: ubuntu-24.04
-    # 交叉编译不模拟目标架构，正常应在原生作业量级内完成；设上限只用于
-    # 拦截 sysroot 下载卡死或 cargo 挂起，避免拖住依赖它的 release。
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          token: ${{ secrets.QOMICEX_PAT }}
-      # rust-toolchain.toml 钉住 1.95.0，dtolnay 动作只把 target 装进 stable；
-      # cargo 在仓库目录内解析到被钉住的链，交叉 target 缺失会报 E0463。
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install cross target for pinned toolchain
-        run: rustup target add loongarch64-unknown-linux-gnu
-      - uses: ./.github/actions/setup-rust-cache
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7.0.0
-        with: { node-version: '22', cache: pnpm }
-      # loong64 原生库（libwebkit2gtk-4.1-dev 等）没有 x86_64 版本，只能从
-      # loong64 源解包出 sysroot；源码级依赖用宿主 apt。
-      - name: Install host build dependencies
-        run: |
-          sudo apt-get update
-          # rpm：tauri build --bundles deb,rpm 需要 rpmbuild；宿主未装时会在
-          # 打包阶段才失败，白跑一遍交叉编译。与其余平台保持一致。
-          sudo apt-get install -y pkg-config protobuf-compiler libssl-dev libclang-dev \
-            rpm xdg-utils patchelf
-      - name: Fetch loong64 cross toolchain
-        env:
-          TOOLS_TAG: '20260912'
-          # 该 release 的 immutable 为 false，固定 tag 挡不住资产被替换，
-          # 而 xz -t 只验压缩流完整性、不验文件身份。这个编译器参与 tauri build，
-          # 而该步骤持有 TAURI_SIGNING_PRIVATE_KEY，被替换的编译器可在链接期
-          # 读走私钥。故把资产摘要钉在仓库里，解包前比对。
-          EXPECTED_SHA256: 'f600fa153b09d1a64143af2c05a633e09b1bdb6dd760919437ee6b2901126329'
-        run: |
-          # 官方 loong64/cross-tools（loong64 组织维护）。
-          # mainline 变体的 glibc 2.41 与 loong64 Debian trixie 的 libc6 2.41 一致
-          # （stable 变体为 2.38，低于宿主系统库，链接期会缺符号）。
-          URL="https://github.com/loong64/cross-tools/releases/download/${TOOLS_TAG}/x86_64-cross-tools-loongarch64-unknown-linux-gnu-mainline.tar.xz"
-          TARBALL="$RUNNER_TEMP/cross-tools.tar.xz"
-          # 整包重下，不用 -C - 续传：CI 实测续传拼出的文件让 dpkg-deb 报
-          # lzma Broken pipe（半截旧数据接新数据导致偏移错乱）。
-          rm -f "$TARBALL"
-          curl -fL --retry 8 --retry-delay 3 --retry-all-errors \
-            --speed-limit 1024 --speed-time 120 "$URL" -o "$TARBALL"
-          # 先验身份（摘要），再验完整性（xz -t）。两者不可互相替代。
-          ACTUAL=$(sha256sum "$TARBALL" | awk '{print $1}')
-          if [ "$ACTUAL" != "$EXPECTED_SHA256" ]; then
-            echo "工具链摘要不匹配，拒绝解包"
-            echo "  期望: $EXPECTED_SHA256"
-            echo "  实际: $ACTUAL"
-            exit 1
-          fi
-          echo "工具链摘要校验通过: $ACTUAL"
-          # 解包前先验魔数与完整性：只报「File format not recognized」看不出
-          # 拿到的到底是截断包、错误页还是代理返回的 HTML。
-          if ! xz -t "$TARBALL"; then
-            echo "工具链包异常，实际大小 $(stat -c%s "$TARBALL") 字节，前 32 字节："
-            head -c 32 "$TARBALL" | xxd || true
-            exit 1
-          fi
-          # 用 -xf 而非 -xJ：-J 强制走 xz 过滤器，而 cross-tools 的 tarball 需要
-          # tar 自动探测。实测同一文件 -xJ 报「无法识别文件格式」而 -xf 能解出。
-          sudo mkdir -p /opt/x-tools
-          sudo tar -xf "$TARBALL" -C /opt/x-tools
-          /opt/x-tools/loongarch64-unknown-linux-gnu/bin/loongarch64-unknown-linux-gnu-gcc --version
-      - name: Build loong64 sysroot
-        env:
-          TOOLS_DIR: /opt/x-tools
-          SYSROOT: ${{ runner.temp }}/loong64-sysroot
-        run: bash scripts/build-loong64-sysroot.sh
-      - name: Export cross-compile environment
-        run: |
-          SYSROOT_DIR="${{ runner.temp }}/loong64-sysroot"
-          # Rust 不读 LDFLAGS（那是 autotools 约定）：rustc 用
-          # CARGO_TARGET_<TRIPLE>_LINKER 直接调 gcc，gcc 再调 ld。上一轮把
-          # --sysroot 放进 LDFLAGS 因此完全没生效，链接仍报
-          #   cannot find /lib/loongarch64-linux-gnu/libc.so.6
-          # （glibc 的 libc.so 是 GNU ld script，内部引用绝对路径）。
-          # 改为包一层 gcc：真实编译器前面拼 --sysroot，让 gcc 把 ld script 里
-          # 的绝对路径重定位到 sysroot 内。只对链接生效，不影响头文件搜索
-          # （头文件路径已由 C_INCLUDE_PATH / pkg-config 单独指定）。
-          WRAP_DIR="$(mktemp -d)"
-          REAL_CC="/opt/x-tools/loongarch64-unknown-linux-gnu/bin/loongarch64-unknown-linux-gnu-gcc"
-          # 用 printf 而不是 heredoc：YAML 的 run: | 会给每行加缩进，
-          # 而 heredoc 的结束标记必须顶格，两者冲突。
-          printf '#!/bin/sh\nexec "%s" --sysroot="%s" "$@"\n' "$REAL_CC" "$SYSROOT_DIR" \
-            > "$WRAP_DIR/loongarch64-unknown-linux-gnu-gcc"
-          chmod +x "$WRAP_DIR/loongarch64-unknown-linux-gnu-gcc"
-          echo "$WRAP_DIR" >> "$GITHUB_PATH"
-          echo "CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_LINKER=loongarch64-unknown-linux-gnu-gcc" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_SYSROOT_DIR=$SYSROOT_DIR" >> "$GITHUB_ENV"
-          # 与 build-loong64-sysroot.sh 的 PKGCONFIG_DIRS 保持完全一致：
-          # 脚本按这三个目录校验 .pc 齐备，这里少一个就会出现「脚本校验通过、
-          # cargo 阶段却找不到」的分裂。
-          echo "PKG_CONFIG_LIBDIR=${{ runner.temp }}/loong64-sysroot/usr/lib/loongarch64-linux-gnu/pkgconfig:${{ runner.temp }}/loong64-sysroot/usr/share/pkgconfig:${{ runner.temp }}/loong64-sysroot/usr/lib/pkgconfig" >> "$GITHUB_ENV"
-          # 清空 PKG_CONFIG_PATH：否则 pkg-config 会回落到宿主
-          # /usr/lib/x86_64-linux-gnu/pkgconfig，把 amd64 库链进LoongArch 产物。
-          echo "PKG_CONFIG_PATH=" >> "$GITHUB_ENV"
-          echo "/opt/x-tools/loongarch64-unknown-linux-gnu/bin" >> "$GITHUB_PATH"
-          # Debian multiarch 下部分架构相关头只在 usr/include/<triple>/ 子目录，
-          # 而 pkg-config 只发 -I$sysroot/usr/include；缺这层 openssl-sys 等会失败。
-          # 注意用 Debian multiarch 元组（loongarch64-linux-gnu），不是 Rust/工具链
-          # 三元组（loongarch64-unknown-linux-gnu）——后者在该目录下不存在，
-          # sysroot 脚本末尾也按前者断言。
-          echo "C_INCLUDE_PATH=$SYSROOT_DIR/usr/include/loongarch64-linux-gnu" >> "$GITHUB_ENV"
-          # 补 glibc 传统布局目录，并放行共享库的未解析符号。
-          #
-          # 用 CARGO_TARGET_<TRIPLE>_RUSTFLAGS 而不是全局 RUSTFLAGS：后者会连
-          # 宿主侧的 build script 一起影响，把 loong64 的库目录塞进宿主链接。
-          # target 级变量会覆盖 config.toml 的 [build].rustflags，故
-          # reqwest_unstable 必须一并带上。
-          #
-          # --allow-shlib-undefined：sysroot 里的 libwebkit2gtk-4.1.so、
-          # libgdk-3.so 自身对 gstreamer / X11 / sqlite3 有未解析符号。这些是
-          # 它们的**运行时**依赖（在 .pc 的 Requires.private 里，pkg-config 的
-          # --libs 默认不展开），目标机上由发行版的对应 .so 提供。产物是动态
-          # 链接的可执行文件，这些符号本就该留给运行时，不该在链接期强制解析。
-          # 不加这个参数会报 2000+ 个 undefined reference。
-          echo "CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=--cfg reqwest_unstable -C link-arg=-Wl,--allow-shlib-undefined -L $SYSROOT_DIR/lib64 -L $SYSROOT_DIR/usr/lib64 -L $SYSROOT_DIR/usr/lib/loongarch64-linux-gnu -L $SYSROOT_DIR/lib/loongarch64-linux-gnu" >> "$GITHUB_ENV"
-      - run: node scripts/bump-version.mjs "${{ needs.setup.outputs.version }}"
-      - name: Setup connector build
-        id: connector
-        uses: ./.github/actions/setup-connector-build
-        with:
-          pat: ${{ secrets.QOMICEX_PAT }}
-      - name: Build Rust backend
-        env:
-          PROTOC: ${{ steps.connector.outputs.protoc-path }}
-          VC_LTL: ""
-          YY_THUNKS: ""
-        run: |
-          FEATURES=""
-          if [ "${{ needs.setup.outputs.licenseRequired }}" = "true" ]; then FEATURES="--features license-required"; fi
-          # protoc 产出的是与目标架构无关的描述符，用宿主 x86_64 的即可
-          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml \
-            --target loongarch64-unknown-linux-gnu $FEATURES
-      - name: Stage backend binary
-        run: |
-          # binaries/ 被 gitignore，CI checkout 后不存在，需先创建
-          mkdir -p src-tauri/binaries
-          mv src-backend/qomicex-backend/target/loongarch64-unknown-linux-gnu/release/qomicex-backend src-tauri/binaries/backend
-          # 自更新器（Qomicex.Updater submodule）：include_bytes 嵌入主程序
-          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml \
-            --target loongarch64-unknown-linux-gnu
-          cp Qomicex.Updater/target/loongarch64-unknown-linux-gnu/release/qomicex-updater src-tauri/binaries/updater
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @qomicex/plugin-ui build
-      # tauri-bundler 的 Settings::binary_arch 用硬编码 triple 前缀匹配架构，
-      # 白名单只有 x86_64/i*/arm*/aarch64/riscv64/universal，LoongArch 会直接
-      # panic!("Unexpected target triple")。故这里只编译、不打包（--no-bundle），
-      # 由 scripts/package-loong64.sh 按 Tauri 官方 deb/rpm 布局自行组包。
-      - name: Build application (compile only)
-        run: pnpm exec tauri build --no-bundle --target loongarch64-unknown-linux-gnu
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Package deb/rpm (loongarch64)
-        run: |
-          VERSION="${{ needs.setup.outputs.version }}" \
-          OUT_DIR="$PWD/dist-loong64" \
-          bash scripts/package-loong64.sh
-      # 交叉编译静默出错时，产物会是 amd64 ELF 却挂loong64 的 deb 名。
-      # 这里显式断言架构，避免错误产物流到 release。
-      - name: Assert loongarch64 artifacts
-        run: |
-          set -euo pipefail
-          OUT_DIR="$PWD/dist-loong64"
-          DEB=$(find "$OUT_DIR" -name '*.deb' | head -1)
-          [ -n "$DEB" ] || { echo "ERROR: 未找到 deb 产物"; exit 1; }
-
-          # 包元数据的架构字段必须是龙芯约定值，否则安装在龙芯机器上会被拒绝。
-          ARCH_FIELD=$(ar p "$DEB" control.tar.gz | tar -xzO ./control | sed -n 's/^Architecture: //p')
-          [ "$ARCH_FIELD" = "loong64" ] \
-            || { echo "ERROR: deb Architecture 应为 loong64，实际: '$ARCH_FIELD'"; exit 1; }
-
-          # 交叉编译静默出错时，产物可能是宿主 amd64 ELF 却挂着 loong64 的包名，
-          # 故从包内直接取二进制断言架构。
-          ELF_ARCH=$(ar p "$DEB" data.tar.gz | tar -xzO ./usr/bin/qomicex-launcher \
-            | head -c 20 | od -An -tx1 | tr -d ' \n')
-          # LoongArch 为小端序，e_machine = 0x0102（258）在偏移 18-19 字节存为
-          # 02 01，十六进制串因此以 0201 结尾（按大端写成 0102 永远匹配不上）。
-          case "$ELF_ARCH" in
-            *0201) echo "deb 内二进制架构校验通过: LoongArch (e_machine=0x0102)" ;;
-            *) echo "ERROR: deb 内二进制不是 LoongArch，ELF 头前 20 字节: $ELF_ARCH"; exit 1 ;;
-          esac
-
-          # 交叉链接最危险的失败模式是把宿主 amd64 的 .so 链进来，逐个确认关键库。
-          for so in libwebkit2gtk-4.1.so.0 libgtk-3.so.0 libsoup-3.0.so.0; do
-            hit=$(find "$PKG_CONFIG_SYSROOT_DIR" -name "${so}*" -type f | head -1)
-            [ -n "$hit" ] || { echo "ERROR: sysroot 缺少 $so"; exit 1; }
-            readelf -h "$hit" | grep -q 'Machine:.*LoongArch' \
-              || { echo "ERROR: $so 不是 LoongArch: $hit"; exit 1; }
-          done
-          echo "产物与运行时依赖架构校验通过: LoongArch"
-      - name: Generate update manifest fragment
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # 走 step env 而非 run 体插值：displayVersion 源自 workflow_dispatch 的
-          # 版本输入，run 体里的 ${{ }} 是文本拼接，构造的版本文本会在持有签名
-          # 私钥的步骤里被 shell 执行。
-          VERSION: ${{ needs.setup.outputs.displayVersion }}
-          REPO: ${{ github.repository }}
-          SERVER: ${{ github.server_url }}
-        run: |
-          OUT_DIR="$PWD/dist-loong64"
-          echo "=== dist-loong64 contents ==="
-          find "$OUT_DIR" -type f | head -30
-          PLATFORM="linux-loongarch64"
-          ARCHIVE=$(find "$OUT_DIR" -name "*.AppImage.tar.gz" 2>/dev/null | head -1)
-          if [ -n "$ARCHIVE" ]; then
-            ASSET_NAME=$(basename "$ARCHIVE")
-            URL="$SERVER/$REPO/releases/download/$VERSION/$ASSET_NAME"
-            SIG_FILE="${ARCHIVE}.sig"
-            if [ -f "$SIG_FILE" ]; then
-              SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
-              echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
-            else
-              echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
-            fi
-          else
-            BUNDLE=$(find "$OUT_DIR" -name '*.AppImage' 2>/dev/null | head -1)
-            if [ -z "$BUNDLE" ]; then BUNDLE=$(find "$OUT_DIR" -name '*.deb' 2>/dev/null | head -1); fi
-            if [ -z "$BUNDLE" ]; then BUNDLE=$(find "$OUT_DIR" -name '*.rpm' 2>/dev/null | head -1); fi
-            if [ -z "$BUNDLE" ]; then echo "ERROR: No bundle found"; exit 1; fi
-            ASSET_NAME=$(basename "$BUNDLE")
-            URL="$SERVER/$REPO/releases/download/$VERSION/$ASSET_NAME"
-            # loong64 无 linuxdeploy 支持，不出 AppImage → 走 deb/rpm，没有 .sig。
-            # Tauri 清单要求每个条目都有签名，后端 update.rs 会把 signature 为空的
-            # 条目整体 retain 掉，于是 loong64 客户端永远查不到更新。这里用与
-            # 自更新包同一把 minisign 私钥对 deb 本体签名，让条目带有效签名。
-            #
-            # 用仓库锁定的 CLI（pnpm exec，版本由 lockfile 决定），不用 npx 现装：
-            # 本步骤持有签名私钥，从 registry 拉未锁定版本等于把私钥交给未 review 的代码。
-            SIG_FILE="${BUNDLE}.sig"
-            if [ ! -f "$SIG_FILE" ]; then
-              # 不能让它中止本步骤：签名失败时应走下面的无签名回退分支，
-              # 否则后续 upload-artifact 全部跳过、作业判 failure，整个发布被拖下水。
-              pnpm exec tauri signer sign "$BUNDLE" \
-                || echo "::warning::pnpm exec tauri signer sign 失败，将写无签名条目"
-            fi
-            if [ -f "$SIG_FILE" ]; then
-              SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
-              echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
-            else
-              echo "::warning::loong64 无法为 $ASSET_NAME 生成签名，该条目会被后端丢弃"
-              echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
-            fi
-          fi
-          cat "update-fragment-$PLATFORM.json"
-      - name: Generate self-update package (linux-loongarch64)
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # 走 step env 而非 run 体插值：workflow_dispatch 的版本输入会经
-          # needs.setup.outputs.version 流到这里，run 体里的 ${{ }} 是文本拼接，
-          # 构造的版本文本会在持有签名私钥的步骤里被执行。
-          RELEASE_TAG: ${{ needs.setup.outputs.displayVersion }}
-        run: |
-          OUT_DIR="$PWD/dist-loong64"
-          # 下载 URL 必须用带 v 前缀的 displayVersion：release 作业按
-          # needs.setup.outputs.displayVersion 建 tag，用不带 v 的 version 会 404。
-          URL_BASE="${{ github.server_url }}/${{ github.repository }}/releases/download/$RELEASE_TAG"
-
-          # loong64 无 linuxdeploy 支持，产物固定 deb,rpm → 不出 appimage 包。
-          # system 包以 deb 布局为基线：解出 / 相对布局后整体 zip。
-          # 用 ar + tar 而非 dpkg-deb：与 build-loong64-sysroot.sh 一致，避开
-          # dpkg-deb 在部分包上的解压管道问题。
-          DEB=$(find "$OUT_DIR" -name '*.deb' | head -1)
-          if [ -z "$DEB" ]; then echo "ERROR: No deb found"; exit 1; fi
-          STAGING=$(mktemp -d)
-          ar p "$DEB" data.tar.gz | tar -xz -C "$STAGING"
-          PKG_SYS="qomicex-update-linux-loongarch64-system.zip"
-          rm -f "$PKG_SYS" "$PKG_SYS.sig"
-          (cd "$STAGING" && zip -qr "$OLDPWD/$PKG_SYS" .)
-          # 用仓库锁定的 CLI 签名（pnpm exec），不用 npx 现装：本步骤持有签名私钥。
-          pnpm exec tauri signer sign "$PWD/$PKG_SYS"
-          rm -rf "$STAGING"
-          echo "{\"linux-loongarch64-system\":{\"url\":\"$URL_BASE/$PKG_SYS\",\"signature\":\"$(tr -d '\n' < "$PKG_SYS.sig")\",\"strategy\":\"system\"}}" > "update-package-fragment-linux-loongarch64-system.json"
-          cat update-package-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-linux-loongarch64
-          path: |
-            qomicex-update-*.zip
-            qomicex-update-*.zip.sig
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-fragment-${{ github.job }}
-          path: update-package-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-fragment-${{ github.job }}
-          path: update-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: qomicex-launcher-linux-loongarch64
-          path: |
-            dist-loong64/*.deb
-            dist-loong64/*.rpm
-            dist-loong64/*.sig
-
-  macos-arm64:
-    if: |
-      github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' &&
-        (github.event.inputs.buildPlatform == 'macos' || github.event.inputs.buildPlatform == 'all' ||
-         github.event.inputs.buildPlatform == 'all+loongarch64') &&
-        (github.event.inputs.macosArch == 'both' || github.event.inputs.macosArch == 'arm64'))
-    # 与 quality-gate 并行：release 汇总时仍要求 gate 通过，坏产物不会发布
-    needs: [setup]
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          token: ${{ secrets.QOMICEX_PAT }}
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: aarch64-apple-darwin }
-      - uses: ./.github/actions/setup-rust-cache
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7.0.0
-        with: { node-version: '22', cache: pnpm }
-      - run: node scripts/bump-version.mjs "${{ needs.setup.outputs.version }}"
-      - name: Setup connector build
-        id: connector
-        uses: ./.github/actions/setup-connector-build
-        with:
-          pat: ${{ secrets.QOMICEX_PAT }}
-      - name: Build Rust backend
-        env:
-          PROTOC: ${{ steps.connector.outputs.protoc-path }}
-          VC_LTL: ""
-          YY_THUNKS: ""
-        run: |
-          FEATURES=""
-          if [ "${{ needs.setup.outputs.licenseRequired }}" = "true" ]; then FEATURES="--features license-required"; fi
-          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target aarch64-apple-darwin $FEATURES
-      - name: Stage backend binary
-        run: |
-          # binaries/ 被 gitignore，CI checkout 后不存在，需先创建
-          mkdir -p src-tauri/binaries
-          mv src-backend/qomicex-backend/target/aarch64-apple-darwin/release/qomicex-backend src-tauri/binaries/backend
-          # 自更新器（Qomicex.Updater submodule）：include_bytes 嵌入主程序
-          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml --target aarch64-apple-darwin
-          cp Qomicex.Updater/target/aarch64-apple-darwin/release/qomicex-updater src-tauri/binaries/updater
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @qomicex/plugin-ui build
-      - run: pnpm exec tauri build --bundles app
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Free disk space before DMG
-        run: |
-          rm -rf src-tauri/target/release/incremental \
-                 src-tauri/target/release/build \
-                 src-tauri/target/release/.fingerprint \
-                 src-tauri/target/release/deps
-          pnpm store prune || true
-          df -h
-      - name: Create DMG
-        run: |
-          APP="src-tauri/target/release/bundle/macos/Qomicex Launcher.app"
-          DMG_DIR="src-tauri/target/release/bundle/dmg"
-          STAGING=$(mktemp -d)
-          mkdir -p "$DMG_DIR"
-          codesign --force --deep --sign - "$APP"
-          cp -R "$APP" "$STAGING/"
-          ln -s /Applications "$STAGING/Applications"
-          SIZE_MB=$(du -sm "$STAGING" | awk '{printf "%.0f", $1 * 1.3 + 64}')
-          hdiutil create -volname "Qomicex Launcher" \
-            -size "${SIZE_MB}m" \
-            -srcfolder "$STAGING" \
-            -ov -format UDZO \
-            "$DMG_DIR/qomicex-launcher_${{ needs.setup.outputs.displayVersion }}_$(uname -m).dmg"
-          rm -rf "$STAGING"
-      - name: Sign DMG for updater
-        run: |
-          DMG=$(find src-tauri/target/release/bundle/dmg -name '*.dmg' | head -1)
-          if [ -z "$DMG" ]; then
-            echo "ERROR: No DMG found to sign"
-            exit 1
-          fi
-          npx tauri signer sign "$DMG"
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Generate self-update package (darwin-aarch64)
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          VERSION="${{ needs.setup.outputs.version }}"
-          BUNDLE_DIR="src-tauri/target/release/bundle"
-          URL_BASE="${{ github.server_url }}/${{ github.repository }}/releases/download/$VERSION"
-          # app 包：zip 内放 .app 内部内容（Contents/...），updater 解压覆盖 bundle 根
-          APP="$BUNDLE_DIR/macos/Qomicex Launcher.app"
-          PKG="qomicex-update-darwin-aarch64.zip"
-          (cd "$APP" && zip -qry "$OLDPWD/$PKG" .)
-          npx tauri signer sign "$PKG"
-          echo "{\"darwin-aarch64\":{\"url\":\"$URL_BASE/$PKG\",\"signature\":\"$(tr -d '\n' < "$PKG.sig")\",\"strategy\":\"app\"}}" > "update-package-fragment-darwin-aarch64.json"
-          cat update-package-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-macos-arm64
-          path: |
-            qomicex-update-*.zip
-            qomicex-update-*.zip.sig
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-fragment-${{ github.job }}
-          path: update-package-fragment-*.json
-      - name: Generate update manifest fragment
-        run: |
-          VERSION="${{ needs.setup.outputs.displayVersion }}"
-          BUNDLE_DIR="src-tauri/target/release/bundle"
-          echo "=== Bundle dir contents ==="
-          find "$BUNDLE_DIR" -type f | head -30
-          DMG=$(find "$BUNDLE_DIR" -name '*.dmg' | head -1)
-          if [ -z "$DMG" ]; then echo "ERROR: No DMG found"; exit 1; fi
-          ASSET_NAME=$(basename "$DMG")
-          URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$VERSION/$ASSET_NAME"
-          PLATFORM="darwin-aarch64"
-          SIG_FILE="${DMG}.sig"
-          if [ -f "$SIG_FILE" ]; then
-            SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
-            echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
-          else
-            echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
-          fi
-          cat "update-fragment-$PLATFORM.json"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-fragment-${{ github.job }}
-          path: update-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: qomicex-launcher-macos-arm64
-          path: |
-            src-tauri/target/release/bundle/**/*.dmg
-            src-tauri/target/release/bundle/**/*.dmg.sig
-
-  macos-x64:
-    if: |
-      github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' &&
-        (github.event.inputs.buildPlatform == 'macos' || github.event.inputs.buildPlatform == 'all' ||
-         github.event.inputs.buildPlatform == 'all+loongarch64') &&
-        (github.event.inputs.macosArch == 'both' || github.event.inputs.macosArch == 'x64'))
-    # 与 quality-gate 并行：release 汇总时仍要求 gate 通过，坏产物不会发布
-    needs: [setup]
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          token: ${{ secrets.QOMICEX_PAT }}
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: x86_64-apple-darwin }
-      # 同 windows-arm64：rust-toolchain.toml 钉住 1.95.0，交叉 target 必须装进被钉住的链
-      - name: Install cross target for pinned toolchain
-        run: rustup target add x86_64-apple-darwin
-      - uses: ./.github/actions/setup-rust-cache
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7.0.0
-        with: { node-version: '22', cache: pnpm }
-      - run: node scripts/bump-version.mjs "${{ needs.setup.outputs.version }}"
-      - name: Setup connector build
-        id: connector
-        uses: ./.github/actions/setup-connector-build
-        with:
-          pat: ${{ secrets.QOMICEX_PAT }}
-      - name: Build Rust backend
-        env:
-          PROTOC: ${{ steps.connector.outputs.protoc-path }}
-          VC_LTL: ""
-          YY_THUNKS: ""
-        run: |
-          FEATURES=""
-          if [ "${{ needs.setup.outputs.licenseRequired }}" = "true" ]; then FEATURES="--features license-required"; fi
-          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target x86_64-apple-darwin $FEATURES
-      - name: Stage backend binary
-        run: |
-          # binaries/ 被 gitignore，CI checkout 后不存在，需先创建
-          mkdir -p src-tauri/binaries
-          mv src-backend/qomicex-backend/target/x86_64-apple-darwin/release/qomicex-backend src-tauri/binaries/backend
-          # 自更新器（Qomicex.Updater submodule）：include_bytes 嵌入主程序
-          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml --target x86_64-apple-darwin
-          cp Qomicex.Updater/target/x86_64-apple-darwin/release/qomicex-updater src-tauri/binaries/updater
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @qomicex/plugin-ui build
-      - run: pnpm exec tauri build --bundles app --target x86_64-apple-darwin
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Free disk space before DMG
-        run: |
-          rm -rf src-tauri/target/x86_64-apple-darwin/release/incremental \
-                 src-tauri/target/x86_64-apple-darwin/release/build \
-                 src-tauri/target/x86_64-apple-darwin/release/.fingerprint \
-                 src-tauri/target/x86_64-apple-darwin/release/deps
-          pnpm store prune || true
-          df -h
-      - name: Create DMG
-        run: |
-          APP="src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Qomicex Launcher.app"
-          DMG_DIR="src-tauri/target/x86_64-apple-darwin/release/bundle/dmg"
-          STAGING=$(mktemp -d)
-          mkdir -p "$DMG_DIR"
-          codesign --force --deep --sign - "$APP"
-          cp -R "$APP" "$STAGING/"
-          ln -s /Applications "$STAGING/Applications"
-          SIZE_MB=$(du -sm "$STAGING" | awk '{printf "%.0f", $1 * 1.3 + 64}')
-          hdiutil create -volname "Qomicex Launcher" \
-            -size "${SIZE_MB}m" \
-            -srcfolder "$STAGING" \
-            -ov -format UDZO \
-            "$DMG_DIR/qomicex-launcher_${{ needs.setup.outputs.displayVersion }}_x86_64.dmg"
-          rm -rf "$STAGING"
-      - name: Sign DMG for updater
-        run: |
-          DMG=$(find src-tauri/target/x86_64-apple-darwin/release/bundle/dmg -name '*.dmg' | head -1)
-          if [ -z "$DMG" ]; then
-            echo "ERROR: No DMG found to sign"
-            exit 1
-          fi
-          npx tauri signer sign "$DMG"
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Generate update manifest fragment
-        run: |
-          VERSION="${{ needs.setup.outputs.displayVersion }}"
-          BUNDLE_DIR="src-tauri/target/x86_64-apple-darwin/release/bundle"
-          echo "=== Bundle dir contents ==="
-          find "$BUNDLE_DIR" -type f | head -30
-          DMG=$(find "$BUNDLE_DIR" -name '*.dmg' | head -1)
-          if [ -z "$DMG" ]; then echo "ERROR: No DMG found"; exit 1; fi
-          ASSET_NAME=$(basename "$DMG")
-          URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$VERSION/$ASSET_NAME"
-          PLATFORM="darwin-x86_64"
-          SIG_FILE="${DMG}.sig"
-          if [ -f "$SIG_FILE" ]; then
-            SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
-            echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
-          else
-            echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
-          fi
-          cat "update-fragment-$PLATFORM.json"
-      - name: Generate self-update package (darwin-x86_64)
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          VERSION="${{ needs.setup.outputs.version }}"
-          BUNDLE_DIR="src-tauri/target/x86_64-apple-darwin/release/bundle"
-          URL_BASE="${{ github.server_url }}/${{ github.repository }}/releases/download/$VERSION"
-          APP="$BUNDLE_DIR/macos/Qomicex Launcher.app"
-          PKG="qomicex-update-darwin-x86_64.zip"
-          (cd "$APP" && zip -qry "$OLDPWD/$PKG" .)
-          npx tauri signer sign "$PKG"
-          echo "{\"darwin-x86_64\":{\"url\":\"$URL_BASE/$PKG\",\"signature\":\"$(tr -d '\n' < "$PKG.sig")\",\"strategy\":\"app\"}}" > "update-package-fragment-darwin-x86_64.json"
-          cat update-package-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-macos-x64
-          path: |
-            qomicex-update-*.zip
-            qomicex-update-*.zip.sig
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-package-fragment-${{ github.job }}
-          path: update-package-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: update-fragment-${{ github.job }}
-          path: update-fragment-*.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: qomicex-launcher-macos-x64
-          path: |
-            src-tauri/target/x86_64-apple-darwin/release/bundle/**/*.dmg
-            src-tauri/target/x86_64-apple-darwin/release/bundle/**/*.dmg.sig
+    uses: ./.github/workflows/reusable-platform-build.yml
+    with:
+      mode: release
+      version: ${{ needs.setup.outputs.version }}
+      displayVersion: ${{ needs.setup.outputs.displayVersion }}
+      licenseRequired: ${{ needs.setup.outputs.licenseRequired == 'true' }}
+      buildPlatform: ${{ github.event_name == 'release' && 'all+extras' || github.event.inputs.buildPlatform }}
+      windowsArch: ${{ github.event.inputs.windowsArch || 'both' }}
+      macosArch: ${{ github.event.inputs.macosArch || 'both' }}
+      linuxArch: ${{ github.event.inputs.linuxArch || 'both' }}
+      freebsdArch: ${{ github.event.inputs.freebsdArch || 'both' }}
+      androidAbis: ${{ github.event.inputs.androidAbis || 'all' }}
+      linuxBundles: ${{ github.event.inputs.linuxBundles || 'appimage,deb,rpm' }}
+    secrets: inherit
 
   release:
     permissions:
@@ -1689,49 +255,18 @@ jobs:
     needs:
       - setup
       - quality-gate
-      - windows-x64
-      - windows-arm64
-      - linux-x64
-      - linux-arm64
-      - macos-arm64
-      - macos-x64
-      - loongarch64
-    # 显式写状态函数，不用默认的隐式 success() 门禁：
-    # 默认语义下 needs 里任一作业 skipped/failure 都会连带本作业 skipped，
-    # 于是单独 dispatch 一个平台（其余平台 skipped）时永远发不了版。
-    #
-    # 逐平台判 success||skipped 让「只构建部分平台」可行，但必须再要求
-    # 至少有一个构建作业真正成功：否则非法输入或全部构建失败时，这里会
-    # 放行一个 platforms 为空、不含任何启动器资产的空发布。
-    #
-    # loongarch64 是可选平台：无论它 success、failure 还是 skipped，都不影响
-    # 发布决策（故不在下面的条件里出现）。它已在 needs 中，release 会等它结束，
-    # 因此不存在「片段未上传就先合并清单」的竞态；失败时只是本次缺 loong64 产物，
-    # 由首个步骤打 warning 提示。
+      - build-platforms
+    # 平台构建作业在 reusable-platform-build.yml 内按输入矩阵执行：
+    # 任一非可选平台失败会使 build-platforms 失败，从而阻断发布；
+    # loongarch64 作为可选平台在矩阵内 continue-on-error，缺失时下面只打 warning。
     if: |
       !cancelled() &&
       github.event.inputs.publish != 'false' &&
       needs.setup.result == 'success' &&
       needs.quality-gate.result == 'success' &&
-      (needs.windows-x64.result == 'success' || needs.windows-x64.result == 'skipped') &&
-      (needs.windows-arm64.result == 'success' || needs.windows-arm64.result == 'skipped') &&
-      (needs.linux-x64.result == 'success' || needs.linux-x64.result == 'skipped') &&
-      (needs.linux-arm64.result == 'success' || needs.linux-arm64.result == 'skipped') &&
-      (needs.macos-arm64.result == 'success' || needs.macos-arm64.result == 'skipped') &&
-      (needs.macos-x64.result == 'success' || needs.macos-x64.result == 'skipped') &&
-      (needs.windows-x64.result == 'success' ||
-       needs.windows-arm64.result == 'success' ||
-       needs.linux-x64.result == 'success' ||
-       needs.linux-arm64.result == 'success' ||
-       needs.macos-arm64.result == 'success' ||
-       needs.macos-x64.result == 'success' ||
-       needs.loongarch64.result == 'success')
+      needs.build-platforms.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Warn when loongarch64 did not ship
-        if: needs.loongarch64.result != 'success'
-        run: |
-          echo "::warning::loongarch64 本次未产出（${{ needs.loongarch64.result }}），发布不含 loong64 产物"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -1766,10 +301,26 @@ jobs:
         with:
           pattern: qomicex-launcher-*
 
-      # 分次 dispatch 同一版本时，本次只产出一部分平台的 fragment。若直接用它
-      # 从零重建清单，先前已发布平台的条目会被整体抹掉（action-gh-release 默认
-      # 覆盖同名资产）。故先把已发布版本的清单取下来作为基线。
-      # 取不到（首次发布 / 该 tag 尚无资产）时留空，后续逻辑退化为从零构建。
+      - name: Warn when optional loongarch64 did not ship
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BUILD_PLATFORM: ${{ github.event.inputs.buildPlatform }}
+        run: |
+          want=0
+          if [ "$EVENT_NAME" = "release" ]; then want=1; fi
+          case ",$BUILD_PLATFORM," in
+            *,loongarch64,*) want=1 ;;
+          esac
+          case "$BUILD_PLATFORM" in
+            all+loongarch64|all+extras) want=1 ;;
+          esac
+          if [ "$want" -eq 1 ] && [ ! -f update-fragment-linux-loongarch64.json ]; then
+            echo "::warning::loongarch64 本次未产出，发布不含 loong64 产物"
+          fi
+
+      # 分次 dispatch 同一版本时，本次只产出一部分平台的 fragment。先取已发布
+      # 清单作为基线，避免覆盖先前平台的条目；取不到时退化为从零构建。
       - name: Fetch existing manifests for this tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1787,13 +338,9 @@ jobs:
 
       - name: Merge update fragments into latest.json
         run: |
-          # manifest.version 必须是合法 semver（Tauri updater 用它跟安装版 current_version 比较，
-          # `v` 前缀会令 semver 解析失败 → check() 无声返回“无更新”）。用不带 `v` 的 version；
-          # 下载 URL 仍用 displayVersion（release tag 带 `v`，见平台 fragment 生成处）。
           VERSION="${{ needs.setup.outputs.version }}"
           REQUIRED=${{ needs.setup.outputs.required }}
           NOTES_JSON=$(cat RELEASE_NOTES.md | jq -Rs '.')
-          # 以现有清单的 platforms 为基线，保留本次未重建平台的条目。
           BASE='{}'
           if [ -f existing/latest.json ]; then
             BASE=$(jq -c '.platforms // {}' existing/latest.json)
@@ -1814,17 +361,12 @@ jobs:
               mv tmp.json latest.json
             fi
           done
-          # GitHub 上传 asset 时把文件名里的空格替换为 '.'，fragment 用的是本地
-          # bundle 名（含空格），必须归一化成与实际 asset 名一致，否则 404。
           jq '.platforms |= map_values(.url |= gsub(" "; "."))' latest.json > tmp.json && mv tmp.json latest.json
           echo "=== latest.json ==="
           cat latest.json
 
       - name: Merge update-package fragments into updates.json
         run: |
-          # 自更新链路（Qomicex.Updater）的更新计划：platforms key 即包名后缀
-          # （windows-x86_64 / linux-x86_64-appimage / linux-x86_64-system /
-          # darwin-aarch64 ...），条目含 url + signature + strategy。
           VERSION="${{ needs.setup.outputs.version }}"
           REQUIRED=${{ needs.setup.outputs.required }}
           NOTES_JSON=$(cat RELEASE_NOTES.md | jq -Rs '.')
@@ -1877,7 +419,6 @@ jobs:
               mv tmp.json alpha.json
             fi
           done
-          # 同 latest.json：asset 名空格 → '.'，与 GitHub 实际文件名对齐
           jq '.platforms |= map_values(.url |= gsub(" "; "."))' alpha.json > tmp.json && mv tmp.json alpha.json
           echo "=== alpha.json ==="
           cat alpha.json
@@ -1905,5 +446,3 @@ jobs:
         run: |
           curl -X POST https://api.qomicex.top/api/internal/releases/sync \
             -H "Authorization: Bearer ${{ secrets.RELEASE_SYNC_TOKEN }}"
-
-

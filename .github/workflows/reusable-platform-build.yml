@@ -1,0 +1,930 @@
+name: Reusable Platform Build
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: 'release | debug'
+        required: true
+        type: string
+      version:
+        description: '不带前缀的版本号（用于文件名/构建）'
+        required: true
+        type: string
+      displayVersion:
+        description: '带 v 前缀的版本号（用于下载 URL）'
+        required: true
+        type: string
+      licenseRequired:
+        description: '是否启用 license-required feature'
+        required: false
+        type: boolean
+        default: false
+      buildPlatform:
+        description: 'windows / linux / macos / loongarch64 / freebsd / android / all / all+loongarch64 / all+extras'
+        required: true
+        type: string
+      windowsArch:
+        required: false
+        type: string
+        default: both
+      macosArch:
+        required: false
+        type: string
+        default: both
+      linuxArch:
+        required: false
+        type: string
+        default: both
+      freebsdArch:
+        required: false
+        type: string
+        default: both
+      androidAbis:
+        required: false
+        type: string
+        default: all
+      linuxBundles:
+        required: false
+        type: string
+        default: appimage,deb,rpm
+
+env:
+  CARGO_TERM_COLORS: always
+  GITHUB_SHA: ${{ github.sha }}
+  CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+  MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22'
+      - name: Compute build matrix
+        id: select
+        env:
+          MODE: ${{ inputs.mode }}
+          BUILD_PLATFORM: ${{ inputs.buildPlatform }}
+          WINDOWS_ARCH: ${{ inputs.windowsArch }}
+          LINUX_ARCH: ${{ inputs.linuxArch }}
+          MACOS_ARCH: ${{ inputs.macosArch }}
+          FREEBSD_ARCH: ${{ inputs.freebsdArch }}
+          ANDROID_ABIS: ${{ inputs.androidAbis }}
+          LINUX_BUNDLES: ${{ inputs.linuxBundles }}
+        run: node scripts/ci/select-platforms.mjs
+
+  build:
+    needs: [select]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    # 存量语义：loongarch64 与其它平台一起构建时为可选平台（issue #210）。
+    continue-on-error: ${{ matrix.optional }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          token: ${{ secrets.QOMICEX_PAT }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.kind != 'android'
+
+      - name: Install cross Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          sccache: ${{ matrix.kind == 'windows' && 'true' || 'false' }}
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Setup Android SDK/NDK
+        id: android
+        if: matrix.kind == 'android'
+        uses: ./.github/actions/setup-android
+
+      - name: Setup connector build
+        id: connector
+        uses: ./.github/actions/setup-connector-build
+        with:
+          pat: ${{ secrets.QOMICEX_PAT }}
+
+      # ---- Windows toolchain helpers ----------------------------------------
+      - name: Prefer rust-lld
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          $sysroot = (rustc --print sysroot)
+          $hostTriple = ((rustc -vV) | Where-Object { $_ -like 'host: *' }) -replace '^host:\s*', ''
+          $candidates = @(
+            (Join-Path $sysroot "lib/rustlib/$hostTriple/bin/rust-lld.exe"),
+            "C:\Program Files\LLVM\bin\lld-link.exe"
+          )
+          $lld = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if ($lld) {
+            "${{ matrix.linker_env }}=$lld" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Output "linker: $lld"
+          } else {
+            Write-Output "::warning::未找到 rust-lld / lld-link，退回 link.exe"
+          }
+          exit 0
+
+      - name: Prepare binary placeholders
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
+          foreach ($name in @("backend.exe", "Packet.dll", "wintun.dll", "updater.exe")) {
+            New-Item -ItemType File -Force "src-tauri/binaries/$name" | Out-Null
+          }
+
+      # ---- Linux dependencies -------------------------------------------------
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux' && matrix.kind != 'android'
+        shell: bash
+        run: |
+          sudo apt-get update
+          case "${{ matrix.kind }}" in
+            linux)
+              sudo apt-get install -y \
+                libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+                rpm cpio xdg-utils libglib2.0-dev gstreamer1.0-plugins-base \
+                gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+                gstreamer1.0-libav pkg-config protobuf-compiler libclang-dev
+              ;;
+            loongarch)
+              sudo apt-get install -y pkg-config protobuf-compiler libssl-dev libclang-dev \
+                rpm xdg-utils patchelf
+              ;;
+            freebsd)
+              sudo apt-get install -y clang lld llvm pkg-config protobuf-compiler \
+                libssl-dev libclang-dev zip
+              ;;
+          esac
+
+      # ---- LoongArch64 cross toolchain sysroot -------------------------------
+      - name: Fetch loong64 cross toolchain
+        if: matrix.kind == 'loongarch'
+        env:
+          TOOLS_TAG: '20260912'
+          EXPECTED_SHA256: 'f600fa153b09d1a64143af2c05a633e09b1bdb6dd760919437ee6b2901126329'
+        shell: bash
+        run: |
+          URL="https://github.com/loong64/cross-tools/releases/download/${TOOLS_TAG}/x86_64-cross-tools-loongarch64-unknown-linux-gnu-mainline.tar.xz"
+          TARBALL="$RUNNER_TEMP/cross-tools.tar.xz"
+          rm -f "$TARBALL"
+          curl -fL --retry 8 --retry-delay 3 --retry-all-errors \
+            --speed-limit 1024 --speed-time 120 "$URL" -o "$TARBALL"
+          ACTUAL=$(sha256sum "$TARBALL" | awk '{print $1}')
+          if [ "$ACTUAL" != "$EXPECTED_SHA256" ]; then
+            echo "工具链摘要不匹配，拒绝解包"
+            echo "  期望: $EXPECTED_SHA256"
+            echo "  实际: $ACTUAL"
+            exit 1
+          fi
+          if ! xz -t "$TARBALL"; then
+            echo "工具链包异常，实际大小 $(stat -c%s "$TARBALL") 字节"
+            exit 1
+          fi
+          sudo mkdir -p /opt/x-tools
+          sudo tar -xf "$TARBALL" -C /opt/x-tools
+          /opt/x-tools/loongarch64-unknown-linux-gnu/bin/loongarch64-unknown-linux-gnu-gcc --version
+
+      - name: Build loong64 sysroot
+        if: matrix.kind == 'loongarch'
+        env:
+          TOOLS_DIR: /opt/x-tools
+          SYSROOT: ${{ runner.temp }}/loong64-sysroot
+        shell: bash
+        run: bash scripts/build-loong64-sysroot.sh
+
+      - name: Export loong64 cross-compile environment
+        if: matrix.kind == 'loongarch'
+        shell: bash
+        run: |
+          SYSROOT_DIR="${{ runner.temp }}/loong64-sysroot"
+          WRAP_DIR="$(mktemp -d)"
+          REAL_CC="/opt/x-tools/loongarch64-unknown-linux-gnu/bin/loongarch64-unknown-linux-gnu-gcc"
+          printf '#!/bin/sh\nexec "%s" --sysroot="%s" "$@"\n' "$REAL_CC" "$SYSROOT_DIR" \
+            > "$WRAP_DIR/loongarch64-unknown-linux-gnu-gcc"
+          chmod +x "$WRAP_DIR/loongarch64-unknown-linux-gnu-gcc"
+          echo "$WRAP_DIR" >> "$GITHUB_PATH"
+          echo "CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_LINKER=loongarch64-unknown-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_SYSROOT_DIR=$SYSROOT_DIR" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_LIBDIR=$SYSROOT_DIR/usr/lib/loongarch64-linux-gnu/pkgconfig:$SYSROOT_DIR/usr/share/pkgconfig:$SYSROOT_DIR/usr/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=" >> "$GITHUB_ENV"
+          echo "/opt/x-tools/loongarch64-unknown-linux-gnu/bin" >> "$GITHUB_PATH"
+          echo "C_INCLUDE_PATH=$SYSROOT_DIR/usr/include/loongarch64-linux-gnu" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=--cfg reqwest_unstable -C link-arg=-Wl,--allow-shlib-undefined -L $SYSROOT_DIR/lib64 -L $SYSROOT_DIR/usr/lib64 -L $SYSROOT_DIR/usr/lib/loongarch64-linux-gnu -L $SYSROOT_DIR/lib/loongarch64-linux-gnu" >> "$GITHUB_ENV"
+
+      # ---- FreeBSD cross sysroot + environment --------------------------------
+      - name: Build FreeBSD cross sysroot
+        if: matrix.kind == 'freebsd'
+        env:
+          FREEBSD_ARCH: ${{ matrix.freebsd_arch }}
+          SYSROOT: ${{ runner.temp }}/freebsd-sysroot-${{ matrix.arch }}
+        shell: bash
+        run: bash scripts/build-freebsd-sysroot.sh
+
+      - name: Export FreeBSD cross-compile environment
+        if: matrix.kind == 'freebsd'
+        shell: bash
+        run: |
+          SYSROOT_DIR="${{ runner.temp }}/freebsd-sysroot-${{ matrix.arch }}"
+          TARGET="${{ matrix.target }}"
+          SAFE_TARGET="${TARGET//-/_}"
+          WRAP_DIR="$(mktemp -d)"
+          cat > "$WRAP_DIR/$TARGET-clang" <<EOF
+          #!/bin/sh
+          exec clang --target=$TARGET --sysroot="$SYSROOT_DIR" -fuse-ld=lld \
+            -L"$SYSROOT_DIR/usr/lib" -L"$SYSROOT_DIR/usr/local/lib" -L"$SYSROOT_DIR/lib" "\$@"
+          EOF
+          chmod +x "$WRAP_DIR/$TARGET-clang"
+          echo "$WRAP_DIR" >> "$GITHUB_PATH"
+          TARGET_ENV="$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')"
+          {
+            echo "CARGO_TARGET_${TARGET_ENV}_LINKER=$WRAP_DIR/$TARGET-clang"
+            echo "CARGO_TARGET_${TARGET_ENV}_RUSTFLAGS=--cfg reqwest_unstable -C link-arg=-L$SYSROOT_DIR/usr/local/lib -C link-arg=-L$SYSROOT_DIR/usr/lib -C link-arg=-L$SYSROOT_DIR/lib"
+            echo "CC_${SAFE_TARGET}=$WRAP_DIR/$TARGET-clang"
+            echo "CXX_${SAFE_TARGET}=$WRAP_DIR/$TARGET-clang++"
+            echo "AR_${SAFE_TARGET}=llvm-ar"
+            echo "PKG_CONFIG_ALLOW_CROSS=1"
+            echo "PKG_CONFIG_SYSROOT_DIR=$SYSROOT_DIR"
+            echo "PKG_CONFIG_LIBDIR=$SYSROOT_DIR/usr/local/libdata/pkgconfig:$SYSROOT_DIR/usr/local/lib/pkgconfig:$SYSROOT_DIR/usr/libdata/pkgconfig:$SYSROOT_DIR/usr/share/pkgconfig"
+            echo "PKG_CONFIG_PATH="
+            echo "C_INCLUDE_PATH=$SYSROOT_DIR/usr/local/include:$SYSROOT_DIR/usr/include"
+            echo "LIBRARY_PATH=$SYSROOT_DIR/usr/local/lib:$SYSROOT_DIR/usr/lib:$SYSROOT_DIR/lib"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_${TARGET}=--target=$TARGET --sysroot=$SYSROOT_DIR -isystem $SYSROOT_DIR/usr/include -isystem $SYSROOT_DIR/usr/local/include"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_${SAFE_TARGET}=--target=$TARGET --sysroot=$SYSROOT_DIR -isystem $SYSROOT_DIR/usr/include -isystem $SYSROOT_DIR/usr/local/include"
+          } >> "$GITHUB_ENV"
+          cat > "$WRAP_DIR/$TARGET-clang++" <<EOF
+          #!/bin/sh
+          exec clang++ --target=$TARGET --sysroot="$SYSROOT_DIR" -fuse-ld=lld \
+            -L"$SYSROOT_DIR/usr/lib" -L"$SYSROOT_DIR/usr/local/lib" -L"$SYSROOT_DIR/lib" "\$@"
+          EOF
+          chmod +x "$WRAP_DIR/$TARGET-clang++"
+
+      - name: Bump version files (Windows)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: node scripts/bump-version.mjs "${{ inputs.version }}"
+
+      - name: Bump version files (Unix/Android)
+        if: matrix.kind != 'windows'
+        shell: bash
+        run: node scripts/bump-version.mjs "${{ inputs.version }}"
+
+      # ---- Backend / updater build + staging ---------------------------------
+      - name: Build Rust backend (Windows, parallel with src-tauri)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        env:
+          PROTOC: ${{ steps.connector.outputs.protoc-path }}
+          VC_LTL: ""
+          YY_THUNKS: ""
+        run: |
+          $target = "${{ matrix.target }}"
+          $tauriTarget = "${{ matrix.tauri_target }}"
+          $tauriLog = Join-Path $env:RUNNER_TEMP "tauri-cargo-build.log"
+          $tauriArgs = @("build", "--release", "--manifest-path", "src-tauri/Cargo.toml", "-j", "2")
+          if ($tauriTarget) { $tauriArgs += @("--target", $tauriTarget) }
+          $tauriJob = Start-Process -FilePath "cargo" -NoNewWindow -PassThru -ArgumentList $tauriArgs -RedirectStandardOutput $tauriLog -RedirectStandardError "$tauriLog.err"
+
+          $features = @()
+          if ("${{ inputs.licenseRequired }}" -eq "true") { $features = @("--features", "license-required") }
+          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target $target @features
+          if ($LASTEXITCODE -ne 0) { throw "backend build failed" }
+
+          $tauriJob.WaitForExit()
+          if ($tauriJob.ExitCode -ne 0) {
+            Get-Content -Path $tauriLog -Tail 40
+            Get-Content -Path "$tauriLog.err" -Tail 40
+            throw "src-tauri cargo build failed: $($tauriJob.ExitCode)"
+          }
+
+      - name: Stage backend binary (Windows)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
+          Move-Item -Force "src-backend/qomicex-backend/target/${{ matrix.target }}/release/qomicex-backend.exe" src-tauri/binaries/backend.exe
+          Copy-Item -Force "qomicex-connector-rust/easytier/third_party/${{ matrix.dll_dir }}/Packet.dll" src-tauri/binaries/Packet.dll
+          Copy-Item -Force "qomicex-connector-rust/easytier/third_party/${{ matrix.dll_dir }}/wintun.dll" src-tauri/binaries/wintun.dll
+          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml --target "${{ matrix.target }}"
+          if ($LASTEXITCODE -ne 0) { throw "updater build failed" }
+          Copy-Item -Force "Qomicex.Updater/target/${{ matrix.target }}/release/qomicex-updater.exe" src-tauri/binaries/updater.exe
+          if ("${{ matrix.tauri_target }}" -ne "") {
+            cargo clean --release --target "${{ matrix.tauri_target }}" --manifest-path src-tauri/Cargo.toml -p qomicex-launcher
+          } else {
+            cargo clean --release --manifest-path src-tauri/Cargo.toml -p qomicex-launcher
+          }
+          $staged = (Get-Item "src-tauri/binaries/backend.exe").Length
+          if ((Get-Item "src-tauri/binaries/updater.exe").Length -lt 100000) { throw "updater.exe 疑似占位文件" }
+          Write-Output "staged backend bytes: $staged"
+
+      - name: Build Rust backend (Unix)
+        if: matrix.kind != 'windows' && matrix.kind != 'android'
+        shell: bash
+        env:
+          PROTOC: ${{ steps.connector.outputs.protoc-path }}
+          VC_LTL: ""
+          YY_THUNKS: ""
+        run: |
+          FEATURES=""
+          if [ "${{ inputs.licenseRequired }}" = "true" ]; then FEATURES="--features license-required"; fi
+          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target ${{ matrix.target }} $FEATURES
+
+      - name: Stage backend binary (Unix)
+        if: matrix.kind != 'windows' && matrix.kind != 'android'
+        shell: bash
+        run: |
+          mkdir -p src-tauri/binaries
+          mv "src-backend/qomicex-backend/target/${{ matrix.target }}/release/qomicex-backend" src-tauri/binaries/backend
+          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml --target ${{ matrix.target }}
+          cp "Qomicex.Updater/target/${{ matrix.target }}/release/qomicex-updater" src-tauri/binaries/updater
+
+      - name: Install frontend dependencies (Windows)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --filter @qomicex/plugin-ui build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install frontend dependencies (Unix/Android)
+        if: matrix.kind != 'windows'
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @qomicex/plugin-ui build
+
+      # ---- Platform builds ---------------------------------------------------
+      - name: Build NSIS (Windows)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $tauriArgs = @("build", "--bundles", "nsis")
+          if ("${{ matrix.tauri_target }}" -ne "") { $tauriArgs += @("--target", "${{ matrix.tauri_target }}") }
+          & pnpm exec tauri build @tauriArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Linux bundles
+        if: matrix.kind == 'linux'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          BUNDLES_INPUT: ${{ matrix.bundles }}
+        run: |
+          BUNDLES="${BUNDLES_INPUT:-appimage,deb,rpm}"
+          IFS=',' read -ra BUNDLE_TOKENS <<< "$BUNDLES"
+          for token in "${BUNDLE_TOKENS[@]}"; do
+            case "$token" in
+              appimage | deb | rpm) ;;
+              *) echo "::error::invalid linuxBundles token: $token"; exit 1 ;;
+            esac
+          done
+          OK=0
+          for i in 1 2 3; do
+            if pnpm exec tauri build --bundles "$BUNDLES"; then
+              OK=1
+              break
+            fi
+            echo "::warning::Bundle attempt $i failed, retrying in 15s (likely transient network reset)..."
+            sleep 15
+          done
+          if [ "$OK" -ne 1 ]; then exit 1; fi
+
+      - name: Strip bundled Wayland libs from AppImage
+        if: matrix.kind == 'linux'
+        shell: bash
+        env:
+          BUNDLES_INPUT: ${{ matrix.bundles }}
+          LINUX_ARCH: ${{ matrix.linux_arch }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          BUNDLES="${BUNDLES_INPUT:-appimage,deb,rpm}"
+          case ",$BUNDLES," in
+            *,appimage,*)
+              found=0
+              for f in "${{ matrix.app_release_dir }}/bundle/appimage"/*.AppImage; do
+                [ -e "$f" ] || continue
+                found=1
+                bash scripts/linux/fix-appimage.sh "$f" "$LINUX_ARCH"
+              done
+              if [ "$found" -ne 1 ]; then echo "::warning::appimage selected but no AppImage bundle found"; fi
+              ;;
+            *) echo "BUNDLES does not include appimage; skipping Wayland strip" ;;
+          esac
+
+      - name: Build application (LoongArch64 compile only)
+        if: matrix.kind == 'loongarch'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm exec tauri build --no-bundle --target loongarch64-unknown-linux-gnu
+
+      - name: Package deb/rpm (LoongArch64)
+        if: matrix.kind == 'loongarch'
+        shell: bash
+        run: |
+          VERSION="${{ inputs.version }}" OUT_DIR="$PWD/dist-loong64" bash scripts/package-loong64.sh
+
+      - name: Assert LoongArch64 artifacts
+        if: matrix.kind == 'loongarch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="$PWD/dist-loong64"
+          DEB=$(find "$OUT_DIR" -name '*.deb' | head -1)
+          [ -n "$DEB" ] || { echo "ERROR: 未找到 deb 产物"; exit 1; }
+          ARCH_FIELD=$(ar p "$DEB" control.tar.gz | tar -xzO ./control | sed -n 's/^Architecture: //p')
+          [ "$ARCH_FIELD" = "loong64" ] || { echo "ERROR: deb Architecture 应为 loong64，实际: '$ARCH_FIELD'"; exit 1; }
+          ELF_ARCH=$(ar p "$DEB" data.tar.gz | tar -xzO ./usr/bin/qomicex-launcher | head -c 20 | od -An -tx1 | tr -d ' \n')
+          case "$ELF_ARCH" in
+            *0201) echo "deb 内二进制架构校验通过: LoongArch (e_machine=0x0102)" ;;
+            *) echo "ERROR: deb 内二进制不是 LoongArch，ELF 头前 20 字节: $ELF_ARCH"; exit 1 ;;
+          esac
+          for so in libwebkit2gtk-4.1.so.0 libgtk-3.so.0 libsoup-3.0.so.0; do
+            hit=$(find "$PKG_CONFIG_SYSROOT_DIR" -name "${so}*" -type f | head -1)
+            [ -n "$hit" ] || { echo "ERROR: sysroot 缺少 $so"; exit 1; }
+            readelf -h "$hit" | grep -q 'Machine:.*LoongArch' || { echo "ERROR: $so 不是 LoongArch: $hit"; exit 1; }
+          done
+          echo "产物与运行时依赖架构校验通过: LoongArch"
+
+      - name: Build application (FreeBSD compile only)
+        if: matrix.kind == 'freebsd'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm exec tauri build --no-bundle --target "${{ matrix.target }}"
+
+      - name: Package FreeBSD artifacts
+        if: matrix.kind == 'freebsd'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+          OUT_DIR: ${{ github.workspace }}/dist-freebsd-${{ matrix.arch }}
+          SELF_UPDATE_OUT: ${{ github.workspace }}
+        run: bash scripts/package-freebsd.sh
+
+      - name: Build macOS app
+        if: matrix.kind == 'macos'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          ARGS="--bundles app"
+          if [ -n "${{ matrix.tauri_target }}" ]; then ARGS="$ARGS --target ${{ matrix.tauri_target }}"; fi
+          pnpm exec tauri build $ARGS
+
+      - name: Free disk space before macOS DMG
+        if: matrix.kind == 'macos'
+        shell: bash
+        run: |
+          DIR="${{ matrix.app_release_dir }}"
+          rm -rf "$DIR/incremental" "$DIR/build" "$DIR/.fingerprint" "$DIR/deps"
+          pnpm store prune || true
+          df -h
+
+      - name: Create macOS DMG
+        if: matrix.kind == 'macos'
+        shell: bash
+        run: |
+          APP="${{ matrix.app_release_dir }}/bundle/macos/Qomicex Launcher.app"
+          DMG_DIR="${{ matrix.app_release_dir }}/bundle/dmg"
+          STAGING=$(mktemp -d)
+          mkdir -p "$DMG_DIR"
+          codesign --force --deep --sign - "$APP"
+          cp -R "$APP" "$STAGING/"
+          ln -s /Applications "$STAGING/Applications"
+          SIZE_MB=$(du -sm "$STAGING" | awk '{printf "%.0f", $1 * 1.3 + 64}')
+          hdiutil create -volname "Qomicex Launcher" \
+            -size "${SIZE_MB}m" \
+            -srcfolder "$STAGING" \
+            -ov -format UDZO \
+            "$DMG_DIR/qomicex-launcher_${{ inputs.displayVersion }}_${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}.dmg"
+          rm -rf "$STAGING"
+
+      - name: Sign macOS DMG for updater
+        if: matrix.kind == 'macos'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          DMG=$(find "${{ matrix.app_release_dir }}/bundle/dmg" -name '*.dmg' | head -1)
+          if [ -z "$DMG" ]; then echo "ERROR: No DMG found to sign"; exit 1; fi
+          pnpm exec tauri signer sign "$DMG"
+
+      - name: Prepare Android release signing
+        if: matrix.kind == 'android' && inputs.mode == 'release'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::缺少 ANDROID_KEYSTORE_BASE64，无法构建已签名的 Android release APK"
+            exit 1
+          fi
+          KEYSTORE="$RUNNER_TEMP/android-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD:-}"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-}"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD:-}"
+          } >> "$GITHUB_ENV"
+
+      - name: Build Android APK
+        if: matrix.kind == 'android'
+        shell: bash
+        env:
+          PROTOC: ${{ steps.connector.outputs.protoc-path }}
+          NDK: ${{ steps.android.outputs.ndk }}
+          TARGET: ${{ matrix.target }}
+          CLANG_TARGET: ${{ matrix.clang_target }}
+          CLANG_INCLUDE_DIR: ${{ matrix.clang_include_dir }}
+          TAURI_ANDROID_TARGET: ${{ matrix.tauri_target }}
+          BUILD_MODE: ${{ inputs.mode }}
+        run: |
+          LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          ARGS="--target=${CLANG_TARGET} --sysroot=$LLVM/sysroot -isystem $LLVM/sysroot/usr/include -isystem $LLVM/sysroot/usr/include/${CLANG_INCLUDE_DIR} -isystem $LLVM/lib/clang/18/include"
+          SAFE_TARGET="${TARGET//-/_}"
+          echo "bindgen args: $ARGS"
+          SPLIT=""
+          MODE_FLAG="--debug"
+          if [ "$BUILD_MODE" = "release" ]; then
+            MODE_FLAG=""
+            SPLIT="--split-per-abi"
+          fi
+          env \
+            "NDK_HOME=$NDK" \
+            "ANDROID_NDK_HOME=$NDK" \
+            "BINDGEN_EXTRA_CLANG_ARGS_${TARGET}=$ARGS" \
+            "BINDGEN_EXTRA_CLANG_ARGS_${SAFE_TARGET}=$ARGS" \
+            pnpm exec tauri android build $MODE_FLAG --apk $SPLIT --target "$TAURI_ANDROID_TARGET" --ci
+
+      - name: Assert Android ABI and connector
+        if: matrix.kind == 'android'
+        shell: bash
+        run: |
+          tree="$(cargo tree --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} \
+            -e normal -i qomicex-connector)"
+          printf '%s\n' "$tree"
+          if [ -z "$tree" ]; then
+            echo "::error::qomicex-connector 不在 Android ${{ matrix.target }} 依赖树中"
+            exit 1
+          fi
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
+          if [ -z "$APK" ]; then echo "::error::未找到 Android APK"; exit 1; fi
+          echo "APK: $APK"
+          if ! unzip -l "$APK" | grep -qE "lib/${{ matrix.android_abi }}/.*\.so"; then
+            echo "::error::APK 缺少 ${{ matrix.android_abi }} 原生库"
+            unzip -l "$APK" | grep 'lib/' || true
+            exit 1
+          fi
+
+      # ---- Update manifest fragments -----------------------------------------
+      - name: Generate update manifest fragment (Windows)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.displayVersion }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          PLATFORM: ${{ matrix.platform_key }}
+        run: |
+          $version = $env:RELEASE_TAG
+          $platform = $env:PLATFORM
+          $bundleDir = "${{ matrix.app_release_dir }}/bundle"
+          Get-ChildItem -Recurse -Path $bundleDir | Select-Object FullName
+          $sigFile = Get-ChildItem -Path $bundleDir -Recurse -Filter "*.exe.sig" | Select-Object -First 1
+          if ($sigFile) {
+            $exeName = $sigFile.Name -replace '\.sig$',''
+            $signature = (Get-Content -Path $sigFile.FullName -Raw).Trim()
+            $url = "$env:SERVER/$env:REPO/releases/download/$version/$exeName"
+            $fragment = @{ $platform = @{ url = $url; signature = $signature } }
+          } else {
+            Write-Warning "No .exe.sig found; emitting unsigned fragment"
+            $exe = Get-ChildItem -Path $bundleDir -Recurse -Filter "*.exe" | Where-Object { $_.Name -notmatch "uninst" } | Select-Object -First 1
+            if (-not $exe) { throw "No installer found" }
+            $url = "$env:SERVER/$env:REPO/releases/download/$version/$($exe.Name)"
+            $fragment = @{ $platform = @{ url = $url } }
+          }
+          $json = $fragment | ConvertTo-Json -Compress -Depth 10
+          Set-Content -Path "update-fragment-$platform.json" -Value $json
+          Write-Output "Fragment: $json"
+
+      - name: Generate update manifest fragment (Linux)
+        if: matrix.kind == 'linux'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.displayVersion }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          PLATFORM: ${{ matrix.platform_key }}
+        run: |
+          BUNDLE_DIR="${{ matrix.app_release_dir }}/bundle"
+          find "$BUNDLE_DIR" -type f | head -30
+          SIG_FILE=$(find "$BUNDLE_DIR" -name "*.AppImage.sig" 2>/dev/null | head -1)
+          if [ -n "$SIG_FILE" ]; then
+            ASSET_NAME=$(basename "${SIG_FILE%.sig}")
+            URL="$SERVER/$REPO/releases/download/$RELEASE_TAG/$ASSET_NAME"
+            SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
+            echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
+          else
+            echo "::warning::No .AppImage.sig found; emitting unsigned fragment"
+            BUNDLE=$(find "$BUNDLE_DIR" -name '*.AppImage' 2>/dev/null | head -1)
+            if [ -z "$BUNDLE" ]; then BUNDLE=$(find "$BUNDLE_DIR" -name '*.deb' 2>/dev/null | head -1); fi
+            if [ -z "$BUNDLE" ]; then BUNDLE=$(find "$BUNDLE_DIR" -name '*.rpm' 2>/dev/null | head -1); fi
+            if [ -z "$BUNDLE" ]; then echo "ERROR: No bundle found"; exit 1; fi
+            ASSET_NAME=$(basename "$BUNDLE")
+            URL="$SERVER/$REPO/releases/download/$RELEASE_TAG/$ASSET_NAME"
+            echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
+          fi
+          cat "update-fragment-$PLATFORM.json"
+
+      - name: Generate update manifest fragment (LoongArch64)
+        if: matrix.kind == 'loongarch'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.displayVersion }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          PLATFORM: linux-loongarch64
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          OUT_DIR="$PWD/dist-loong64"
+          find "$OUT_DIR" -type f | head -30
+          ARCHIVE=$(find "$OUT_DIR" -name "*.AppImage.tar.gz" 2>/dev/null | head -1)
+          if [ -n "$ARCHIVE" ]; then
+            ASSET_NAME=$(basename "$ARCHIVE")
+            URL="$SERVER/$REPO/releases/download/$RELEASE_TAG/$ASSET_NAME"
+            SIG_FILE="${ARCHIVE}.sig"
+            if [ -f "$SIG_FILE" ]; then
+              SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
+              echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
+            else
+              echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
+            fi
+          else
+            BUNDLE=$(find "$OUT_DIR" -name '*.deb' 2>/dev/null | head -1)
+            if [ -z "$BUNDLE" ]; then BUNDLE=$(find "$OUT_DIR" -name '*.rpm' 2>/dev/null | head -1); fi
+            if [ -z "$BUNDLE" ]; then echo "ERROR: No bundle found"; exit 1; fi
+            ASSET_NAME=$(basename "$BUNDLE")
+            URL="$SERVER/$REPO/releases/download/$RELEASE_TAG/$ASSET_NAME"
+            SIG_FILE="${BUNDLE}.sig"
+            if [ ! -f "$SIG_FILE" ]; then
+              pnpm exec tauri signer sign "$BUNDLE" \
+                || echo "::warning::pnpm exec tauri signer sign 失败，将写无签名条目"
+            fi
+            if [ -f "$SIG_FILE" ]; then
+              SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
+              echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
+            else
+              echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
+            fi
+          fi
+          cat "update-fragment-$PLATFORM.json"
+
+      - name: Generate update manifest fragment (macOS)
+        if: matrix.kind == 'macos'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.displayVersion }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          PLATFORM: ${{ matrix.platform_key }}
+        run: |
+          BUNDLE_DIR="${{ matrix.app_release_dir }}/bundle"
+          find "$BUNDLE_DIR" -type f | head -30
+          DMG=$(find "$BUNDLE_DIR" -name '*.dmg' | head -1)
+          if [ -z "$DMG" ]; then echo "ERROR: No DMG found"; exit 1; fi
+          ASSET_NAME=$(basename "$DMG")
+          URL="$SERVER/$REPO/releases/download/$RELEASE_TAG/$ASSET_NAME"
+          SIG_FILE="${DMG}.sig"
+          if [ -f "$SIG_FILE" ]; then
+            SIGNATURE=$(cat "$SIG_FILE" | tr -d '\n')
+            echo "{\"$PLATFORM\":{\"url\":\"$URL\",\"signature\":\"$SIGNATURE\"}}" > "update-fragment-$PLATFORM.json"
+          else
+            echo "{\"$PLATFORM\":{\"url\":\"$URL\"}}" > "update-fragment-$PLATFORM.json"
+          fi
+          cat "update-fragment-$PLATFORM.json"
+
+      # ---- Self-update packages (release only) -------------------------------
+      - name: Generate self-update package (Windows)
+        if: matrix.kind == 'windows' && inputs.mode == 'release'
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ inputs.displayVersion }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          PLATFORM: ${{ matrix.platform_key }}
+        run: |
+          $platform = $env:PLATFORM
+          $setup = Get-ChildItem -Path "${{ matrix.app_release_dir }}/bundle" -Recurse -Filter "*setup.exe" | Where-Object { $_.Name -notmatch "uninst" } | Select-Object -First 1
+          if (-not $setup) { throw "No NSIS setup.exe found" }
+          $collect = Join-Path $env:RUNNER_TEMP "qomicex-install-collect"
+          New-Item -ItemType Directory -Force $collect | Out-Null
+          $log = Join-Path $env:RUNNER_TEMP "nsis-install.log"
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S", "/D=$collect" -Wait -PassThru -RedirectStandardError $log
+          if ($p.ExitCode -ne 0) { Get-Content $log; throw "NSIS silent install failed: $($p.ExitCode)" }
+          if (-not (Test-Path (Join-Path $collect "Qomicex Launcher.exe"))) { throw "NSIS silent install produced no launcher exe" }
+          $pkg = "qomicex-update-$platform.zip"
+          Compress-Archive -Path (Join-Path $collect '*') -DestinationPath $pkg -Force
+          & pnpm exec tauri signer sign $pkg
+          $urlBase = "$env:SERVER/$env:REPO/releases/download/$env:RELEASE_TAG"
+          $sig = (Get-Content -Path "$pkg.sig" -Raw).Trim()
+          $fragment = @{ $platform = @{ url = "$urlBase/$pkg"; signature = $sig; strategy = "dir" } }
+          $json = $fragment | ConvertTo-Json -Compress -Depth 10
+          Set-Content -Path "update-package-fragment-$platform.json" -Value $json
+          Write-Output "Fragment: $json"
+
+      - name: Generate self-update packages (Linux)
+        if: matrix.kind == 'linux' && inputs.mode == 'release'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ inputs.displayVersion }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          PLATFORM: ${{ matrix.platform_key }}
+          BUNDLE_DIR: ${{ matrix.app_release_dir }}/bundle
+          LINUX_BUNDLES_INPUT: ${{ inputs.linuxBundles }}
+        run: |
+          URL_BASE="$SERVER/$REPO/releases/download/$RELEASE_TAG"
+          BUNDLES="${LINUX_BUNDLES_INPUT:-appimage,deb,rpm}"
+          BUNDLES="${BUNDLES// /}"
+          BUNDLES="${BUNDLES,,}"
+          has_bundle() { case ",$BUNDLES," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+          rm -f update-package-fragment-*.json
+
+          APPIMAGE=$(find "$BUNDLE_DIR" -name '*.AppImage' | head -1)
+          if [ -n "$APPIMAGE" ]; then
+            PKG_APP="qomicex-update-${PLATFORM}-appimage.zip"
+            rm -f "$PKG_APP" "$PKG_APP.sig"
+            zip -j "$PKG_APP" "$APPIMAGE"
+            pnpm exec tauri signer sign "$PKG_APP"
+            echo "{\"${PLATFORM}-appimage\":{\"url\":\"$URL_BASE/$PKG_APP\",\"signature\":\"$(tr -d '\n' < "$PKG_APP.sig")\",\"strategy\":\"appimage\"}}" > "update-package-fragment-${PLATFORM}-appimage.json"
+          elif has_bundle appimage; then
+            echo "::error::linuxBundles 包含 appimage，但 bundle 目录里没有 AppImage"
+            exit 1
+          else
+            echo "::warning::AppImage 未在选择中，跳过 ${PLATFORM}-appimage 自更新包"
+          fi
+
+          DEB=$(find "$BUNDLE_DIR" -name '*.deb' | head -1)
+          RPM=$(find "$BUNDLE_DIR" -name '*.rpm' | head -1)
+          STAGING=""
+          if [ -n "$DEB" ]; then
+            STAGING=$(mktemp -d)
+            dpkg-deb -x "$DEB" "$STAGING"
+          elif [ -n "$RPM" ]; then
+            STAGING=$(mktemp -d)
+            (cd "$STAGING" && rpm2cpio "$RPM" | cpio -idm --quiet)
+            if [ -z "$(find "$STAGING/usr" -type f -print -quit 2>/dev/null)" ]; then
+              echo "::error::从 rpm 解包后 usr/ 为空，拒绝生成自更新包"
+              exit 1
+            fi
+          fi
+          if [ -n "$STAGING" ]; then
+            PKG_SYS="qomicex-update-${PLATFORM}-system.zip"
+            rm -f "$PKG_SYS" "$PKG_SYS.sig"
+            (cd "$STAGING" && zip -qr "$OLDPWD/$PKG_SYS" .)
+            pnpm exec tauri signer sign "$PKG_SYS"
+            rm -rf "$STAGING"
+            echo "{\"${PLATFORM}-system\":{\"url\":\"$URL_BASE/$PKG_SYS\",\"signature\":\"$(tr -d '\n' < "$PKG_SYS.sig")\",\"strategy\":\"system\"}}" > "update-package-fragment-${PLATFORM}-system.json"
+          elif has_bundle deb || has_bundle rpm; then
+            echo "::error::linuxBundles 包含 deb/rpm，但 bundle 目录里两者都没有"
+            exit 1
+          else
+            echo "::warning::deb/rpm 未在选择中，跳过 ${PLATFORM}-system 自更新包"
+          fi
+          cat update-package-fragment-*.json 2>/dev/null || echo "::warning::本次未产出自更新包"
+
+      - name: Generate self-update package (LoongArch64)
+        if: matrix.kind == 'loongarch' && inputs.mode == 'release'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ inputs.displayVersion }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          OUT_DIR="$PWD/dist-loong64"
+          URL_BASE="$SERVER/$REPO/releases/download/$RELEASE_TAG"
+          DEB=$(find "$OUT_DIR" -name '*.deb' | head -1)
+          if [ -z "$DEB" ]; then echo "ERROR: No deb found"; exit 1; fi
+          STAGING=$(mktemp -d)
+          ar p "$DEB" data.tar.gz | tar -xz -C "$STAGING"
+          PKG_SYS="qomicex-update-linux-loongarch64-system.zip"
+          rm -f "$PKG_SYS" "$PKG_SYS.sig"
+          (cd "$STAGING" && zip -qr "$OLDPWD/$PKG_SYS" .)
+          pnpm exec tauri signer sign "$PWD/$PKG_SYS"
+          rm -rf "$STAGING"
+          echo "{\"linux-loongarch64-system\":{\"url\":\"$URL_BASE/$PKG_SYS\",\"signature\":\"$(tr -d '\n' < "$PKG_SYS.sig")\",\"strategy\":\"system\"}}" > "update-package-fragment-linux-loongarch64-system.json"
+          cat update-package-fragment-*.json
+
+      - name: Generate self-update package (macOS)
+        if: matrix.kind == 'macos' && inputs.mode == 'release'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ inputs.displayVersion }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          PLATFORM: ${{ matrix.platform_key }}
+        run: |
+          URL_BASE="$SERVER/$REPO/releases/download/$RELEASE_TAG"
+          APP="${{ matrix.app_release_dir }}/bundle/macos/Qomicex Launcher.app"
+          PKG="qomicex-update-$PLATFORM.zip"
+          rm -f "$PKG" "$PKG.sig"
+          (cd "$APP" && zip -qry "$OLDPWD/$PKG" .)
+          pnpm exec tauri signer sign "$PKG"
+          echo "{\"$PLATFORM\":{\"url\":\"$URL_BASE/$PKG\",\"signature\":\"$(tr -d '\n' < \"$PKG.sig\")\",\"strategy\":\"app\"}}" > "update-package-fragment-$PLATFORM.json"
+          cat update-package-fragment-*.json
+
+      - name: Generate self-update package (FreeBSD)
+        if: matrix.kind == 'freebsd' && inputs.mode == 'release'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ inputs.displayVersion }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          SUFFIX: ${{ matrix.pkg_arch_suffix }}
+        run: |
+          URL_BASE="$SERVER/$REPO/releases/download/$RELEASE_TAG"
+          PKG_SYS="qomicex-update-freebsd-${SUFFIX}-system.zip"
+          if [ ! -f "$PKG_SYS" ]; then echo "ERROR: FreeBSD 自更新包不存在: $PKG_SYS"; exit 1; fi
+          pnpm exec tauri signer sign "$PWD/$PKG_SYS"
+          KEY="freebsd-${SUFFIX}-system"
+          echo "{\"$KEY\":{\"url\":\"$URL_BASE/$PKG_SYS\",\"signature\":\"$(tr -d '\n' < "$PKG_SYS.sig")\",\"strategy\":\"system\"}}" > "update-package-fragment-$KEY.json"
+          cat update-package-fragment-*.json
+
+      # ---- Artifacts ---------------------------------------------------------
+      - name: Upload launcher artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact_paths }}
+          if-no-files-found: error
+
+      - name: Upload update manifest fragment
+        if: matrix.kind != 'android' && matrix.kind != 'freebsd'
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-fragment-${{ matrix.id }}
+          path: update-fragment-*.json
+          if-no-files-found: error
+
+      - name: Upload self-update packages
+        if: inputs.mode == 'release' && matrix.kind != 'android'
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-package-${{ matrix.id }}
+          path: |
+            qomicex-update-*.zip
+            qomicex-update-*.zip.sig
+          if-no-files-found: error
+
+      - name: Upload self-update package fragments
+        if: inputs.mode == 'release' && matrix.kind != 'android'
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-package-fragment-${{ matrix.id }}
+          path: update-package-fragment-*.json
+          if-no-files-found: error

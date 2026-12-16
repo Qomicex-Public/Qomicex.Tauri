@@ -1,0 +1,61 @@
+name: Setup Android build
+description: >
+  安装 JDK、Android SDK/NDK，并输出 NDK 路径。复用自 android.yml 与
+  reusable-platform-build.yml，避免 SDK/NDK 安装步骤漂移。
+
+inputs:
+  java-version:
+    description: 'JDK 版本'
+    required: false
+    default: '17'
+  ndk-version:
+    description: 'NDK 版本'
+    required: false
+    default: '27.2.12479018'
+  build-tools:
+    description: 'Android build-tools 版本'
+    required: false
+    default: '36.0.0'
+  platform:
+    description: 'Android platform 版本'
+    required: false
+    default: 'android-36'
+
+outputs:
+  ndk:
+    description: 'NDK 根目录'
+    value: ${{ steps.android.outputs.ndk }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java-version }}
+
+    # ubuntu runner 已带 Android SDK；setup-android 会先装已下架的 `tools` 包并失败。
+    # sdkmanager 不在 PATH，按 SDK 根目录定位 cmdline-tools，并把路径写入 GITHUB_ENV。
+    - name: Install SDK and NDK
+      id: android
+      shell: bash
+      env:
+        ANDROID_PLATFORM: ${{ inputs.platform }}
+        ANDROID_BUILD_TOOLS: ${{ inputs.build-tools }}
+        ANDROID_NDK_VERSION: ${{ inputs.ndk-version }}
+      run: |
+        SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+        SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+        if [ ! -x "$SDKMANAGER" ]; then
+          SDKMANAGER="$(ls -d "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)"
+        fi
+        yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+        "$SDKMANAGER" "platforms;${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}" "ndk;${ANDROID_NDK_VERSION}"
+        NDK="$SDK_ROOT/ndk/$ANDROID_NDK_VERSION"
+        {
+          echo "ANDROID_HOME=$SDK_ROOT"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+          echo "NDK_HOME=$NDK"
+          echo "ANDROID_NDK_HOME=$NDK"
+        } >> "$GITHUB_ENV"
+        echo "ndk=$NDK" >> "$GITHUB_OUTPUT"

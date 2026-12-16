@@ -9,14 +9,42 @@ on:
 
 concurrency:
   group: android-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # 与 ci.yml 一致：PR 新提交取消旧运行，main 不取消。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name != 'workflow_dispatch'
+      - uses: dorny/paths-filter@v4
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+              - '!.github/ISSUE_TEMPLATE/**'
+              - '!.github/PULL_REQUEST_TEMPLATE.md'
+              - '!LICENSE'
+
   android-apk:
+    needs: [changes]
     # fork PR 拿不到 QOMICEX_PAT，easytier 依赖拉不下来；与 backend-check 保持一致只跑同仓 PR。
     if: |
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      !cancelled() &&
+      needs.changes.outputs.code != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -31,32 +59,13 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      # ubuntu runner 已带 Android SDK；setup-android 会先装已下架的 `tools` 包并失败。
-      # sdkmanager 不在 PATH，按 SDK 根目录定位 cmdline-tools，并把路径写入 GITHUB_ENV。
-      - name: Install SDK and NDK
+      - uses: ./.github/actions/setup-android
         id: android
-        run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(ls -d "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)"
-          fi
-          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
-          NDK="$SDK_ROOT/ndk/27.2.12479018"
-          {
-            echo "ANDROID_HOME=$SDK_ROOT"
-            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
-          } >> "$GITHUB_ENV"
-          echo "ndk=$NDK" >> "$GITHUB_OUTPUT"
 
       - name: Add Android Rust target
         run: rustup target add aarch64-linux-android
+
+      - uses: ./.github/actions/setup-rust-cache
 
       - name: Setup connector build deps
         id: connector
@@ -64,7 +73,16 @@ jobs:
         with:
           pat: ${{ secrets.QOMICEX_PAT }}
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @qomicex/plugin-ui build
 
       - name: Build debug APK (arm64)
         env:
@@ -80,7 +98,7 @@ jobs:
             "ANDROID_NDK_HOME=$NDK" \
             "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=$ARGS" \
             "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=$ARGS" \
-            pnpm exec tauri android build --debug --apk --target aarch64
+            pnpm exec tauri android build --debug --apk --target aarch64 --ci
 
       # connector 是产品能力，不允许被依赖裁剪悄悄去掉。
       # cargo tree 对空依赖只 warning + exit 0，必须断言 stdout 非空。

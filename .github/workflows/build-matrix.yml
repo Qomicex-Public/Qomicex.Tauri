@@ -1,0 +1,52 @@
+name: Build Matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '构建模式（release 产出已签名 release APK/自更新包；debug 只产调试产物）'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+      freebsdArch:
+        description: 'FreeBSD 架构'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - x64
+          - arm64
+      androidAbis:
+        description: 'Android ABI'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - arm64
+          - arm32
+          - x64
+  schedule:
+    # 每周一次产出三平台交叉构建产物，尽早暴露 FreeBSD/Android 构建环境漂移。
+    - cron: '0 18 * * 0'
+
+concurrency:
+  group: build-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cross-platform:
+    uses: ./.github/workflows/reusable-platform-build.yml
+    with:
+      mode: ${{ github.event.inputs.mode || 'release' }}
+      version: '0.1.0-ci'
+      displayVersion: 'v0.1.0-ci'
+      licenseRequired: false
+      buildPlatform: 'extras'
+      freebsdArch: ${{ github.event.inputs.freebsdArch || 'both' }}
+      androidAbis: ${{ github.event.inputs.androidAbis || 'all' }}
+    secrets: inherit
