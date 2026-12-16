@@ -89,6 +89,26 @@ class VirtualControllerModule(context: Context) : OverlayModule {
             settings.touchLookSensitivity,
         ) { value -> settings.touchLookSensitivity = value }
 
+        globalCard.addView(OverlaySettingRows.switchRow(
+            context,
+            context.getString(R.string.overlay_controller_show_border),
+            settings.controllerShowBorder,
+        ) { checked -> settings.controllerShowBorder = checked })
+        globalCard.addView(OverlaySettingRows.switchRow(
+            context,
+            context.getString(R.string.overlay_controller_edge_snap),
+            settings.controllerEdgeSnap,
+        ) { checked -> settings.controllerEdgeSnap = checked })
+        OverlaySettingRows.slider(
+            context,
+            globalCard,
+            context.getString(R.string.overlay_controller_snap_distance),
+            0.005f,
+            0.08f,
+            settings.controllerSnapDistance,
+            { value -> String.format(Locale.US, "%.1f%%", value * 100f) },
+        ) { value -> settings.controllerSnapDistance = value }
+
         val actionRow = OverlayComponents.row(context).apply {
             setPadding(0, OverlayTheme.dp(context, 14f).toInt(), 0, 0)
         }

@@ -25,6 +25,7 @@ class GameOverlayHost(
     private val inputMethodManager = activity.getSystemService(InputMethodManager::class.java)
     private val controller = VirtualControllerView(activity, controllerSink)
     private val performanceHud = PerformanceHudView(activity)
+    private val pointerCursor = PointerCursorView(activity)
     private var pendingQuickInput: Runnable? = null
     private val blocker = View(activity).apply {
         setBackgroundColor(Color.TRANSPARENT)
@@ -65,6 +66,13 @@ class GameOverlayHost(
         )
         root.addView(
             performanceHud,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        root.addView(
+            pointerCursor,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -163,11 +171,16 @@ class GameOverlayHost(
             pendingQuickInput?.let { root.removeCallbacks(it) }
             pendingQuickInput = null
             hideSoftInput()
+            pointerCursor.showAt(0f, 0f, false)
             if (textInput.isOpen()) {
                 textInput.close()
             }
         }
         performanceHud.setPaused(suspended)
+    }
+
+    fun updatePointerCursor(x: Float, y: Float, visible: Boolean) {
+        pointerCursor.showAt(x, y, visible)
     }
 
     override fun sendQuickInput(text: String) {
@@ -231,6 +244,7 @@ class GameOverlayHost(
         root.removeView(keyboardButton)
         root.removeView(ball)
         root.removeView(blocker)
+        root.removeView(pointerCursor)
         root.removeView(performanceHud)
         root.removeView(controller)
         if (wasOpen) {

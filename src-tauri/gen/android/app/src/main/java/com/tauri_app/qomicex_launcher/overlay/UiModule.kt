@@ -48,6 +48,11 @@ class UiModule(context: Context) : OverlayModule {
             settings.menuBallOpacity = value
             opacityValue.text = String.format(Locale.US, "%.2f", value)
         })
+        ballCard.addView(OverlaySettingRows.switchRow(
+            context,
+            context.getString(R.string.overlay_ui_ball_locked),
+            settings.menuBallLocked,
+        ) { checked -> settings.menuBallLocked = checked })
         val resetBall = OverlayComponents.button(
             context,
             context.getString(R.string.overlay_ui_reset_ball),
@@ -96,6 +101,11 @@ class UiModule(context: Context) : OverlayModule {
             setPadding(0, OverlayTheme.dp(context, 4f).toInt(), 0, OverlayTheme.dp(context, 4f).toInt())
         }
         perfCard.addView(memRow)
+        perfCard.addView(OverlaySettingRows.switchRow(
+            context,
+            context.getString(R.string.overlay_ui_show_fps_chart),
+            settings.showPerformanceChart,
+        ) { checked -> settings.showPerformanceChart = checked })
         val resetHud = OverlayComponents.button(
             context,
             context.getString(R.string.overlay_ui_reset_perf_hud),

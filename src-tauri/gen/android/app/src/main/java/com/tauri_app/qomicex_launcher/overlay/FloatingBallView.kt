@@ -162,6 +162,7 @@ class FloatingBallView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (settings.menuBallLocked) return true
                 val dx = event.x - downX
                 val dy = event.y - downY
                 if (!dragging && kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {

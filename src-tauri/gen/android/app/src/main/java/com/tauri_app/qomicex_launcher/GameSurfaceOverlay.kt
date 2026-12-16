@@ -23,7 +23,9 @@ import com.tauri_app.qomicex_launcher.overlay.GameOverlayHost
 import com.tauri_app.qomicex_launcher.overlay.GameTextInputSink
 import com.tauri_app.qomicex_launcher.overlay.GamepadInput
 import com.tauri_app.qomicex_launcher.overlay.GyroInput
+import com.tauri_app.qomicex_launcher.overlay.MouseControlMode
 import com.tauri_app.qomicex_launcher.overlay.OverlayComponents
+import com.tauri_app.qomicex_launcher.overlay.TouchGestureMode
 import com.tauri_app.qomicex_launcher.overlay.OverlaySettings
 import com.tauri_app.qomicex_launcher.overlay.OverlayTheme
 import com.tauri_app.qomicex_launcher.overlay.VirtualControllerSink
@@ -227,6 +229,7 @@ object GameSurfaceOverlay {
                         gamepadInput?.reset()
                     }
                     updateGyro()
+                    updatePointerCursor()
                 },
                 onReturnToLauncher = { suspendToLauncher() },
                 onStopGame = { GameServiceClient.stopActiveGames() },
@@ -300,6 +303,7 @@ object GameSurfaceOverlay {
             }
             showResumeButton(parent)
             updateGyro()
+            updatePointerCursor()
             Log.i(TAG, "已返回启动器，保留游戏进程")
         }
     }
@@ -319,6 +323,7 @@ object GameSurfaceOverlay {
             parent.bringChildToFront(container)
             overlayHost?.setSuspended(false)
             updateGyro()
+            updatePointerCursor()
             Log.i(TAG, "已从启动器返回游戏")
         }
     }
@@ -368,6 +373,7 @@ object GameSurfaceOverlay {
             }
             settingsListener = null
             settingsRef = null
+            overlayHost?.updatePointerCursor(0f, 0f, false)
             overlayHost?.destroy()
             overlayHost = null
             releaseGameInput()
@@ -408,6 +414,7 @@ object GameSurfaceOverlay {
                 hasCursor = true
             }
             updateGyro()
+            updatePointerCursor()
         }
     }
 
@@ -415,6 +422,7 @@ object GameSurfaceOverlay {
         main.post {
             activityResumed = true
             updateGyro()
+            updatePointerCursor()
         }
     }
 
@@ -425,6 +433,7 @@ object GameSurfaceOverlay {
             gyroInput?.setActive(false)
             gamepadInput?.reset()
             releaseGameInput()
+            updatePointerCursor()
         }
     }
 
@@ -470,6 +479,7 @@ object GameSurfaceOverlay {
     }
 
     private fun handleMouseGenericMotion(service: IGameService, event: MotionEvent): Boolean {
+        if (settingsRef?.physicalMouseControl != true) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER -> {
                 hasExternalMouse = false
@@ -489,10 +499,10 @@ object GameSurfaceOverlay {
                         val sensitivity = settingsRef?.externalMouseSensitivity ?: 1f
                         sendRelativeCursor(service, dx, dy, sensitivity)
                     } else {
-                        sendAbsoluteCursorFromWindow(service, x, y)
+                        sendVisibleExternalCursor(service, x, y)
                     }
                 } else if (!grabbing) {
-                    sendAbsoluteCursorFromWindow(service, x, y)
+                    sendVisibleExternalCursor(service, x, y)
                 }
                 lastExternalMouseX = x
                 lastExternalMouseY = y
@@ -513,14 +523,29 @@ object GameSurfaceOverlay {
         }
     }
 
+    private fun sendVisibleExternalCursor(service: IGameService, x: Float, y: Float) {
+        val view = root ?: return
+        val viewWidth = view.width.coerceAtLeast(1).toFloat()
+        val viewHeight = view.height.coerceAtLeast(1).toFloat()
+        val sensitivity = settingsRef?.externalMouseVisibleSensitivity ?: 1f
+        val mappedX = (((x - viewWidth / 2f) * sensitivity) + viewWidth / 2f).coerceIn(0f, viewWidth)
+        val mappedY = (((y - viewHeight / 2f) * sensitivity) + viewHeight / 2f).coerceIn(0f, viewHeight)
+        sendAbsoluteCursorFromWindow(service, mappedX, mappedY)
+    }
+
     private fun handleTouch(service: IGameService, touched: View, event: MotionEvent): Boolean {
         if (suspended) return false
         if (overlayHost?.isKeyboardOpen() == true) return true
         if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
             event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
         ) {
+            if (settingsRef?.physicalMouseControl != true) return true
             return handleMouseTouch(service, touched, event)
         }
+        val settings = settingsRef
+        if (settings?.gestureEnabled == false) return true
+        if (settings?.disableLeftHalfTouch == true && touched.width > 0 && event.x < touched.width / 2f) return true
+        val buildMode = settings?.gestureMode == TouchGestureMode.BUILD
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activeTouchPointerId = event.getPointerId(0)
@@ -533,10 +558,14 @@ object GameSurfaceOverlay {
                 touchMousePressed = false
                 if (!grabbing) {
                     sendAbsoluteCursor(service, touched, event.x, event.y)
-                    sendInput("sendMouseButton") {
-                        service.sendMouseButton(0, KeyMapping.GLFW_PRESS, 0)
+                    if (settings?.mouseControlMode == MouseControlMode.DRAG) {
+                        sendInput("sendMouseButton") {
+                            service.sendMouseButton(0, KeyMapping.GLFW_PRESS, 0)
+                        }
+                        touchMousePressed = true
                     }
-                    touchMousePressed = true
+                } else if (buildMode) {
+                    sendAbsoluteCursor(service, touched, event.x, event.y)
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -544,10 +573,10 @@ object GameSurfaceOverlay {
                 if (index < 0) return true
                 val x = event.getX(index)
                 val y = event.getY(index)
-                if (grabbing) {
-                    if (hypot((x - touchDownX).toDouble(), (y - touchDownY).toDouble()) > touchSlop(touched)) {
-                        touchMoved = true
-                    }
+                if (hypot((x - touchDownX).toDouble(), (y - touchDownY).toDouble()) > touchSlop(touched)) {
+                    touchMoved = true
+                }
+                if (grabbing && !buildMode) {
                     val sensitivity = settingsRef?.touchLookSensitivity ?: 1f
                     sendRelativeCursor(service, x - touchLastX, y - touchLastY, sensitivity)
                 } else {
@@ -577,6 +606,13 @@ object GameSurfaceOverlay {
                             service.sendMouseButton(0, KeyMapping.GLFW_RELEASE, 0)
                         }
                         touchMousePressed = false
+                    } else if (!touchMoved && SystemClock.uptimeMillis() - touchDownTime < 300L) {
+                        sendInput("sendMouseButton") {
+                            service.sendMouseButton(0, KeyMapping.GLFW_PRESS, 0)
+                        }
+                        sendInput("sendMouseButton") {
+                            service.sendMouseButton(0, KeyMapping.GLFW_RELEASE, 0)
+                        }
                     }
                 }
                 activeTouchPointerId = -1
@@ -654,9 +690,12 @@ object GameSurfaceOverlay {
     private fun handleGyroRotate(dxRadians: Float, dyRadians: Float) {
         if (suspended || !grabbing || menuOpen) return
         val service = serviceRef ?: return
-        val sensitivity = settingsRef?.gyroSensitivity ?: 1f
+        val settings = settingsRef
+        val sensitivity = settings?.gyroSensitivity ?: 1f
         val scale = GYRO_GAIN * sensitivity
-        sendRelativeCursor(service, dxRadians * scale, dyRadians * scale, 1f)
+        val dx = if (settings?.gyroInvertX == true) -dxRadians else dxRadians
+        val dy = if (settings?.gyroInvertY == true) -dyRadians else dyRadians
+        sendRelativeCursor(service, dx * scale, dy * scale, 1f)
     }
 
     private fun updateGyro() {
@@ -669,6 +708,22 @@ object GameSurfaceOverlay {
             serviceRef != null &&
             settings?.gyroEnabled == true
         gyroInput?.setActive(shouldRun)
+    }
+
+    private fun updatePointerCursor() {
+        val host = overlayHost ?: return
+        val visible = root != null &&
+            !suspended &&
+            !grabbing &&
+            hasCursor &&
+            !menuOpen &&
+            activityResumed &&
+            host.isMenuOpen().not()
+        if (visible) {
+            host.updatePointerCursor(cursorX, cursorY, true)
+        } else {
+            host.updatePointerCursor(0f, 0f, false)
+        }
     }
 
     private fun releaseGameInput() {
@@ -707,6 +762,7 @@ object GameSurfaceOverlay {
         cursorX = x / viewWidth * width
         cursorY = y / viewHeight * height
         hasCursor = true
+        updatePointerCursor()
         sendInput("sendCursorPos") { service.sendCursorPos(cursorX, cursorY) }
     }
 
@@ -720,6 +776,7 @@ object GameSurfaceOverlay {
         cursorX = x / viewWidth * width
         cursorY = y / viewHeight * height
         hasCursor = true
+        updatePointerCursor()
         sendInput("sendCursorPos") { service.sendCursorPos(cursorX, cursorY) }
     }
 
@@ -737,6 +794,7 @@ object GameSurfaceOverlay {
         }
         cursorX += dx * sensitivity
         cursorY += dy * sensitivity
+        updatePointerCursor()
         sendInput("sendCursorPos") { service.sendCursorPos(cursorX, cursorY) }
     }
 

@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
@@ -14,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import com.tauri_app.qomicex_launcher.R
 import java.util.Locale
+import kotlin.math.max
 
 /** 可拖动的性能浮层：显示 FPS 与设备内存占用。 */
 class PerformanceHudView(context: Context) : View(context) {
@@ -30,7 +32,26 @@ class PerformanceHudView(context: Context) : View(context) {
         textSize = 11f * resources.displayMetrics.scaledDensity
         color = Color.WHITE
     }
+    private val chartLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f * density
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        color = OverlayTheme.palette.primary
+    }
+    private val chartGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
+        color = Color.argb(55, 255, 255, 255)
+    }
+    private val chartFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(36, 255, 255, 255)
+    }
     private val rect = RectF()
+    private val chartRect = RectF()
+    private val chartPath = Path()
+    private val fpsHistory = ArrayDeque<Int>()
     private var active = false
     private var frames = 0
     private var fps = 0
@@ -52,6 +73,12 @@ class PerformanceHudView(context: Context) : View(context) {
             if (!active) return
             fps = frames
             frames = 0
+            if (settings.showPerformanceChart) {
+                fpsHistory.addLast(fps)
+                while (fpsHistory.size > CHART_SAMPLES) fpsHistory.removeFirst()
+            } else {
+                fpsHistory.clear()
+            }
             memoryText = readMemory()
             rebuildLines()
             updateRect()
@@ -100,7 +127,7 @@ class PerformanceHudView(context: Context) : View(context) {
         }
         rebuildLines()
         updateRect()
-        setActive(!paused && (settings.showPerformanceFps || settings.showPerformanceMemory))
+        setActive(!paused && (settings.showPerformanceFps || settings.showPerformanceMemory || settings.showPerformanceChart))
         invalidate()
     }
 
@@ -134,7 +161,7 @@ class PerformanceHudView(context: Context) : View(context) {
 
     private fun rebuildLines() {
         val result = mutableListOf<String>()
-        if (settings.showPerformanceFps) {
+        if (settings.showPerformanceFps || settings.showPerformanceChart) {
             result.add(context.getString(R.string.overlay_perf_fps, fps))
         }
         if (settings.showPerformanceMemory) {
@@ -168,9 +195,12 @@ class PerformanceHudView(context: Context) : View(context) {
         }
         val pad = 9f * density
         val lineHeight = (textPaint.fontMetrics.descent - textPaint.fontMetrics.ascent + 2f * density)
+        val chart = settings.showPerformanceChart
         val maxWidth = lines.maxOfOrNull { textPaint.measureText(it) } ?: 0f
-        val boxWidth = (maxWidth + pad * 2f).coerceAtLeast(72f * density)
-        val boxHeight = (lineHeight * lines.size.coerceAtLeast(1) + pad * 2f).coerceAtLeast(30f * density)
+        var boxWidth = (maxWidth + pad * 2f).coerceAtLeast(72f * density)
+        if (chart) boxWidth = boxWidth.coerceAtLeast(136f * density)
+        var boxHeight = (lineHeight * lines.size.coerceAtLeast(1) + pad * 2f).coerceAtLeast(30f * density)
+        if (chart) boxHeight += CHART_HEIGHT_DP * density + 2f * density
         val minX = boxWidth / 2f + 4f * density
         val maxX = (width - boxWidth / 2f - 4f * density).coerceAtLeast(minX)
         val minY = boxHeight / 2f + 4f * density
@@ -202,6 +232,33 @@ class PerformanceHudView(context: Context) : View(context) {
             canvas.drawText(line, rect.left + pad, baseline, textPaint)
             baseline += lineHeight
         }
+        if (!settings.showPerformanceChart) return
+        val chartHeight = CHART_HEIGHT_DP * density
+        val chartLeft = rect.left + pad
+        val chartRight = rect.right - pad
+        val chartBottom = rect.bottom - pad
+        val chartTop = chartBottom - chartHeight
+        chartRect.set(chartLeft, chartTop, chartRight, chartBottom)
+        canvas.drawRect(chartRect, chartFillPaint)
+        canvas.drawLine(chartLeft, chartTop, chartRight, chartTop, chartGridPaint)
+        canvas.drawLine(chartLeft, chartBottom, chartRight, chartBottom, chartGridPaint)
+        if (fpsHistory.isEmpty()) return
+        val maxFps = max(60, ((maxOf(fpsHistory.maxOrNull() ?: 0, 60) + 29) / 30) * 30)
+        val step = (chartRight - chartLeft) / (CHART_SAMPLES - 1).coerceAtLeast(1)
+        val startX = chartRight - (fpsHistory.size - 1) * step
+        chartPath.reset()
+        fpsHistory.forEachIndexed { index, sample ->
+            val x = startX + index * step
+            val fraction = (sample.toFloat() / maxFps.toFloat()).coerceIn(0f, 1f)
+            val y = chartBottom - fraction * (chartBottom - chartTop)
+            if (index == 0) chartPath.moveTo(x, y) else chartPath.lineTo(x, y)
+        }
+        canvas.drawPath(chartPath, chartLinePaint)
+        val lastIndex = fpsHistory.size - 1
+        val lastX = startX + lastIndex * step
+        val lastFraction = (fpsHistory.last().toFloat() / maxFps.toFloat()).coerceIn(0f, 1f)
+        val lastY = chartBottom - lastFraction * (chartBottom - chartTop)
+        canvas.drawCircle(lastX, lastY, 2.2f * density, chartLinePaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -235,5 +292,10 @@ class PerformanceHudView(context: Context) : View(context) {
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private companion object {
+        const val CHART_SAMPLES = 30
+        const val CHART_HEIGHT_DP = 34f
     }
 }

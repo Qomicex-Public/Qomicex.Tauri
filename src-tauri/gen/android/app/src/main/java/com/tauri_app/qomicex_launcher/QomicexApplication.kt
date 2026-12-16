@@ -7,6 +7,7 @@ import com.qomicex.platform.PlatformBridge
 import com.tauri_app.qomicex_launcher.overlay.DebugOverlayModule
 import com.tauri_app.qomicex_launcher.overlay.ExternalInputModule
 import com.tauri_app.qomicex_launcher.overlay.GameActionsModule
+import com.tauri_app.qomicex_launcher.overlay.GestureModule
 import com.tauri_app.qomicex_launcher.overlay.GamepadModule
 import com.tauri_app.qomicex_launcher.overlay.GyroModule
 import com.tauri_app.qomicex_launcher.overlay.LogModule
@@ -38,6 +39,7 @@ class QomicexApplication : Application() {
             }
             OverlayModuleRegistry.register(GameActionsModule(this))
             OverlayModuleRegistry.register(VirtualControllerModule(this))
+            OverlayModuleRegistry.register(GestureModule(this))
             OverlayModuleRegistry.register(ExternalInputModule(this))
             OverlayModuleRegistry.register(GamepadModule(this))
             OverlayModuleRegistry.register(GyroModule(this))
