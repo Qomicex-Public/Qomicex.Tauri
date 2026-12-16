@@ -269,8 +269,6 @@ jobs:
             echo "PKG_CONFIG_SYSROOT_DIR=$SYSROOT_DIR"
             echo "PKG_CONFIG_LIBDIR=$SYSROOT_DIR/usr/local/libdata/pkgconfig:$SYSROOT_DIR/usr/local/lib/pkgconfig:$SYSROOT_DIR/usr/local/share/pkgconfig:$SYSROOT_DIR/usr/libdata/pkgconfig:$SYSROOT_DIR/usr/share/pkgconfig"
             echo "PKG_CONFIG_PATH="
-            echo "C_INCLUDE_PATH=$SYSROOT_DIR/usr/local/include:$SYSROOT_DIR/usr/include"
-            echo "LIBRARY_PATH=$SYSROOT_DIR/usr/local/lib:$SYSROOT_DIR/usr/lib:$SYSROOT_DIR/lib"
             echo "BINDGEN_EXTRA_CLANG_ARGS_${TARGET}=--target=$TARGET --sysroot=$SYSROOT_DIR -isystem $SYSROOT_DIR/usr/include -isystem $SYSROOT_DIR/usr/local/include"
             echo "BINDGEN_EXTRA_CLANG_ARGS_${SAFE_TARGET}=--target=$TARGET --sysroot=$SYSROOT_DIR -isystem $SYSROOT_DIR/usr/include -isystem $SYSROOT_DIR/usr/local/include"
           } >> "$GITHUB_ENV"
