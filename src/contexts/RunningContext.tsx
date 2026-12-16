@@ -233,8 +233,8 @@ export function RunningProvider({ children }: { children: ReactNode }) {
    * `versions/<version>/<version>.json` 读要求，传纯游戏版本会查不到文件。 */
   const ensureJavaForLaunch = useCallback(async (id: string, version: string, javaInfo: JavaCheckInfo, seq: number): Promise<boolean> => {
     if (!version || !javaInfo.gameDir) return true
-    // 用户明确指定了 Java（实例或全局默认）：尊重其选择，只走既有的版本不匹配确认弹窗，不自动下载
-    if (javaInfo.path || getSettings().defaultJavaPath) return true
+    // 用户明确指定了实例 Java：尊重其选择，只走既有的版本不匹配确认弹窗，不自动下载
+    if (javaInfo.path) return true
 
     let required = 0
     try {
@@ -255,12 +255,19 @@ export function RunningProvider({ children }: { children: ReactNode }) {
     if (!required) return true
 
     // 与后端 `satisfies` 一致：Java 8 必须恰好 8，更高版本跑不了 1.8 的实例
+    const majorMatches = (major: number) => (required === 8 ? major === 8 : major >= required)
     const hasMatch = (list: { majorVersion?: number; versionID: number; state: string }[]) =>
       list.some(r => {
         if (r.state !== 'Valid') return false
-        const major = r.majorVersion ?? r.versionID
-        return required === 8 ? major === 8 : major >= required
+        return majorMatches(r.majorVersion ?? r.versionID)
       })
+
+    // 全局默认 Java 仅在版本兼容时按已指定处理；不兼容时仍走自动匹配/下载
+    const defaultJavaPath = getSettings().defaultJavaPath
+    if (defaultJavaPath) {
+      const rt = getRuntimes().find(r => r.path === defaultJavaPath)
+      if (rt && rt.state === 'Valid' && majorMatches(rt.majorVersion ?? rt.versionID)) return true
+    }
 
     // 预检必须用合并列表（`/java/list`）：后端启动选 Java 用的就是它，含深扫缓存
     // 与下载目录。用 `/java/search` 看不到缓存条目，会为了一个已经扫到的 Java 白下载。
@@ -269,6 +276,7 @@ export function RunningProvider({ children }: { children: ReactNode }) {
       runtimes = await getJavaList('quick')
     } catch (e) {
       // 查询失败不等于本机没有 Java；此时自动下载只会重复安装已有运行时。
+      if (launchSeqRef.current.get(id) !== seq) return false
       logWarn('java.list.lookup-failed', e, { instance: id, version })
       return true
     }

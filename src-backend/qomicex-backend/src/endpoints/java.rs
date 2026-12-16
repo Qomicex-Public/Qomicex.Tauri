@@ -103,7 +103,7 @@ pub(crate) async fn merged_java_runtimes(
 
 /// 带时间预算的深度扫描，只返回 Valid。
 ///
-/// 深扫结果由调用方落扫描缓存，安装完成后启动/预检能复用同一批运行时（issue #522）。
+/// 深扫结果在内部通过 `search_and_cache` 写入扫描缓存，安装完成后启动/预检能复用同一批运行时（issue #522）。
 /// 全盘 BFS 在机械盘/大容量盘上可能跑很久，超时返回 `None` 让调用方继续走别的
 /// 分支（扫描线程自行跑完，结果丢弃）。放在 `spawn_blocking` 里跑，避免占住
 /// 异步 worker（scanner 是同步实现）。
@@ -150,10 +150,11 @@ pub(crate) async fn deep_scan_java_runtimes(
 pub(crate) fn default_java_path() -> Option<String> {
     let settings = crate::settings::load_settings();
     let path = settings.default_java_path.trim();
-    if path.is_empty() || !Path::new(path).is_file() {
+    if path.is_empty() {
         return None;
     }
-    Some(path.to_string())
+    let exe = resolve_java_executable(path)?;
+    Path::new(&exe).is_file().then_some(exe)
 }
 
 /// 默认 Java 路径在满足实例所需大版本时生效；不兼容时返回 None 回落到自动选择。

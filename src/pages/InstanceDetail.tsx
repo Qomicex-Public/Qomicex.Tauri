@@ -4216,7 +4216,7 @@ export default function InstanceDetailPage() {
                     const usedMb = Math.max(0, totalMb - availMb)
                     const gameMb = Math.min(form.maxMemory, totalMb)
                     const usedPct = (usedMb / totalMb) * 100
-                    const gamePct = (gameMb / totalMb) * 100
+                    const gamePct = Math.min((gameMb / totalMb) * 100, Math.max(0, 100 - usedPct))
                     return (
                       <div className="space-y-1">
                         <div className="flex h-2 overflow-hidden rounded-full bg-muted">

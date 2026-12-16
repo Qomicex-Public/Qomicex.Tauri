@@ -794,7 +794,7 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                     const gameMb = Math.min(defaultMaxMemory, totalMb)
                     const totalPx = totalMb
                     const usedPct = (usedMb / totalPx) * 100
-                    const gamePct = (gameMb / totalPx) * 100
+                    const gamePct = Math.min((gameMb / totalPx) * 100, Math.max(0, 100 - usedPct))
                     return (
                       <div className="space-y-1">
                         <div className="flex h-2 overflow-hidden rounded-full bg-muted">

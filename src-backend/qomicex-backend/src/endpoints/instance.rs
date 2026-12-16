@@ -3434,7 +3434,8 @@ mod java_resolution_tests {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let root =
             std::env::temp_dir().join(format!("qomicex-java-default-{}", uuid::Uuid::new_v4()));
-        let default_exe = write_fake_java(&root.join("default17"), 17);
+        let default_dir = root.join("default17");
+        let default_exe = write_fake_java(&default_dir, 17);
         let custom_exe = write_fake_java(&root.join("custom21"), 21);
         std::fs::create_dir_all(root.join("QML")).unwrap();
         std::fs::write(
@@ -3451,7 +3452,7 @@ mod java_resolution_tests {
             "defaultMaxMemory": 4096,
             "jvmArgs": "",
             "language": "zh-CN",
-            "defaultJavaPath": default_exe.clone(),
+            "defaultJavaPath": default_dir.to_string_lossy(),
             "downloadTimeout": 60,
             "translationProvider": "index",
             "cornerRadius": 8,
