@@ -8,6 +8,7 @@ import "./lib/fps-limiter.ts";
 import gsap from "gsap";
 import { installDragRegions } from "@qomicex/plugin-ui";
 import { installGlobalErrorLogging, logError } from "./lib/frontendLog.ts";
+import { installInputModality } from "./lib/inputModality.ts";
 import "./index.css";
 
 // 触控板友好的窗口拖动区（实现见 @qomicex/plugin-ui 的 lib/dragRegions）：
@@ -16,6 +17,7 @@ installDragRegions();
 
 // 全局未捕获异常上报：必须在 App 及其依赖求值前安装，覆盖启动阶段的错误。
 installGlobalErrorLogging();
+installInputModality();
 
 // 主线程被长任务阻塞（首屏 React 提交 + 玻璃卡片布局）时，GSAP 下一帧会按真实
 // 经过时间补齐，动画直接跳到终态——表现就是「有时候没有入场动画」。默认 500ms

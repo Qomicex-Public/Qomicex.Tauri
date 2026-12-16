@@ -86,3 +86,6 @@ semver = "1"
 [target.'cfg(target_os = "android")'.dependencies]
 qomicex-backend = { path = "../src-backend/qomicex-backend" }
 uuid = { version = "1", features = ["v4"] }
+jni = "0.21"
+ndk-context = "0.1"
+libc = "0.2"

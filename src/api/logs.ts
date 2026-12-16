@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { get, del, post, apiFetch } from './client.ts'
+import { openFolder } from './settings.ts'
+import { IS_ANDROID_BUILD } from '../lib/platform.ts'
 
 export interface LogEntry {
   path: string
@@ -33,11 +35,17 @@ export function deleteLog(path: string): Promise<void> {
   return del(`/logs?path=${encodeURIComponent(path)}`)
 }
 
+function isAndroidRuntime(): boolean {
+  return IS_ANDROID_BUILD || (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent))
+}
+
 export function openLog(path: string): Promise<void> {
+  if (isAndroidRuntime()) return openFolder(path)
   return post('/logs/open', { path })
 }
 
 export function openLogDir(path: string): Promise<void> {
+  if (isAndroidRuntime()) return openFolder(path)
   return post('/logs/open-dir', { path })
 }
 

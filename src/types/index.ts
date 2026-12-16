@@ -16,6 +16,10 @@ export interface SystemInfo {
   dataDir?: string
   /** 官方启动器（Mojang）的默认游戏目录（跨平台解析）。 */
   officialGameDir?: string
+  /** Android 私有默认游戏目录（应用私有存储） */
+  privateGameDir?: string
+  /** Android 公有游戏目录（/storage/emulated/0/QML/games） */
+  publicGameDir?: string
 }
 
 export interface JavaRuntime {

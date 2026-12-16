@@ -108,6 +108,9 @@ pub fn router() -> Router<SharedState> {
         .route("/settings", get(get_settings).put(put_settings))
         .route("/settings/data-dir", get(get_data_dir).put(put_data_dir))
         .route("/settings/open-folder", post(open_folder))
+        .route("/settings/list-dir", post(list_dir))
+        .route("/settings/ensure-dir", post(ensure_dir))
+        .route("/settings/backgrounds-dir", get(backgrounds_dir_path))
         .route("/settings/open-backgrounds", post(open_backgrounds))
         .route("/settings/backgrounds", get(list_backgrounds))
         .route("/settings/backgrounds/{name}", get(get_background))
@@ -228,6 +231,22 @@ async fn sysinfo(State(state): State<SharedState>) -> ApiResult<Json<SystemInfoR
         official_game_dir: crate::settings::official_game_dir()
             .to_string_lossy()
             .into_owned(),
+        #[cfg(target_os = "android")]
+        private_game_dir: Some(
+            crate::settings::private_game_dir()
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        #[cfg(not(target_os = "android"))]
+        private_game_dir: None,
+        #[cfg(target_os = "android")]
+        public_game_dir: Some(
+            crate::settings::public_game_dir()
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        #[cfg(not(target_os = "android"))]
+        public_game_dir: None,
     }))
 }
 
@@ -339,9 +358,26 @@ async fn open_folder(Json(body): Json<OpenPathRequest>) -> ApiResult<StatusCode>
             .into_owned();
     }
     ensure_dir_for_open(std::path::Path::new(&path))?;
-    open::that_detached(&path)
-        .map_err(|e| ApiError::internal(format!("Open folder failed: {e}")))?;
+    avoid_desktop_open(std::path::Path::new(&path))?;
     Ok(StatusCode::OK)
+}
+
+/// Android 没有桌面 shell，打开文件夹由前端应用内文件浏览器承接；
+/// 这里拒绝而非假装成功，避免继续依赖 `open::that_detached`。
+fn avoid_desktop_open(path: &std::path::Path) -> ApiResult<()> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        Err(ApiError::bad_request(
+            "ANDROID_USE_IN_APP_BROWSER",
+            "Android uses the in-app folder browser",
+        ))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        open::that_detached(path)
+            .map_err(|e| ApiError::internal(format!("Open folder failed: {e}")))
+    }
 }
 
 /// 只补齐目标目录本身。父目录不存在说明宿主目录（如已删除实例的版本目录）已消失，
@@ -359,10 +395,88 @@ fn ensure_dir_for_open(target: &std::path::Path) -> ApiResult<()> {
     Ok(())
 }
 
+async fn list_dir(Json(body): Json<OpenPathRequest>) -> ApiResult<Json<DirListResponse>> {
+    let mut path = body.path.trim().to_string();
+    if path.is_empty() {
+        return Err(ApiError::bad_request(
+            "INVALID_PATH",
+            "Directory path is empty",
+        ));
+    }
+    if std::path::Path::new(&path).is_relative() {
+        path = crate::settings::resolve_base_dir()
+            .join(&path)
+            .to_string_lossy()
+            .into_owned();
+    }
+    let mut dir = std::path::Path::new(&path).to_path_buf();
+    if dir.is_file() {
+        dir = dir
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| ApiError::bad_request("NOT_A_DIRECTORY", "Path is not a directory"))?;
+    } else {
+        ensure_dir_for_open(&dir)?;
+    }
+    if !dir.is_dir() {
+        return Err(ApiError::bad_request(
+            "NOT_A_DIRECTORY",
+            "Path is not a directory",
+        ));
+    }
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let metadata = entry.metadata().ok();
+        let is_dir = metadata.as_ref().is_some_and(|m| m.is_dir());
+        let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
+        let full = entry.path().to_string_lossy().into_owned();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        entries.push(DirEntryInfo {
+            name,
+            path: full,
+            is_dir,
+            size,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    let canonical = dir.canonicalize().unwrap_or(dir);
+    let parent = canonical.parent().map(|p| p.to_string_lossy().into_owned());
+    Ok(Json(DirListResponse {
+        path: canonical.to_string_lossy().into_owned(),
+        parent,
+        entries,
+    }))
+}
+
+async fn ensure_dir(Json(body): Json<OpenPathRequest>) -> ApiResult<StatusCode> {
+    let path = body.path.trim();
+    if path.is_empty() {
+        return Err(ApiError::bad_request(
+            "INVALID_PATH",
+            "Directory path is empty",
+        ));
+    }
+    std::fs::create_dir_all(path)?;
+    Ok(StatusCode::OK)
+}
+
+async fn backgrounds_dir_path() -> ApiResult<Json<OpenPathResponse>> {
+    let dir = backgrounds_dir();
+    std::fs::create_dir_all(&dir)?;
+    Ok(Json(OpenPathResponse {
+        path: dir.to_string_lossy().into_owned(),
+    }))
+}
+
 async fn open_backgrounds() -> ApiResult<StatusCode> {
     let dir = backgrounds_dir();
     std::fs::create_dir_all(&dir)?;
-    let _ = open::that_detached(&dir);
+    avoid_desktop_open(&dir)?;
     Ok(StatusCode::OK)
 }
 

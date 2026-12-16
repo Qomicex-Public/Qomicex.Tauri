@@ -110,7 +110,7 @@ pub(crate) fn official_game_dir() -> PathBuf {
             .unwrap_or_else(|| PathBuf::from(".minecraft"))
     }
     // Android 上没有官方启动器，且 `dirs::home_dir()` 按 ROM 取值（常为 `/`），
-    // 拼出的 `/.minecraft` 不可写，因此游戏目录落在启动器自己的数据目录下。
+    // 拼出的 `/.minecraft` 不可写，因此默认游戏目录落在启动器私有数据目录下。
     #[cfg(target_os = "android")]
     {
         resolve_base_dir().join("game")
@@ -120,6 +120,18 @@ pub(crate) fn official_game_dir() -> PathBuf {
 /// 新装/重置时的默认游戏目录：官方启动器目录。
 pub(crate) fn default_game_dir() -> String {
     official_game_dir().to_string_lossy().into_owned()
+}
+
+/// Android 私有默认游戏目录（应用私有存储内）。
+#[cfg(any(test, target_os = "android"))]
+pub(crate) fn private_game_dir() -> PathBuf {
+    resolve_base_dir().join("game")
+}
+
+/// Android 公有游戏目录：公共存储根下的 `QML/games`。
+#[cfg(any(test, target_os = "android"))]
+pub(crate) fn public_game_dir() -> PathBuf {
+    PathBuf::from("/storage/emulated/0/QML/games")
 }
 
 /// 解析 `gameDir`：绝对路径原样返回，相对路径按**用户主目录**展开。
@@ -162,6 +174,15 @@ mod default_dir_tests {
             std::path::PathBuf::from(default_game_dir()),
             official_game_dir()
         );
+    }
+
+    #[test]
+    fn android_fixed_game_dirs_are_private_and_public() {
+        assert_eq!(
+            public_game_dir(),
+            PathBuf::from("/storage/emulated/0/QML/games")
+        );
+        assert!(private_game_dir().ends_with("game"));
     }
 
     #[test]

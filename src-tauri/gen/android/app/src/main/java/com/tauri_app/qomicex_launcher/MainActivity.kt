@@ -23,6 +23,7 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    StorageAccess.attach(this)
     requestNotificationPermission()
     GameSurfaceOverlay.install(this)
   }

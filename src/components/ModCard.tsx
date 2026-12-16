@@ -221,7 +221,7 @@ export default function ModCard({
         'absolute left-2.5 top-1/2 z-10 -translate-y-1/2 transition-all duration-200',
         selectMode || selected
           ? 'opacity-100 scale-100'
-          : 'pointer-events-none opacity-0 scale-90 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:scale-100 focus-within:pointer-events-auto focus-within:opacity-100'
+          : 'pointer-events-none opacity-0 scale-90 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:scale-100 focus-within:pointer-events-auto focus-within:opacity-100 touch:pointer-events-auto touch:opacity-100 touch:scale-100'
       )}
       onClick={(e) => {
         // 复选框独立于卡片选中逻辑：阻止冒泡避免二次 toggle（一次点击 = 一次状态切换）
@@ -284,7 +284,7 @@ export default function ModCard({
           <button
             type="button"
             aria-label={t('instanceDetail.mods.moreActions')}
-            className={cn('flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring', menuOpen ? 'opacity-100' : 'opacity-0')}
+            className={cn('flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 touch:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring', menuOpen ? 'opacity-100' : 'opacity-0')}
           >
             <Ellipsis className="h-4 w-4" />
           </button>
@@ -411,7 +411,7 @@ export default function ModCard({
           {detailed ? (
             <CardContent className={cn(
               'relative flex items-center gap-4 p-4 transition-[padding] duration-200',
-              (selectMode || selected) ? 'pl-10' : 'group-hover:pl-10 focus-within:pl-10'
+              (selectMode || selected) ? 'pl-10' : 'group-hover:pl-10 focus-within:pl-10 touch:pl-10'
             )}>
               {selectionBar}
               {checkbox}
@@ -449,7 +449,7 @@ export default function ModCard({
           ) : (
             <CardContent className={cn(
               'relative flex items-center gap-2.5 px-2.5 py-2 transition-[padding] duration-200',
-              (selectMode || selected) ? 'pl-9' : 'group-hover:pl-9 focus-within:pl-9'
+              (selectMode || selected) ? 'pl-9' : 'group-hover:pl-9 focus-within:pl-9 touch:pl-9'
             )}>
               {selectionBar}
               {checkbox}

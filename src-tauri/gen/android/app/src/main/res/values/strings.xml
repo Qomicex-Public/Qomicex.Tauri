@@ -3,6 +3,7 @@
     <string name="main_activity_title">"Qomicex Launcher"</string>
     <string name="game_service_channel">"游戏运行"</string>
     <string name="game_service_title">"Minecraft 正在运行"</string>
+    <string name="game_service_stop">"停止"</string>
     <string name="overlay_menu_title">"游戏菜单"</string>
     <string name="overlay_close">"关闭"</string>
     <string name="overlay_state_on">"开"</string>

@@ -510,7 +510,7 @@ function ResourceCard({
               变成带文字的「更换版本」，因为此时它不再是安装，而是替换现有版本。
               默认隐藏、hover 卡片时从右侧滑入；键盘可达由 group-focus-within 兜底
               （Tab 到任一按钮即整行显形，避免键盘用户聚焦到「看不见的按钮」）。 */}
-          <div className="flex flex-row items-center gap-2 transition-[opacity,transform] duration-150 sm:translate-x-3 sm:opacity-0 sm:group-hover:translate-x-0 sm:group-hover:opacity-100 sm:group-hover:delay-[120ms] sm:group-focus-within:translate-x-0 sm:group-focus-within:opacity-100 sm:group-focus-within:delay-[120ms]">
+          <div className="flex flex-row items-center gap-2 transition-[opacity,transform] duration-150 sm:translate-x-3 sm:opacity-0 sm:group-hover:translate-x-0 sm:group-hover:opacity-100 sm:group-hover:delay-[120ms] sm:group-focus-within:translate-x-0 sm:group-focus-within:opacity-100 sm:group-focus-within:delay-[120ms] touch:translate-x-0 touch:opacity-100">
             <Tooltip content={installed ? t('resource.changeVersion') : t('resource.install')}>
               <Button
                 variant="outline"
@@ -1624,7 +1624,7 @@ export default function ResourceCenter() {
                           // 用 opacity 而非 hidden：`display:none` 的元素不可聚焦，
                           // group-focus-within 永远触发不了（死结），纯键盘用户就无法
                           // 访问重命名/删除。opacity 保留可聚焦性，Tab 到此处即显形。
-                          <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/rail:opacity-100 group-focus-within/rail:opacity-100">
+                          <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/rail:opacity-100 group-focus-within/rail:opacity-100 touch:opacity-100">
                             <button
                               type="button"
                               onClick={() => { setFavFolderMenuOpen(false); void handleRenameFolder(row.key, row.label) }}

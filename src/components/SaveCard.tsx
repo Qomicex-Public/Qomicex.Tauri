@@ -96,7 +96,7 @@ export default function SaveCard({ save, instanceId, onRefresh, selected, onSele
       {/* 基础内边距 p-4 必须恒在条件外：放进 else 分支会在选中时被 pl-10 顶掉，
           只剩 CardContent 默认的 pt-0 —— 选中一项后内容整体上跳 16px、卡片矮 8px
           （issue #116）。与 ModCard / ResourcePackCard / ShaderCard / DataPackCard 同一范式。 */}
-      <CardContent className={cn('relative flex items-center gap-4 p-4 transition-[padding] duration-200', selectMode || selected ? 'pl-10' : 'group-hover:pl-10 focus-within:pl-10')}>
+      <CardContent className={cn('relative flex items-center gap-4 p-4 transition-[padding] duration-200', selectMode || selected ? 'pl-10' : 'group-hover:pl-10 focus-within:pl-10 touch:pl-10')}>
         <div className={cn('absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-r-full bg-primary transition-all duration-200', selected ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
         {/* 复选框：批量选择模式 / 已选中时常驻，否则 Hover 淡入；点击独立于卡片选中逻辑 */}
         {onSelect && (
@@ -105,7 +105,7 @@ export default function SaveCard({ save, instanceId, onRefresh, selected, onSele
               'absolute left-2.5 top-1/2 z-10 -translate-y-1/2 transition-all duration-200',
               selectMode || selected
                 ? 'opacity-100 scale-100'
-                : 'pointer-events-none opacity-0 scale-90 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:scale-100 focus-within:pointer-events-auto focus-within:opacity-100'
+                : 'pointer-events-none opacity-0 scale-90 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:scale-100 focus-within:pointer-events-auto focus-within:opacity-100 touch:pointer-events-auto touch:opacity-100 touch:scale-100'
             )}
             onClick={(e) => {
               // 阻止冒泡避免触发卡片自身的 onClick 造成二次 toggle
@@ -154,7 +154,7 @@ export default function SaveCard({ save, instanceId, onRefresh, selected, onSele
             </>
           )}
         </div>
-        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 touch:opacity-100 transition-opacity">
           <Tooltip content={t('dialogs.save.worldPreview')}>
             <button aria-label={t('dialogs.save.worldPreview')} onClick={(e) => { e.stopPropagation(); setPreviewOpen(true) }} className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-primary/10 hover:text-primary">
               <MapIcon className="h-3.5 w-3.5" />

@@ -16,6 +16,8 @@ mod logger;
 mod curseforge_dl;
 // 移动端进程内后端宿主（ADR-146）：无 sidecar，路由跑在启动器进程里。
 #[cfg(target_os = "android")]
+mod android_exit_hook;
+#[cfg(target_os = "android")]
 mod backend_host;
 mod deep_link;
 mod dialog_cmd;
@@ -463,6 +465,10 @@ pub fn run() {
             webkit::webkit_compat_active,
             #[cfg(target_os = "android")]
             backend_host::backend_base_url,
+            #[cfg(target_os = "android")]
+            backend_host::has_public_storage_access,
+            #[cfg(target_os = "android")]
+            backend_host::request_public_storage_access,
             #[cfg(all(target_os = "android", debug_assertions))]
             backend_host::android_jvm_probe,
             #[cfg(desktop)]

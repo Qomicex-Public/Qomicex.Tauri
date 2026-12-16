@@ -4,9 +4,11 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import android.os.RemoteException
@@ -14,6 +16,8 @@ import android.util.Log
 import android.view.Surface
 import com.qomicex.platform.ExecBridge
 import com.qomicex.platform.PlatformBridge
+import org.json.JSONObject
+import java.io.File
 
 /**
  * 运行游戏 JVM 的独立进程服务（android:process=":game"）。
@@ -30,6 +34,7 @@ class GameService : Service() {
         override fun start(planJson: String, callback: IGameCallback) {
             ensureForeground()
             callbackRef = callback
+            installExitHook(planJson)
             Thread({
                 val code = PlatformBridge.runJvmInService(planJson) { stream, line ->
                     try {
@@ -43,6 +48,7 @@ class GameService : Service() {
                 } catch (_: RemoteException) {
                 }
                 callbackRef = null
+                removeForeground()
                 stopSelf()
             }, "qomicex-game-jvm").start()
         }
@@ -131,6 +137,7 @@ class GameService : Service() {
     override fun onDestroy() {
         ExecBridge.grabStateListener = null
         callbackRef = null
+        removeForeground()
         super.onDestroy()
     }
 
@@ -149,10 +156,31 @@ class GameService : Service() {
         }
     }
 
+    private fun installExitHook(planJson: String) {
+        val javaHome = try {
+            JSONObject(planJson).optString("javaHome")
+        } catch (_: Exception) {
+            ""
+        }
+        if (javaHome.isEmpty()) {
+            Log.w(TAG, "plan 缺少 javaHome，跳过退出码 hook")
+            return
+        }
+        val exitFile = File(filesDir, EXIT_CODE_FILE)
+        val installed = nativeInstallExitHook(javaHome, exitFile.absolutePath)
+        if (!installed) {
+            Log.w(TAG, "退出码 hook 安装失败，将回退 -1")
+        }
+    }
+
+    private external fun nativeInstallExitHook(javaHome: String, exitFile: String): Boolean
+
+    private fun notificationPermissionGranted(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
     private fun ensureForeground() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!notificationPermissionGranted()) {
             Log.w(TAG, "POST_NOTIFICATIONS 未授予：前台服务继续运行，但通知不可见")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -169,15 +197,43 @@ class GameService : Service() {
         } else {
             Notification.Builder(this)
         }
-        val notification = builder
+        builder
             .setContentTitle(getString(R.string.game_service_title))
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
-            .build()
-        startForeground(0x5147, notification)
+        if (notificationPermissionGranted()) {
+            val stopIntent = Intent(this, GameStopReceiver::class.java).setAction(ACTION_STOP)
+            val stopPending = PendingIntent.getBroadcast(
+                this,
+                0,
+                stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_media_pause),
+                    getString(R.string.game_service_stop),
+                    stopPending,
+                ).build(),
+            )
+        }
+        startForeground(NOTIFICATION_ID, builder.build())
     }
 
-    private companion object {
-        const val TAG = "QomicexGameService"
+    private fun removeForeground() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.tauri_app.qomicex_launcher.action.STOP_GAME"
+        const val EXIT_CODE_FILE = "jvm_exit_code"
+        private const val NOTIFICATION_ID = 0x5147
+        private const val TAG = "QomicexGameService"
     }
 }

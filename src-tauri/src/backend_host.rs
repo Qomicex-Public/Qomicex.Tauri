@@ -188,6 +188,126 @@ async fn probe_health(addr: std::net::SocketAddr, token: &str) -> Result<(), Str
         .map_err(|_| "健康检查超时".to_string())?
 }
 
+/// Android 公有目录需要“所有文件访问权限”；桌面无此概念，永远返回 true。
+#[tauri::command]
+pub async fn has_public_storage_access() -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        android_storage_access::call_bool("hasAllFilesAccess").await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+pub async fn request_public_storage_access() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let result = android_storage_access::call_void("requestAllFilesAccess").await;
+        if let Err(error) = &result {
+            log::warn!("[backend-host] request public storage access failed: {error}");
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android_storage_access {
+    use jni::objects::{JClass, JObject, JValue};
+    use jni::JavaVM;
+
+    fn with_storage_class<T>(
+        method: &str,
+        signature: &str,
+        call: impl FnOnce(&mut jni::JNIEnv, JClass, JObject) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let context = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }
+            .map_err(|error| format!("JavaVM: {error}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|error| format!("attach thread: {error}"))?;
+        let app_context = unsafe { JObject::from_raw(context.context().cast()) };
+        let class_loader = env
+            .call_method(
+                &app_context,
+                "getClassLoader",
+                "()Ljava/lang/ClassLoader;",
+                &[],
+            )
+            .and_then(|v| v.l())
+            .map_err(|error| format!("getClassLoader: {error}"))?;
+        let name = env
+            .new_string("com/tauri_app/qomicex_launcher/StorageAccess")
+            .map_err(|error| format!("class name: {error}"))?;
+        let class = env
+            .call_method(
+                &class_loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&name)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|error| format!("loadClass {method}: {error}"))?;
+        let class = JClass::from(class);
+        let value = call(&mut env, class, app_context)?;
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+            return Err(format!("{method} threw Java exception"));
+        }
+        let _ = signature;
+        Ok(value)
+    }
+
+    pub async fn call_bool(method: &'static str) -> Result<bool, String> {
+        tokio::task::spawn_blocking(move || {
+            with_storage_class(
+                method,
+                "(Landroid/content/Context;)Z",
+                |env, class, context| {
+                    env.call_static_method(
+                        class,
+                        method,
+                        "(Landroid/content/Context;)Z",
+                        &[JValue::Object(&context)],
+                    )
+                    .and_then(|v| v.z())
+                    .map_err(|error| format!("{method}: {error}"))
+                },
+            )
+        })
+        .await
+        .map_err(|error| format!("storage access task: {error}"))?
+    }
+
+    pub async fn call_void(method: &'static str) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || {
+            with_storage_class(
+                method,
+                "(Landroid/content/Context;)V",
+                |env, class, context| {
+                    env.call_static_method(
+                        class,
+                        method,
+                        "(Landroid/content/Context;)V",
+                        &[JValue::Object(&context)],
+                    )
+                    .map(|_| ())
+                    .map_err(|error| format!("{method}: {error}"))
+                },
+            )
+        })
+        .await
+        .map_err(|error| format!("storage access task: {error}"))?
+    }
+}
+
 /// 调试期 JVM 自检：用下载好的 Android JRE 跑一个 jar，返回退出码与 stdout/stderr。
 /// 仅 debug 构建注册，发布包不暴露该命令。
 #[cfg(debug_assertions)]
