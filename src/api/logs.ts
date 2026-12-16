@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { get, del, post, apiFetch } from './client.ts'
-import { openFolder } from './settings.ts'
+import { openFolderExisting } from './settings.ts'
 import { IS_ANDROID_BUILD } from '../lib/platform.ts'
 
 export interface LogEntry {
@@ -40,12 +40,12 @@ function isAndroidRuntime(): boolean {
 }
 
 export function openLog(path: string): Promise<void> {
-  if (isAndroidRuntime()) return openFolder(path)
+  if (isAndroidRuntime()) return openFolderExisting(path)
   return post('/logs/open', { path })
 }
 
 export function openLogDir(path: string): Promise<void> {
-  if (isAndroidRuntime()) return openFolder(path)
+  if (isAndroidRuntime()) return openFolderExisting(path)
   return post('/logs/open-dir', { path })
 }
 

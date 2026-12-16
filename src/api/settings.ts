@@ -386,6 +386,14 @@ export function openFolder(path: string): Promise<void> {
   return post('/settings/open-folder', { path })
 }
 
+/** Android 打开已存在文件/目录的父级浏览，不自动创建缺失路径。 */
+export function openFolderExisting(path: string): Promise<void> {
+  if (isAndroidRuntime()) {
+    return import('../stores/folderBrowserStore.ts').then(({ openFolderBrowser }) => openFolderBrowser(path, { create: false }))
+  }
+  return post('/settings/open-folder', { path })
+}
+
 export function ensureDir(path: string): Promise<void> {
   return post('/settings/ensure-dir', { path })
 }

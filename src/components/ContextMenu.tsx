@@ -82,6 +82,7 @@ export function ContextMenu({ items, children }: ContextMenuProps) {
   const onTouchStart = useCallback((e: React.TouchEvent) => {
     const touch = e.touches[0]
     if (!touch) return
+    if (!e.currentTarget.contains(e.target as Node)) return
     clearLongPress()
     const timer = window.setTimeout(() => {
       const pending = longPressRef.current
@@ -112,11 +113,11 @@ export function ContextMenu({ items, children }: ContextMenuProps) {
 
   useEffect(() => {
     if (!open) return
-    const handler = (e: MouseEvent) => {
+    const handler = (e: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) close()
     }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
+    document.addEventListener('pointerdown', handler)
+    return () => document.removeEventListener('pointerdown', handler)
   }, [open, close])
 
   useEffect(() => {

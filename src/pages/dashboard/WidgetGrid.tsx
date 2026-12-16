@@ -209,7 +209,7 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
                     {editing && (
                       <button
                         onClick={() => hideWidget(it.i as WidgetId)}
-                        className="absolute right-2 top-2 z-20 flex h-6 w-6 items-center justify-center rounded-full bg-destructive/80 text-white opacity-0 transition-opacity group-hover:opacity-100 touch:opacity-100"
+                        className="no-drag absolute right-2 top-2 z-20 flex h-6 w-6 items-center justify-center rounded-full bg-destructive/80 text-white opacity-0 transition-opacity group-hover:opacity-100 touch:opacity-100"
                       >
                         <X className="h-3 w-3" />
                       </button>

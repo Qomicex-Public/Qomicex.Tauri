@@ -73,6 +73,14 @@ pub struct OpenPathResponse {
     pub path: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDirRequest {
+    pub path: String,
+    #[serde(default)]
+    pub create: Option<bool>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirEntryInfo {

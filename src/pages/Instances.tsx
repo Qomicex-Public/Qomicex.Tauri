@@ -312,8 +312,12 @@ export default function Instances() {
     return d.name || dirName(d.path)
   }, [t])
 
+  const pendingPublicDirRef = useRef<string | null>(null)
+  const dirSwitchSeqRef = useRef(0)
   useEffect(() => {
     return onSettingsChange((s) => {
+      pendingPublicDirRef.current = null
+      dirSwitchSeqRef.current += 1
       if (s.gameDir && s.gameDir !== currentDir) setCurrentDir(s.gameDir)
     })
   }, [currentDir])
@@ -563,37 +567,29 @@ export default function Instances() {
     [favFolders, favFolderModCounts],
   )
 
-  async function handlePickDir() {
-    try {
-      const dir = await invoke<string | null>('pick_dialog', { options: { directory: true, title: t('instances.pickGameDirTitle') } })
-      if (dir) {
-        const path = dir as string
-        setCurrentDir(path)
-        saveSettings({ gameDir: path })
-        setManagedDirs((prev) => {
-          if (prev.some((d) => d.path === path)) return prev
-          const next = [...prev, { path, name: dirName(path) }]
-          saveDirs(next)
-          return next
-        })
-        setDirPopover(false)
-      }
-    } catch {
-      const dir = await msgPrompt(t('instances.enterDirPath'), t('instances.chooseDir'))
-      if (dir) {
-        setCurrentDir(dir)
-        saveSettings({ gameDir: dir })
-        setManagedDirs((prev) => {
-          if (prev.some((d) => d.path === dir)) return prev
-          const next = [...prev, { path: dir, name: dirName(dir) }]
-          saveDirs(next)
-          return next
-        })
-      }
-    }
+  function applyPickedDir(path: string) {
+    setCurrentDir(path)
+    saveSettings({ gameDir: path })
+    setManagedDirs((prev) => {
+      if (prev.some((d) => d.path === path)) return prev
+      const next = [...prev, { path, name: dirName(path) }]
+      saveDirs(next)
+      return next
+    })
+    setDirPopover(false)
   }
 
-  const pendingPublicDirRef = useRef<string | null>(null)
+  async function handlePickDir() {
+    const seq = ++dirSwitchSeqRef.current
+    pendingPublicDirRef.current = null
+    try {
+      const dir = await invoke<string | null>('pick_dialog', { options: { directory: true, title: t('instances.pickGameDirTitle') } })
+      if (dir && seq === dirSwitchSeqRef.current) applyPickedDir(dir as string)
+    } catch {
+      const dir = await msgPrompt(t('instances.enterDirPath'), t('instances.chooseDir'))
+      if (dir && seq === dirSwitchSeqRef.current) applyPickedDir(dir)
+    }
+  }
 
   function applySwitchDir(dir: string) {
     if (dir === currentDirRef.current) { setDirPopover(false); return }
@@ -603,20 +599,49 @@ export default function Instances() {
   }
 
   async function switchDir(dir: string) {
+    const seq = ++dirSwitchSeqRef.current
+    pendingPublicDirRef.current = null
     const preset = managedDirsRef.current.find((d) => d.fixed === 'public')
-    if (preset && pathKey(preset.path) === pathKey(dir)) {
-      const allowed = await hasPublicStorageAccess()
-      if (!allowed) {
-        pendingPublicDirRef.current = dir
-        await requestPublicStorageAccess()
-        notify(t('instances.publicDirPermissionHint'), 'info')
-        setDirPopover(false)
-        return
+    const isPublic = !!preset && pathKey(preset.path) === pathKey(dir)
+    if (!isPublic) {
+      applySwitchDir(dir)
+      return
+    }
+    let allowed: boolean
+    try {
+      allowed = await hasPublicStorageAccess()
+    } catch (e) {
+      if (seq === dirSwitchSeqRef.current) {
+        logError('instances.publicStorageAccess', e, { path: dir })
+        notify(t('dialogs.common.openFailed'), 'error')
       }
+      return
     }
-    if (preset && pathKey(preset.path) === pathKey(dir)) {
-      await ensureDir(dir).catch((e) => logError('instances.ensurePublicDir', e, { path: dir }))
+    if (seq !== dirSwitchSeqRef.current) return
+    if (!allowed) {
+      pendingPublicDirRef.current = dir
+      try {
+        await requestPublicStorageAccess()
+        if (seq === dirSwitchSeqRef.current) notify(t('instances.publicDirPermissionHint'), 'info')
+      } catch (e) {
+        if (seq === dirSwitchSeqRef.current) {
+          logError('instances.requestPublicStorageAccess', e, { path: dir })
+          notify(t('dialogs.common.openFailed'), 'error')
+        }
+      }
+      if (seq === dirSwitchSeqRef.current) setDirPopover(false)
+      return
     }
+    try {
+      await ensureDir(dir)
+    } catch (e) {
+      if (seq === dirSwitchSeqRef.current) {
+        logError('instances.ensurePublicDir', e, { path: dir })
+        notify(t('dialogs.common.openFailed'), 'error')
+      }
+      return
+    }
+    if (seq !== dirSwitchSeqRef.current) return
     pendingPublicDirRef.current = null
     applySwitchDir(dir)
   }
@@ -626,13 +651,29 @@ export default function Instances() {
       if (document.visibilityState !== 'visible') return
       const pending = pendingPublicDirRef.current
       if (!pending) return
-      if (!(await hasPublicStorageAccess())) return
+      const seq = dirSwitchSeqRef.current
+      let allowed: boolean
+      try {
+        allowed = await hasPublicStorageAccess()
+      } catch (e) {
+        logError('instances.publicStorageAccess', e, { path: pending })
+        return
+      }
+      if (!allowed || seq !== dirSwitchSeqRef.current || pendingPublicDirRef.current !== pending) return
+      try {
+        await ensureDir(pending)
+      } catch (e) {
+        logError('instances.ensurePublicDir', e, { path: pending })
+        if (seq === dirSwitchSeqRef.current && pendingPublicDirRef.current === pending) {
+          notify(t('dialogs.common.openFailed'), 'error')
+        }
+        return
+      }
+      if (seq !== dirSwitchSeqRef.current || pendingPublicDirRef.current !== pending) return
       pendingPublicDirRef.current = null
-      const dir = pending
-      if (dir !== currentDirRef.current) {
-        await ensureDir(dir).catch((e) => logError('instances.ensurePublicDir', e, { path: dir }))
-        setCurrentDir(dir)
-        saveSettings({ gameDir: dir })
+      if (pending !== currentDirRef.current) {
+        setCurrentDir(pending)
+        saveSettings({ gameDir: pending })
       }
     }
     document.addEventListener('visibilitychange', checkPendingPublic)

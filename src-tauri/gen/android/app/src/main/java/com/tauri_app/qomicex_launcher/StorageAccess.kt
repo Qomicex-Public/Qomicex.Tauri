@@ -19,6 +19,13 @@ object StorageAccess {
     }
 
     @JvmStatic
+    fun publicGamesDir(context: Context): String {
+        @Suppress("DEPRECATION")
+        val root = Environment.getExternalStorageDirectory()
+        return java.io.File(root, "QML/games").absolutePath
+    }
+
+    @JvmStatic
     fun hasAllFilesAccess(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return Environment.isExternalStorageManager()

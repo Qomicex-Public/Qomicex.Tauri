@@ -20,6 +20,7 @@ export function FolderBrowserDialog() {
   }, [copied])
 
   async function copyPath() {
+    if (loading || !path) return
     try {
       await navigator.clipboard.writeText(path)
       setCopied(true)
@@ -81,7 +82,7 @@ export function FolderBrowserDialog() {
         </div>
       </DialogBody>
       <DialogFooter>
-        <Button variant="ghost" onClick={() => void copyPath()}>
+        <Button variant="ghost" onClick={() => void copyPath()} disabled={loading || !path}>
           <CopyActionIcon copied={copied} className="mr-2 h-4 w-4" />
           {copied ? t('common.copied') : t('instances.folderBrowserCopyPath')}
         </Button>

@@ -212,8 +212,11 @@ unsafe extern "C" fn search_callback(
     if state.found {
         return 1;
     }
+    if info.is_null() {
+        return 0;
+    }
     let info = &DlPhdrInfo::from_libc(unsafe { &*info });
-    if info.dlpi_name.is_null() {
+    if info.dlpi_name.is_null() || info.dlpi_phdr.is_null() || info.dlpi_phnum == 0 {
         return 0;
     }
     let name = unsafe { std::ffi::CStr::from_ptr(info.dlpi_name) }.to_string_lossy();
@@ -223,14 +226,23 @@ unsafe extern "C" fn search_callback(
     state.found = true;
     let base = info.dlpi_addr;
     let mut dynamic: *const Elf64Dyn = std::ptr::null();
+    let mut dynamic_count = 0usize;
+    let entry_size = std::mem::size_of::<Elf64Dyn>() as u64;
     for index in 0..info.dlpi_phnum as usize {
         let phdr = unsafe { &*info.dlpi_phdr.add(index) };
         if phdr.p_type == PT_DYNAMIC {
-            dynamic = base.wrapping_add(phdr.p_vaddr as usize) as *const Elf64Dyn;
+            if phdr.p_memsz < entry_size || phdr.p_vaddr == 0 {
+                return 1;
+            }
+            let Some(addr) = base.checked_add(phdr.p_vaddr as usize) else {
+                return 1;
+            };
+            dynamic = addr as *const Elf64Dyn;
+            dynamic_count = (phdr.p_memsz / entry_size) as usize;
             break;
         }
     }
-    if dynamic.is_null() {
+    if dynamic.is_null() || dynamic_count == 0 {
         return 1;
     }
     let mut strtab = 0u64;
@@ -239,9 +251,8 @@ unsafe extern "C" fn search_callback(
     let mut pltrelsz = 0u64;
     let mut rela = 0u64;
     let mut relasz = 0u64;
-    let mut cursor = dynamic;
-    loop {
-        let entry = unsafe { std::ptr::read_unaligned(cursor) };
+    let entries = unsafe { std::slice::from_raw_parts(dynamic, dynamic_count) };
+    for entry in entries {
         if entry.tag == DT_NULL {
             break;
         }
@@ -254,7 +265,6 @@ unsafe extern "C" fn search_callback(
             DT_RELASZ => relasz = entry.val,
             _ => {}
         }
-        cursor = unsafe { cursor.add(1) };
     }
     let strtab = relocate_addr(strtab, base);
     let symtab = relocate_addr(symtab, base);

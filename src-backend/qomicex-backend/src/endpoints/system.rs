@@ -395,7 +395,7 @@ fn ensure_dir_for_open(target: &std::path::Path) -> ApiResult<()> {
     Ok(())
 }
 
-async fn list_dir(Json(body): Json<OpenPathRequest>) -> ApiResult<Json<DirListResponse>> {
+async fn list_dir(Json(body): Json<ListDirRequest>) -> ApiResult<Json<DirListResponse>> {
     let mut path = body.path.trim().to_string();
     if path.is_empty() {
         return Err(ApiError::bad_request(
@@ -409,14 +409,22 @@ async fn list_dir(Json(body): Json<OpenPathRequest>) -> ApiResult<Json<DirListRe
             .to_string_lossy()
             .into_owned();
     }
+    let create = body.create.unwrap_or(true);
     let mut dir = std::path::Path::new(&path).to_path_buf();
     if dir.is_file() {
         dir = dir
             .parent()
             .map(std::path::Path::to_path_buf)
             .ok_or_else(|| ApiError::bad_request("NOT_A_DIRECTORY", "Path is not a directory"))?;
-    } else {
-        ensure_dir_for_open(&dir)?;
+    } else if !dir.exists() {
+        if create {
+            ensure_dir_for_open(&dir)?;
+        } else {
+            return Err(ApiError::not_found(
+                "PATH_NOT_FOUND",
+                format!("Path no longer exists: {}", dir.display()),
+            ));
+        }
     }
     if !dir.is_dir() {
         return Err(ApiError::bad_request(
@@ -427,10 +435,11 @@ async fn list_dir(Json(body): Json<OpenPathRequest>) -> ApiResult<Json<DirListRe
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(&dir)? {
         let entry = entry?;
-        let metadata = entry.metadata().ok();
+        let entry_path = entry.path();
+        let metadata = std::fs::metadata(&entry_path).ok();
         let is_dir = metadata.as_ref().is_some_and(|m| m.is_dir());
         let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
-        let full = entry.path().to_string_lossy().into_owned();
+        let full = entry_path.to_string_lossy().into_owned();
         let name = entry.file_name().to_string_lossy().into_owned();
         entries.push(DirEntryInfo {
             name,

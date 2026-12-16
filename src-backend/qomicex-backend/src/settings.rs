@@ -128,9 +128,19 @@ pub(crate) fn private_game_dir() -> PathBuf {
     resolve_base_dir().join("game")
 }
 
-/// Android 公有游戏目录：公共存储根下的 `QML/games`。
+/// Android 公有游戏目录：当前用户的共享存储根下的 `QML/games`。
+/// 共享存储根由 Android `Environment.getExternalStorageDirectory()` 经环境变量传入。
 #[cfg(any(test, target_os = "android"))]
 pub(crate) fn public_game_dir() -> PathBuf {
+    let override_dir = std::env::var("QOMICEX_PUBLIC_GAMES_DIR").ok();
+    resolve_public_game_dir(override_dir.as_deref())
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn resolve_public_game_dir(raw: Option<&str>) -> PathBuf {
+    if let Some(dir) = raw.map(str::trim).filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(dir);
+    }
     PathBuf::from("/storage/emulated/0/QML/games")
 }
 
@@ -179,7 +189,15 @@ mod default_dir_tests {
     #[test]
     fn android_fixed_game_dirs_are_private_and_public() {
         assert_eq!(
-            public_game_dir(),
+            resolve_public_game_dir(None),
+            PathBuf::from("/storage/emulated/0/QML/games")
+        );
+        assert_eq!(
+            resolve_public_game_dir(Some(" /storage/emulated/10/QML/games ")),
+            PathBuf::from("/storage/emulated/10/QML/games")
+        );
+        assert_eq!(
+            resolve_public_game_dir(Some("   ")),
             PathBuf::from("/storage/emulated/0/QML/games")
         );
         assert!(private_game_dir().ends_with("game"));

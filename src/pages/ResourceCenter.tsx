@@ -500,7 +500,7 @@ function ResourceCard({
               鼠标移到该处仍由卡片承载 :hover，徽章照常退场。 */}
           <Badge
             variant="secondary"
-            className="pointer-events-none mb-2 shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 transition-opacity duration-150 delay-[120ms] sm:absolute sm:left-1/2 sm:top-1/2 sm:mb-0 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:group-hover:opacity-0 sm:group-hover:delay-0 sm:group-focus-within:opacity-0 sm:group-focus-within:delay-0"
+            className="pointer-events-none mb-2 shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 transition-opacity duration-150 delay-[120ms] sm:absolute sm:left-1/2 sm:top-1/2 sm:mb-0 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:group-hover:opacity-0 sm:group-hover:delay-0 sm:group-focus-within:opacity-0 sm:group-focus-within:delay-0 touch:static touch:mb-2 touch:translate-x-0 touch:translate-y-0 touch:opacity-100"
           >
             {t(`resource.categories.${cardCategory}`)}
           </Badge>

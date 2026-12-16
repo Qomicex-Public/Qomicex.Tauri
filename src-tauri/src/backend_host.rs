@@ -98,6 +98,16 @@ fn prepare_home(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 
 async fn start(app: &tauri::AppHandle) -> Result<RunningBackend, String> {
     let data_dir = prepare_home(app)?;
+    #[cfg(target_os = "android")]
+    {
+        match android_storage_access::call_string("publicGamesDir").await {
+            Ok(dir) if !dir.trim().is_empty() => {
+                std::env::set_var("QOMICEX_PUBLIC_GAMES_DIR", dir);
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("[backend-host] resolve public games dir failed: {error}"),
+        }
+    }
     let token = uuid::Uuid::new_v4().simple().to_string();
     let (state, router) = qomicex_backend::embedded_router_with_token(token.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -205,11 +215,7 @@ pub async fn has_public_storage_access() -> Result<bool, String> {
 pub async fn request_public_storage_access() -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
-        let result = android_storage_access::call_void("requestAllFilesAccess").await;
-        if let Err(error) = &result {
-            log::warn!("[backend-host] request public storage access failed: {error}");
-        }
-        Ok(())
+        android_storage_access::call_void("requestAllFilesAccess").await
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -300,6 +306,33 @@ mod android_storage_access {
                     )
                     .map(|_| ())
                     .map_err(|error| format!("{method}: {error}"))
+                },
+            )
+        })
+        .await
+        .map_err(|error| format!("storage access task: {error}"))?
+    }
+
+    pub async fn call_string(method: &'static str) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || {
+            with_storage_class(
+                method,
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                |env, class, context| {
+                    let value = env
+                        .call_static_method(
+                            class,
+                            method,
+                            "(Landroid/content/Context;)Ljava/lang/String;",
+                            &[JValue::Object(&context)],
+                        )
+                        .and_then(|value| value.l())
+                        .map_err(|error| format!("{method}: {error}"))?;
+                    let text = jni::objects::JString::from(value);
+                    let text = env
+                        .get_string(&text)
+                        .map_err(|error| format!("{method} string: {error}"))?;
+                    Ok(String::from(text))
                 },
             )
         })
