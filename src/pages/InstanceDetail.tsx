@@ -20,6 +20,7 @@ import { Popover } from '../components/ui'
 import { I18nBatchToolbar } from '../components/I18nBatchToolbar.tsx'
 import { Dialog, DialogHeader, DialogTitle, DialogBody, DialogFooter } from '../components/ui'
 import { cn } from '../lib/utils.ts'
+import { memorySliderMax, MEMORY_MIN_MB, MEMORY_STEP_MB } from '../lib/memory.ts'
 import { logError } from '../lib/frontendLog.ts'
 import { cacheGet, cacheSet, cacheFresh, cacheInvalidate } from '../lib/simple-cache.ts'
 import { updateModsViaDownloadCenter } from '../lib/updateMods.ts'
@@ -3813,6 +3814,7 @@ export default function InstanceDetailPage() {
     ? memPlan.supportedGcs
     : form.gc && form.gc !== 'auto' ? ['auto', form.gc] : ['auto']
   const gcValue = gcOptions.includes(form.gc ?? 'auto') ? (form.gc ?? 'auto') : 'auto'
+  const memoryMaxMb = Math.max(memorySliderMax(sysInfo?.memory ?? 16384), form.maxMemory)
 
   return (
     <PageShell className="flex h-screen flex-col space-y-6 overflow-hidden p-8">
@@ -4195,9 +4197,9 @@ export default function InstanceDetailPage() {
                   <div className="flex items-center gap-3 py-1">
                     <input
                       type="range"
-                      min={512}
-                      max={Math.max(form.maxMemory, memPlan?.ceilingMb ?? (sysInfo ? Math.floor(sysInfo.availableMemory) : 16384))}
-                      step={256}
+                      min={MEMORY_MIN_MB}
+                      max={memoryMaxMb}
+                      step={MEMORY_STEP_MB}
                       value={form.maxMemory}
                       disabled={memoryMode === 'auto'}
                       onChange={(e) => update('maxMemory', parseInt(e.target.value))}
@@ -4212,9 +4214,9 @@ export default function InstanceDetailPage() {
                     const totalMb = sysInfo.memory
                     const availMb = sysInfo.availableMemory
                     const usedMb = Math.max(0, totalMb - availMb)
-                    const gameMb = Math.min(form.maxMemory, availMb)
+                    const gameMb = Math.min(form.maxMemory, totalMb)
                     const usedPct = (usedMb / totalMb) * 100
-                    const gamePct = (gameMb / totalMb) * 100
+                    const gamePct = Math.min((gameMb / totalMb) * 100, Math.max(0, 100 - usedPct))
                     return (
                       <div className="space-y-1">
                         <div className="flex h-2 overflow-hidden rounded-full bg-muted">
@@ -4225,7 +4227,7 @@ export default function InstanceDetailPage() {
                           <span>{t('instanceDetail.settingsTab.totalMem', { size: (totalMb / 1024).toFixed(1) })}</span>
                           <span>{t('instanceDetail.settingsTab.usedMem', { size: (usedMb / 1024).toFixed(1) })}</span>
                           <span>{t('instanceDetail.settingsTab.gameAlloc', { size: (gameMb / 1024).toFixed(1) })}</span>
-                          <span>{t('instanceDetail.settingsTab.remainingMem', { size: ((availMb - gameMb) / 1024).toFixed(1) })}</span>
+                          <span>{t('instanceDetail.settingsTab.remainingMem', { size: (Math.max(0, availMb - form.maxMemory) / 1024).toFixed(1) })}</span>
                         </div>
                       </div>
                     )

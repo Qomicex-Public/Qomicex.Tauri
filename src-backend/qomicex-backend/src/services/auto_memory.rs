@@ -4,9 +4,8 @@
 //! 实例自动内存推荐（issue #319）。
 //!
 //! 大型整合包此前固定拿 4096 MiB，400 mods 的包几乎无法游玩。这里按模组数
-//! 估算堆需求，并受系统内存封顶：整合包用**总内存**作参考（可用内存常被
-//! 启动器/后台程序压低，会让大包分不到足够堆），普通实例仍用**可用内存**，
-//! 避免与其它程序争抢。
+//! 估算堆需求，并统一以**总内存**作参考与封顶（可用内存会被后台程序压得很低，
+//! 导致低内存设备分不到足够堆）；自定义模式不受推荐封顶限制。
 //!
 //! 期望值允许「贪心」——500 模组按公式会到 23 GB——安全边界由封顶负责。
 
@@ -54,8 +53,8 @@ fn ratio_for(reference_mb: f64) -> f64 {
 ///
 /// 封顶可能低于 [`MIN_MEMORY_MB`]（如 1 GB 机器），调用方必须用
 /// `max(MIN).min(cap)` 而不是 `clamp`——`clamp` 在 min > max 时会 panic。
-pub fn ceiling_mb(available_mb: f64, total_mb: f64, is_modpack: bool, expert: bool) -> i32 {
-    let reference = if is_modpack { total_mb } else { available_mb };
+pub fn ceiling_mb(total_mb: f64, expert: bool) -> i32 {
+    let reference = total_mb;
     let ratio_cap = (reference * ratio_for(reference)).max(FLOOR_MEMORY_MB as f64);
     let abs_cap = if expert {
         (total_mb * 0.75).floor().min(EXPERT_CEILING_MB as f64)
@@ -67,16 +66,15 @@ pub fn ceiling_mb(available_mb: f64, total_mb: f64, is_modpack: bool, expert: bo
 
 /// 推荐最大堆内存（MiB）。
 ///
-/// `available_mb` / `total_mb` 为系统内存；`mod_count` 统计 mods 目录下的
+/// `total_mb` 为系统总内存；`mod_count` 统计 mods 目录下的
 /// jar/zip/litemod（含 `.disabled`）。结果按 256 MiB 取整，且不超过封顶值。
 pub fn recommend(
-    available_mb: f64,
     total_mb: f64,
     mod_count: usize,
     is_modpack: bool,
     expert: bool,
 ) -> MemoryRecommendation {
-    let ceiling = ceiling_mb(available_mb, total_mb, is_modpack, expert);
+    let ceiling = ceiling_mb(total_mb, expert);
     let mods = mod_count as f64;
     let desired = BASE_MEMORY_MB as f64
         + PER_MOD_MB as f64 * mods
@@ -103,11 +101,10 @@ pub fn effective_heap_mb(instance: &GameInstance) -> i32 {
     if !is_auto_mode(instance) {
         return instance.max_memory;
     }
-    let (total_mb, available_mb) = crate::util::sysinfo::memory();
+    let (total_mb, _available_mb) = crate::util::sysinfo::memory();
     match count_mods(instance) {
         Ok(mod_count) => {
             recommend(
-                available_mb as f64,
                 total_mb as f64,
                 mod_count,
                 is_modpack(instance),
@@ -306,16 +303,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vanilla_uses_available_memory_cap() {
-        let plan = recommend(8192.0, 16384.0, 0, false, false);
+    fn vanilla_uses_total_memory_cap() {
+        let plan = recommend(16384.0, 0, false, false);
         assert_eq!(plan.recommended_mb, 2048);
-        assert_eq!(plan.ceiling_mb, 5324);
+        assert_eq!(plan.ceiling_mb, 11468);
     }
 
     #[test]
     fn large_modpack_uses_total_memory_cap() {
         // 1792 + 400*24 + 0.04*400² + 512 = 18304，16 GiB 总内存的 70% 构成限制。
-        let plan = recommend(2048.0, 16384.0, 400, true, false);
+        let plan = recommend(16384.0, 400, true, false);
         assert_eq!(plan.recommended_mb, 11264);
         assert_eq!(plan.ceiling_mb, 11468);
     }
@@ -323,42 +320,36 @@ mod tests {
     #[test]
     fn modpack_is_capped_by_total_memory() {
         // 8 GiB 的 65% = 5324，按 256 向下取整为 5120。
-        let plan = recommend(1024.0, 8192.0, 400, true, false);
+        let plan = recommend(8192.0, 400, true, false);
         assert_eq!(plan.recommended_mb, 5120);
     }
 
     #[test]
     fn tiny_machine_keeps_floor() {
-        assert_eq!(
-            recommend(512.0, 1024.0, 0, false, false).recommended_mb,
-            1024
-        );
+        assert_eq!(recommend(1024.0, 0, false, false).recommended_mb, 1024);
     }
 
     #[test]
-    fn non_modpack_ignores_total_memory() {
-        // 可用内存 2 GiB 时即使总内存很大，普通实例也只按可用内存封顶。
-        let plan = recommend(2048.0, 32768.0, 0, false, false);
-        assert_eq!(plan.recommended_mb, 1024);
-        assert_eq!(plan.ceiling_mb, 1126);
+    fn non_modpack_uses_total_memory_not_available() {
+        // 普通实例与整合包一样只按总内存封顶，不再受当前可用内存拖累。
+        let plan = recommend(32768.0, 0, false, false);
+        assert_eq!(plan.recommended_mb, 2048);
+        assert_eq!(plan.ceiling_mb, STANDARD_CEILING_MB);
     }
 
     #[test]
     fn expert_mode_raises_ceiling_but_never_past_32g() {
-        let standard = recommend(32768.0, 65536.0, 500, true, false);
+        let standard = recommend(65536.0, 500, true, false);
         assert_eq!(standard.ceiling_mb, STANDARD_CEILING_MB);
         assert_eq!(standard.recommended_mb, STANDARD_CEILING_MB);
 
-        let expert = recommend(32768.0, 65536.0, 500, true, true);
+        let expert = recommend(65536.0, 500, true, true);
         assert_eq!(expert.ceiling_mb, EXPERT_CEILING_MB);
         // 1792 + 12000 + 10000 + 512 = 24304，按 256 取整 24320。
         assert_eq!(expert.recommended_mb, 24320);
 
         // 128 GiB 机器：专家模式仍封在 32 GiB。
-        assert_eq!(
-            recommend(32768.0, 131072.0, 800, true, true).ceiling_mb,
-            32768
-        );
+        assert_eq!(recommend(131072.0, 800, true, true).ceiling_mb, 32768);
     }
 
     #[test]
