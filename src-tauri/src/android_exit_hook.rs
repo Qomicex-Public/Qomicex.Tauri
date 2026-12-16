@@ -9,6 +9,7 @@
 
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::time::Duration;
 
 use jni::objects::{JObject, JString};
 use jni::sys::jboolean;
@@ -195,6 +196,7 @@ unsafe fn patch_rela_table(
 }
 
 struct SearchState {
+    needle: &'static str,
     found: bool,
     patched: usize,
 }
@@ -215,7 +217,7 @@ unsafe extern "C" fn search_callback(
         return 0;
     }
     let name = unsafe { std::ffi::CStr::from_ptr(info.dlpi_name) }.to_string_lossy();
-    if !name.contains("libjli.so") {
+    if !name.contains(state.needle) {
         return 0;
     }
     state.found = true;
@@ -262,6 +264,48 @@ unsafe extern "C" fn search_callback(
     1
 }
 
+fn patch_library(needle: &'static str) -> Result<usize, String> {
+    let mut state = SearchState {
+        needle,
+        found: false,
+        patched: 0,
+    };
+    unsafe {
+        libc::dl_iterate_phdr(
+            Some(search_callback),
+            &mut state as *mut SearchState as *mut c_void,
+        );
+    }
+    if !state.found {
+        return fail(format!("{needle} not found in loaded images"));
+    }
+    if state.patched == 0 {
+        return fail(format!(
+            "exit symbol not found in {needle} relocation table"
+        ));
+    }
+    Ok(state.patched)
+}
+
+fn wait_and_patch_libjvm() {
+    static JVM_HOOKED: AtomicBool = AtomicBool::new(false);
+    if JVM_HOOKED.load(Ordering::SeqCst) {
+        return;
+    }
+    for _ in 0..600 {
+        std::thread::sleep(Duration::from_millis(100));
+        match patch_library("libjvm.so") {
+            Ok(patched) => {
+                JVM_HOOKED.store(true, Ordering::SeqCst);
+                eprintln!("[android-exit-hook] patched libjvm relocations={patched}");
+                return;
+            }
+            Err(_) => continue,
+        }
+    }
+    eprintln!("[android-exit-hook] libjvm hook not installed within timeout");
+}
+
 fn install_hook(java_home: &str, exit_file: &str) -> Result<usize, String> {
     if HOOKED.load(Ordering::SeqCst) {
         return Ok(0);
@@ -293,28 +337,17 @@ fn install_hook(java_home: &str, exit_file: &str) -> Result<usize, String> {
     if previous >= 0 {
         unsafe { libc::close(previous) };
     }
-    let mut state = SearchState {
-        found: false,
-        patched: 0,
-    };
-    unsafe {
-        libc::dl_iterate_phdr(
-            Some(search_callback),
-            &mut state as *mut SearchState as *mut c_void,
-        );
-    }
-    if !state.found {
-        return fail("libjli.so not found in loaded images");
-    }
-    if state.patched == 0 {
-        return fail("exit symbol not found in libjli relocation table");
-    }
+    let patched = patch_library("libjli.so")?;
     HOOKED.store(true, Ordering::SeqCst);
-    Ok(state.patched)
+    std::thread::Builder::new()
+        .name("qomicex-exit-hook".into())
+        .spawn(wait_and_patch_libjvm)
+        .map_err(|e| format!("spawn libjvm hook watcher: {e}"))?;
+    Ok(patched)
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_tauri_app_qomicex_launcher_GameService_nativeInstallExitHook(
+pub extern "system" fn Java_com_tauri_1app_qomicex_1launcher_GameService_nativeInstallExitHook(
     mut env: JNIEnv,
     _this: JObject,
     java_home: JString,
@@ -331,17 +364,17 @@ pub extern "system" fn Java_com_tauri_app_qomicex_launcher_GameService_nativeIns
                 .map_err(|e| format!("read exitFile: {e}"))?
                 .into();
             let patched = install_hook(&java_home, &exit_file)?;
-            log::info!("[android-exit-hook] installed, patched={patched}");
+            eprintln!("[android-exit-hook] installed libjli relocations={patched}");
             Ok(())
         }));
     match outcome {
         Ok(Ok(())) => 1,
         Ok(Err(error)) => {
-            log::warn!("[android-exit-hook] install failed: {error}");
+            eprintln!("[android-exit-hook] install failed: {error}");
             0
         }
         Err(_) => {
-            log::error!("[android-exit-hook] panicked");
+            eprintln!("[android-exit-hook] panicked");
             0
         }
     }

@@ -1736,7 +1736,14 @@ export default function Instances() {
               )}
             >
               <Folder className="h-3.5 w-3.5 text-muted-foreground" />
-              <span className="max-w-[140px] truncate">{currentDir ? dirName(currentDir) : t('instances.selectGameDir')}</span>
+              <span className="max-w-[140px] truncate">
+                {currentDir
+                  ? (() => {
+                      const fixed = managedDirs.find((d) => d.fixed && pathKey(d.path) === pathKey(currentDir))
+                      return fixed ? dirLabel(fixed) : dirName(currentDir)
+                    })()
+                  : t('instances.selectGameDir')}
+              </span>
               <ChevronDown className={cn('h-2.5 w-2.5 text-muted-foreground transition-transform', dirPopover && 'rotate-180')} />
             </button>
             {dirPopover && (
