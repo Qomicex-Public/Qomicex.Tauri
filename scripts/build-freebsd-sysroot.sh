@@ -40,23 +40,26 @@ PKG_MIRROR="${FREEBSD_PKG_MIRROR:-https://pkg.freebsd.org/FreeBSD:${MAJOR}:${PKG
 # 这些是 Tauri/wry/gtk-sys/webkit2gtk-sys 链接期的入口包；其余依赖通过
 # packagesite.yaml 的 deps 闭包补全。FreeBSD 端口包名随版本变化，按 origin/name
 # 双匹配，避免把某个小版本包名写死后静默失效。
-SEED_ORIGINS=(
-  "www/webkit2gtk4"
-  "x11-toolkits/gtk30"
-  "devel/libsoup3"
-  "security/openssl"
-  "x11-toolkits/libayatana-appindicator"
-  "graphics/librsvg2"
-  "x11-toolkits/gtk-layer-shell"
-)
+# FreeBSD 15: www/webkit2-gtk 是多 flavor 端口，GTK3 + libsoup3 包名是
+# webkit2-gtk_41（对应 pkg-config webkit2gtk-4.1）。
 SEED_NAMES=(
-  "webkit2gtk4"
-  "webkit2gtk-4.1"
+  "webkit2-gtk_41"
   "gtk3"
   "libsoup3"
   "openssl3"
   "libayatana-appindicator"
   "librsvg2"
+  "gtk-layer-shell"
+)
+SEED_ORIGINS=(
+  "www/webkit2-gtk"
+  "x11-toolkits/gtk30"
+  "devel/libsoup3"
+  "security/openssl"
+  "x11-toolkits/libayatana-appindicator"
+  "graphics/librsvg2"
+  "graphics/librsvg2-rust"
+  "x11-toolkits/gtk-layer-shell"
 )
 
 log() { printf '>>> %s\n' "$*"; }
@@ -114,19 +117,30 @@ seed_origins = os.environ.get('SEED_ORIGINS', '').split()
 seed_names = os.environ.get('SEED_NAMES', '').split()
 
 seeds = []
-for want in seed_origins:
-    matches = by_origin.get(want, [])
-    if not matches:
-        # FreeBSD 包 origin 可能带变体后缀（如 graphics/librsvg2-rust）
-        matches = [n for o, ns in by_origin.items() if o.startswith(want + '-') for n in ns]
-    if matches:
-        seeds.append(matches[0])
 for want in seed_names:
     if want in records and want not in seeds:
         seeds.append(want)
+# 名字优先；origin 只用于兜底。多 flavor 的端口（webkit2-gtk）必须按名字选 _41。
+for want in seed_origins:
+    if any(r.get('origin') == want for r in (records[n] for n in seeds)):
+        continue
+    matches = by_origin.get(want, [])
+    if not matches:
+        matches = [n for o, ns in by_origin.items() if o.startswith(want + '-') for n in ns]
+    if matches:
+        pick = next((n for n in matches if n.endswith('_41')), matches[0]) if want == 'www/webkit2-gtk' else matches[0]
+        if pick not in seeds:
+            seeds.append(pick)
+        else:
+            continue
+    if want in ('www/webkit2-gtk', 'x11-toolkits/gtk30') and not any(
+        records.get(n, {}).get('origin') == want for n in seeds
+    ):
+        print(f'警告: 未在 pkg 元数据中找到关键种子端口 {want}', file=sys.stderr)
 if not seeds:
     print('未在 pkg 元数据中找到任何种子包（webkit2gtk/gtk3）', file=sys.stderr)
     sys.exit(1)
+print('种子包: ' + ' '.join(seeds), file=sys.stderr)
 
 missing = set()
 seen = set()
@@ -171,6 +185,7 @@ while IFS=$'\t' read -r pkg_name pkg_path; do
     }
   fi
 done < "$WORK/packages.tsv"
+log "已解包 $(wc -l < "$WORK/packages.tsv") 个包，sysroot 内 .pc 数量: $(find "$SYSROOT" -name '*.pc' | wc -l)"
 
 PKGCONFIG_LIBDIR="$SYSROOT/usr/local/libdata/pkgconfig:$SYSROOT/usr/local/lib/pkgconfig:$SYSROOT/usr/libdata/pkgconfig:$SYSROOT/usr/share/pkgconfig"
 export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"

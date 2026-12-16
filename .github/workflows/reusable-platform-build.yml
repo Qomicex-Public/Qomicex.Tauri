@@ -97,7 +97,12 @@ jobs:
         if: matrix.kind != 'android'
 
       - name: Install cross Rust target
+        if: matrix.id != 'freebsd-arm64'
         run: rustup target add ${{ matrix.target }}
+
+      - name: Install rust-src for FreeBSD arm64 (tier-3, build-std)
+        if: matrix.id == 'freebsd-arm64'
+        run: rustup toolchain install 1.95.0 --profile minimal --component rust-src
 
       - uses: ./.github/actions/setup-rust-cache
         with:
@@ -269,6 +274,11 @@ jobs:
             echo "BINDGEN_EXTRA_CLANG_ARGS_${TARGET}=--target=$TARGET --sysroot=$SYSROOT_DIR -isystem $SYSROOT_DIR/usr/include -isystem $SYSROOT_DIR/usr/local/include"
             echo "BINDGEN_EXTRA_CLANG_ARGS_${SAFE_TARGET}=--target=$TARGET --sysroot=$SYSROOT_DIR -isystem $SYSROOT_DIR/usr/include -isystem $SYSROOT_DIR/usr/local/include"
           } >> "$GITHUB_ENV"
+          # aarch64-unknown-freebsd 是 tier-3 目标，rustup 不提供预编译 std，
+          # 只能在 pinned 1.95 上启用 build-std 从 rust-src 构建。
+          if [ "${{ matrix.id }}" = "freebsd-arm64" ]; then
+            echo "RUSTC_BOOTSTRAP=1" >> "$GITHUB_ENV"
+          fi
           cat > "$WRAP_DIR/$TARGET-clang++" <<EOF
           #!/bin/sh
           exec clang++ --target=$TARGET --sysroot="$SYSROOT_DIR" -fuse-ld=lld \
@@ -344,7 +354,9 @@ jobs:
         run: |
           FEATURES=""
           if [ "${{ inputs.licenseRequired }}" = "true" ]; then FEATURES="--features license-required"; fi
-          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target ${{ matrix.target }} $FEATURES
+          BUILD_STD=""
+          if [ "${{ matrix.id }}" = "freebsd-arm64" ]; then BUILD_STD="-Z build-std=std"; fi
+          cargo build --release --manifest-path src-backend/qomicex-backend/Cargo.toml --target ${{ matrix.target }} $FEATURES $BUILD_STD
 
       - name: Stage backend binary (Unix)
         if: matrix.kind != 'windows' && matrix.kind != 'android'
@@ -352,7 +364,9 @@ jobs:
         run: |
           mkdir -p src-tauri/binaries
           mv "src-backend/qomicex-backend/target/${{ matrix.target }}/release/qomicex-backend" src-tauri/binaries/backend
-          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml --target ${{ matrix.target }}
+          BUILD_STD=""
+          if [ "${{ matrix.id }}" = "freebsd-arm64" ]; then BUILD_STD="-Z build-std=std,panic_abort"; fi
+          cargo build --release --manifest-path Qomicex.Updater/Cargo.toml --target ${{ matrix.target }} $BUILD_STD
           cp "Qomicex.Updater/target/${{ matrix.target }}/release/qomicex-updater" src-tauri/binaries/updater
 
       - name: Install frontend dependencies (Windows)
@@ -476,7 +490,10 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm exec tauri build --no-bundle --target "${{ matrix.target }}"
+        run: |
+          BUILD_STD_ARGS=""
+          if [ "${{ matrix.id }}" = "freebsd-arm64" ]; then BUILD_STD_ARGS="-- -Z build-std=std"; fi
+          pnpm exec tauri build --no-bundle --target "${{ matrix.target }}" $BUILD_STD_ARGS
 
       - name: Package FreeBSD artifacts
         if: matrix.kind == 'freebsd'

@@ -96,6 +96,21 @@ setup_trust() {
   gpg --homedir "$GPG_HOME" --batch --quiet --import "$key" 2>/dev/null \
     || die "导入 keyring 公钥失败"
   log "镜像公钥已导入: $(basename "$key")"
+
+  # 镜像 2026-11 轮换了 InRelease 签名密钥，旧版 pinned keyring 包可能尚未包含新密钥。
+  # 从 keyserver 补拉并用完整 fingerprint 钉死，避免信任任意 keyserver 返回的密钥。
+  local ks_url ks_file
+  ks_url="${LOONG64_KEYSERVER_URL:-https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x734FAB8ADC636909C6625883D81ED514A07B9DA8}"
+  ks_file="$WORK/keyserver.asc"
+  if curl -fsSL --retry 3 --retry-delay 2 --max-time 30 "$ks_url" -o "$ks_file" 2>/dev/null && [ -s "$ks_file" ]; then
+    gpg --homedir "$GPG_HOME" --batch --quiet --import "$ks_file" 2>/dev/null || true
+    gpg --homedir "$GPG_HOME" --batch --list-keys --with-colons \
+      734FAB8ADC636909C6625883D81ED514A07B9DA8 2>/dev/null | grep -q '^pub:' \
+      || die "keyserver 返回的签名密钥 fingerprint 不匹配"
+    log "已补充导入 Loong64 轮换签名密钥 734FAB8ADC636909C6625883D81ED514A07B9DA8"
+  else
+    log "警告: 未能从 keyserver 获取 Loong64 轮换签名密钥，将仅使用本地 keyring"
+  fi
 }
 
 # 校验 dists/$SUITE/InRelease 的签名，并把其中 SHA256 段落解析成
