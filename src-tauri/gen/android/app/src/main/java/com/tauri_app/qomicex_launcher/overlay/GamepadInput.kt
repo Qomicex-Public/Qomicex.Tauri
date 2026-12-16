@@ -85,7 +85,7 @@ class GamepadInput(
         val rx = event.getAxisValue(MotionEvent.AXIS_Z)
         val ry = event.getAxisValue(MotionEvent.AXIS_RZ)
         if (kotlin.math.abs(rx) > deadzone || kotlin.math.abs(ry) > deadzone) {
-            val scale = 12f * settings.externalMouseSensitivity
+            val scale = 12f * settings.gamepadCameraSensitivity
             listener.sendRelativeMove(rx * scale, ry * scale)
         }
 

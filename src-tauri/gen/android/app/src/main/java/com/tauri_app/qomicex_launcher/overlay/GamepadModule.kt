@@ -69,6 +69,31 @@ class GamepadModule(context: Context) : OverlayModule {
             deadzoneValue.text = String.format(Locale.US, "%.2f", value)
         })
 
+        val cameraRow = OverlayComponents.row(context)
+        val cameraLabel = TextView(context).apply {
+            text = context.getString(R.string.overlay_gamepad_camera_sensitivity)
+            textSize = 14f
+            setTextColor(OverlayTheme.palette.foreground)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val cameraValue = TextView(context).apply {
+            text = String.format(Locale.US, "%.2f", settings.gamepadCameraSensitivity)
+            textSize = 13f
+            setTextColor(OverlayTheme.palette.mutedForeground)
+        }
+        cameraRow.addView(cameraLabel)
+        cameraRow.addView(cameraValue)
+        card.addView(cameraRow)
+        card.addView(OverlayComponents.slider(
+            context,
+            0.2f,
+            3.0f,
+            settings.gamepadCameraSensitivity,
+        ) { value ->
+            settings.gamepadCameraSensitivity = value
+            cameraValue.text = String.format(Locale.US, "%.2f", value)
+        })
+
         column.addView(card)
         return ScrollView(context).apply {
             isFillViewport = true

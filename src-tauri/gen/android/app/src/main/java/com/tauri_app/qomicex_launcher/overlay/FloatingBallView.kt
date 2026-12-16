@@ -16,6 +16,13 @@ class FloatingBallView @JvmOverloads constructor(
     var onClick: (() -> Unit)? = null
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val settings = OverlaySettings.get(context)
+    private var settingsListening = false
+    private var lastResetToken = settings.menuBallResetToken
+    private var pendingReset = false
+    private val settingsListener: (String) -> Unit = { key ->
+        applySettings(key)
+    }
     private val density = resources.displayMetrics.density
     private val ballRadius = 22f * density
     private val edgeMargin = 8f * density
@@ -36,6 +43,7 @@ class FloatingBallView @JvmOverloads constructor(
 
     init {
         setWillNotDraw(false)
+        alpha = settings.menuBallOpacity
         fillPaint.style = Paint.Style.FILL
         fillPaint.color = OverlayTheme.palette.card
         borderPaint.style = Paint.Style.STROKE
@@ -47,15 +55,72 @@ class FloatingBallView @JvmOverloads constructor(
         iconPaint.color = OverlayTheme.palette.foreground
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!settingsListening) {
+            settings.addListener(settingsListener)
+            settingsListening = true
+        }
+        applySettings(null)
+    }
+
+    override fun onDetachedFromWindow() {
+        if (settingsListening) {
+            settings.removeListener(settingsListener)
+            settingsListening = false
+        }
+        super.onDetachedFromWindow()
+    }
+
+    private fun applySettings(key: String?) {
+        alpha = settings.menuBallOpacity
+        val token = settings.menuBallResetToken
+        if (key == OverlaySettings.KEY_MENU_BALL_RESET && token != lastResetToken) {
+            lastResetToken = token
+            if (width > 0 && height > 0) {
+                resetToDefaultPosition()
+            } else {
+                pendingReset = true
+            }
+        }
+    }
+
+    private fun resetToDefaultPosition() {
+        if (width <= 0 || height <= 0) {
+            pendingReset = true
+            return
+        }
+        pendingReset = false
+        centerX = width.toFloat()
+        centerY = height * 0.55f
+        positionLoaded = true
+        snapToEdge()
+        persistPosition()
+        invalidate()
+    }
+
+    fun isLeftSide(): Boolean = width <= 0 || centerX < width / 2f
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || h <= 0) return
+        if (pendingReset) {
+            resetToDefaultPosition()
+            return
+        }
         if (!positionLoaded) {
             val nx = prefs.getFloat(KEY_X, 1f)
             val ny = prefs.getFloat(KEY_Y, 0.55f)
             centerX = nx.coerceIn(0f, 1f) * w
             centerY = ny.coerceIn(0f, 1f) * h
             positionLoaded = true
+        } else if (oldw > 0 && oldh > 0) {
+            val leftSide = centerX < oldw / 2f
+            val ny = (centerY / oldh).coerceIn(0f, 1f)
+            centerX = if (leftSide) 0f else w.toFloat()
+            centerY = ny * h
+            snapToEdge()
+            return
         }
         clampCenter()
     }
@@ -97,6 +162,7 @@ class FloatingBallView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (settings.menuBallLocked) return true
                 val dx = event.x - downX
                 val dy = event.y - downY
                 if (!dragging && kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
