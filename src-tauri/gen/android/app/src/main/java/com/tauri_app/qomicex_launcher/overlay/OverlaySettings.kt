@@ -83,6 +83,72 @@ class OverlaySettings private constructor(private val prefs: SharedPreferences) 
             notifyChanged(KEY_CONTROLLER_LAYOUT)
         }
 
+    var touchLookSensitivity: Float
+        get() = prefs.getFloat(KEY_TOUCH_LOOK_SENSITIVITY, 1f).coerceIn(0.2f, 3f)
+        set(value) {
+            val clamped = value.coerceIn(0.2f, 3f)
+            prefs.edit().putFloat(KEY_TOUCH_LOOK_SENSITIVITY, clamped).apply()
+            notifyChanged(KEY_TOUCH_LOOK_SENSITIVITY)
+        }
+
+    var gamepadCameraSensitivity: Float
+        get() = prefs.getFloat(KEY_GAMEPAD_CAMERA_SENSITIVITY, 1f).coerceIn(0.2f, 3f)
+        set(value) {
+            val clamped = value.coerceIn(0.2f, 3f)
+            prefs.edit().putFloat(KEY_GAMEPAD_CAMERA_SENSITIVITY, clamped).apply()
+            notifyChanged(KEY_GAMEPAD_CAMERA_SENSITIVITY)
+        }
+
+    var menuBallOpacity: Float
+        get() = prefs.getFloat(KEY_MENU_BALL_OPACITY, 0.85f).coerceIn(0.3f, 1f)
+        set(value) {
+            val clamped = value.coerceIn(0.3f, 1f)
+            prefs.edit().putFloat(KEY_MENU_BALL_OPACITY, clamped).apply()
+            notifyChanged(KEY_MENU_BALL_OPACITY)
+        }
+
+    var menuBallResetToken: Int
+        get() = prefs.getInt(KEY_MENU_BALL_RESET, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_MENU_BALL_RESET, value).apply()
+            notifyChanged(KEY_MENU_BALL_RESET)
+        }
+
+    var showPerformanceFps: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_FPS, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SHOW_FPS, value).apply()
+            notifyChanged(KEY_SHOW_FPS)
+        }
+
+    var showPerformanceMemory: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_MEMORY, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SHOW_MEMORY, value).apply()
+            notifyChanged(KEY_SHOW_MEMORY)
+        }
+
+    var performanceHudX: Float
+        get() = prefs.getFloat(KEY_PERF_HUD_X, -1f)
+        set(value) {
+            prefs.edit().putFloat(KEY_PERF_HUD_X, value).apply()
+            notifyChanged(KEY_PERF_HUD_X)
+        }
+
+    var performanceHudY: Float
+        get() = prefs.getFloat(KEY_PERF_HUD_Y, -1f)
+        set(value) {
+            prefs.edit().putFloat(KEY_PERF_HUD_Y, value).apply()
+            notifyChanged(KEY_PERF_HUD_Y)
+        }
+
+    var quickInputs: String
+        get() = prefs.getString(KEY_QUICK_INPUTS, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_QUICK_INPUTS, value).apply()
+            notifyChanged(KEY_QUICK_INPUTS)
+        }
+
     fun addListener(listener: (String) -> Unit) {
         listeners.add(listener)
     }
@@ -108,6 +174,15 @@ class OverlaySettings private constructor(private val prefs: SharedPreferences) 
         const val KEY_CONTROLLER_SCALE = "virtual_controller_scale"
         const val KEY_CONTROLLER_EDIT_MODE = "virtual_controller_edit_mode"
         const val KEY_CONTROLLER_LAYOUT = "virtual_controller_layout"
+        const val KEY_TOUCH_LOOK_SENSITIVITY = "touch_look_sensitivity"
+        const val KEY_GAMEPAD_CAMERA_SENSITIVITY = "gamepad_camera_sensitivity"
+        const val KEY_MENU_BALL_OPACITY = "menu_ball_opacity"
+        const val KEY_MENU_BALL_RESET = "menu_ball_reset_token"
+        const val KEY_SHOW_FPS = "show_performance_fps"
+        const val KEY_SHOW_MEMORY = "show_performance_memory"
+        const val KEY_PERF_HUD_X = "performance_hud_x"
+        const val KEY_PERF_HUD_Y = "performance_hud_y"
+        const val KEY_QUICK_INPUTS = "quick_inputs"
 
         @Volatile
         private var instance: OverlaySettings? = null

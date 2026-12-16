@@ -23,6 +23,7 @@ class VirtualControllerModule(context: Context) : OverlayModule {
     private var editorContainer: LinearLayout? = null
     private var addContainer: LinearLayout? = null
     private var selectedId: String? = null
+    private var enabledSwitch: OverlaySwitchView? = null
 
     override fun createView(context: Context, host: OverlayModuleHost): View {
         this.host = host
@@ -56,7 +57,7 @@ class VirtualControllerModule(context: Context) : OverlayModule {
                     settings.virtualControllerEditMode = false
                     updateEditLabel()
                 }
-            })
+            }.also { enabledSwitch = it })
             setPadding(0, OverlayTheme.dp(context, 12f).toInt(), 0, OverlayTheme.dp(context, 4f).toInt())
         }
         globalCard.addView(switchRow)
@@ -78,6 +79,15 @@ class VirtualControllerModule(context: Context) : OverlayModule {
             1.4f,
             settings.virtualControllerScale,
         ) { value -> settings.virtualControllerScale = value }
+
+        addGlobalSlider(
+            context,
+            globalCard,
+            R.string.overlay_controller_touch_sensitivity,
+            0.2f,
+            3.0f,
+            settings.touchLookSensitivity,
+        ) { value -> settings.touchLookSensitivity = value }
 
         val actionRow = OverlayComponents.row(context).apply {
             setPadding(0, OverlayTheme.dp(context, 14f).toInt(), 0, 0)
@@ -424,6 +434,7 @@ class VirtualControllerModule(context: Context) : OverlayModule {
     }
 
     override fun onShow() {
+        enabledSwitch?.isChecked = settings?.virtualControllerEnabled ?: false
         updateEditLabel()
         refreshListAndEditor()
     }
@@ -439,6 +450,7 @@ class VirtualControllerModule(context: Context) : OverlayModule {
         }
         settings = null
         host = null
+        enabledSwitch = null
         editButton = null
         listContainer = null
         editorContainer = null

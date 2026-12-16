@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -17,11 +18,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.TextView
 import com.tauri_app.qomicex_launcher.overlay.GameOverlayHost
 import com.tauri_app.qomicex_launcher.overlay.GameTextInputSink
 import com.tauri_app.qomicex_launcher.overlay.GamepadInput
 import com.tauri_app.qomicex_launcher.overlay.GyroInput
+import com.tauri_app.qomicex_launcher.overlay.OverlayComponents
 import com.tauri_app.qomicex_launcher.overlay.OverlaySettings
+import com.tauri_app.qomicex_launcher.overlay.OverlayTheme
 import com.tauri_app.qomicex_launcher.overlay.VirtualControllerSink
 import java.lang.ref.WeakReference
 import kotlin.math.hypot
@@ -43,6 +47,7 @@ object GameSurfaceOverlay {
     private var gyroInput: GyroInput? = null
     private var gamepadInput: GamepadInput? = null
     private var previousSoftInputMode: Int? = null
+    private var resumeButton: View? = null
     private val pressedKeyboardKeys = mutableSetOf<Int>()
 
     @Volatile
@@ -57,6 +62,10 @@ object GameSurfaceOverlay {
     private var activityResumed = true
     @Volatile
     private var menuOpen = false
+    @Volatile
+    private var suspended = false
+    @Volatile
+    private var surfaceActive = false
 
     private var cursorX = 0f
     private var cursorY = 0f
@@ -98,6 +107,7 @@ object GameSurfaceOverlay {
             gameSurface.holder.setFormat(PixelFormat.OPAQUE)
             gameSurface.holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
+                    if (!surfaceActive) return
                     call("setSurface") {
                         if (!service.setSurface(holder.surface)) {
                             Log.w(TAG, "GameService.setSurface 返回 false")
@@ -108,12 +118,14 @@ object GameSurfaceOverlay {
                 override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                     windowWidth = width
                     windowHeight = height
+                    if (!surfaceActive) return
                     call("surfaceChanged") { service.surfaceChanged(width, height) }
                 }
 
                 override fun surfaceDestroyed(holder: SurfaceHolder) {
                     windowWidth = 0
                     windowHeight = 0
+                    if (!surfaceActive) return
                     call("surfaceDestroyed") { service.surfaceDestroyed() }
                 }
             })
@@ -189,7 +201,7 @@ object GameSurfaceOverlay {
 
                 override fun sendCursorPosRelative(dx: Float, dy: Float) {
                     val current = serviceRef ?: return
-                    sendRelativeCursor(current, dx, dy, 1f)
+                    sendRelativeCursor(current, dx, dy, settingsRef?.touchLookSensitivity ?: 1f)
                 }
 
                 override fun sendScroll(dy: Double) {
@@ -216,6 +228,9 @@ object GameSurfaceOverlay {
                     }
                     updateGyro()
                 },
+                onReturnToLauncher = { suspendToLauncher() },
+                onStopGame = { GameServiceClient.stopActiveGames() },
+                onQuickInput = { text -> sendQuickInput(service, text) },
             )
             previousSoftInputMode = activity.window.attributes.softInputMode
             activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
@@ -238,6 +253,7 @@ object GameSurfaceOverlay {
                     previous.add(child to child.visibility)
                 }
             }
+            surfaceActive = true
             parent.addView(
                 container,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -259,6 +275,7 @@ object GameSurfaceOverlay {
             inputErrorLogged = false
             grabbing = false
             menuOpen = false
+            suspended = false
             hasCursor = false
             hasExternalMouse = false
             activeTouchPointerId = -1
@@ -269,9 +286,79 @@ object GameSurfaceOverlay {
         }
     }
 
+    private fun suspendToLauncher() {
+        main.post {
+            val container = root ?: return@post
+            val parent = container.parent as? ViewGroup ?: return@post
+            overlayHost?.closeMenu()
+            releaseGameInput()
+            suspended = true
+            overlayHost?.setSuspended(true)
+            for ((child, visibility) in hiddenChildren) {
+                child.visibility = visibility
+                parent.bringChildToFront(child)
+            }
+            showResumeButton(parent)
+            updateGyro()
+            Log.i(TAG, "已返回启动器，保留游戏进程")
+        }
+    }
+
+    private fun resumeFromLauncher() {
+        main.post {
+            val container = root ?: return@post
+            val parent = container.parent as? ViewGroup ?: return@post
+            resumeButton?.let { parent.removeView(it) }
+            resumeButton = null
+            suspended = false
+            for ((child, visibility) in hiddenChildren) {
+                if (visibility != View.GONE) {
+                    child.visibility = View.INVISIBLE
+                }
+            }
+            parent.bringChildToFront(container)
+            overlayHost?.setSuspended(false)
+            updateGyro()
+            Log.i(TAG, "已从启动器返回游戏")
+        }
+    }
+
+    private fun showResumeButton(parent: ViewGroup) {
+        resumeButton?.let { parent.removeView(it) }
+        val context = parent.context
+        val density = context.resources.displayMetrics.density
+        val button = TextView(context).apply {
+            text = context.getString(R.string.overlay_action_resume_game)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(OverlayTheme.palette.primaryForeground)
+            background = OverlayComponents.roundedBackground(OverlayTheme.palette.primary, 999f)
+            val px = (16f * density).toInt()
+            val py = (10f * density).toInt()
+            setPadding(px, py, px, py)
+            elevation = 8f * density
+            isClickable = true
+            setOnClickListener { resumeFromLauncher() }
+        }
+        val margin = (24f * density).toInt()
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.END
+            setMargins(margin, margin, margin, margin)
+        }
+        parent.addView(button, params)
+        resumeButton = button
+    }
+
     fun hide() {
         main.post {
             val container = root ?: return@post
+            val parent = container.parent as? ViewGroup
+            resumeButton?.let { parent?.removeView(it) }
+            resumeButton = null
+            serviceRef = null
             gyroInput?.setActive(false)
             gyroInput = null
             gamepadInput?.reset()
@@ -283,7 +370,9 @@ object GameSurfaceOverlay {
             settingsRef = null
             overlayHost?.destroy()
             overlayHost = null
-            (container.parent as? ViewGroup)?.removeView(container)
+            releaseGameInput()
+            surfaceActive = false
+            parent?.removeView(container)
             for ((child, visibility) in hiddenChildren) {
                 child.visibility = visibility
             }
@@ -295,6 +384,7 @@ object GameSurfaceOverlay {
             windowHeight = 0
             grabbing = false
             menuOpen = false
+            suspended = false
             hasCursor = false
             hasExternalMouse = false
             activeTouchPointerId = -1
@@ -339,6 +429,7 @@ object GameSurfaceOverlay {
     }
 
     fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (suspended) return false
         val host = overlayHost
         if (host != null && host.handleKeyEvent(event)) return true
         if (host?.isMenuOpen() == true) return false
@@ -365,6 +456,7 @@ object GameSurfaceOverlay {
     }
 
     fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (suspended) return false
         if (overlayHost?.isMenuOpen() == true) return true
         val service = serviceRef ?: return false
         if (root == null) return false
@@ -422,6 +514,7 @@ object GameSurfaceOverlay {
     }
 
     private fun handleTouch(service: IGameService, touched: View, event: MotionEvent): Boolean {
+        if (suspended) return false
         if (overlayHost?.isKeyboardOpen() == true) return true
         if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
             event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
@@ -455,7 +548,8 @@ object GameSurfaceOverlay {
                     if (hypot((x - touchDownX).toDouble(), (y - touchDownY).toDouble()) > touchSlop(touched)) {
                         touchMoved = true
                     }
-                    sendRelativeCursor(service, x - touchLastX, y - touchLastY, 1f)
+                    val sensitivity = settingsRef?.touchLookSensitivity ?: 1f
+                    sendRelativeCursor(service, x - touchLastX, y - touchLastY, sensitivity)
                 } else {
                     sendAbsoluteCursor(service, touched, x, y)
                 }
@@ -558,7 +652,7 @@ object GameSurfaceOverlay {
     }
 
     private fun handleGyroRotate(dxRadians: Float, dyRadians: Float) {
-        if (!grabbing || menuOpen) return
+        if (suspended || !grabbing || menuOpen) return
         val service = serviceRef ?: return
         val sensitivity = settingsRef?.gyroSensitivity ?: 1f
         val scale = GYRO_GAIN * sensitivity
@@ -568,6 +662,7 @@ object GameSurfaceOverlay {
     private fun updateGyro() {
         val settings = settingsRef
         val shouldRun = root != null &&
+            !suspended &&
             grabbing &&
             !menuOpen &&
             activityResumed &&
@@ -647,6 +742,28 @@ object GameSurfaceOverlay {
 
     private fun touchSlop(view: View): Float =
         android.view.ViewConfiguration.get(view.context).scaledTouchSlop.toFloat() * 2f
+
+    private fun sendQuickInput(service: IGameService, text: String) {
+        val clean = text.replace('\n', ' ').replace('\r', ' ')
+        sendInput("quickInputOpen") {
+            service.sendKey(84, 0, KeyMapping.GLFW_PRESS, 0)
+            service.sendKey(84, 0, KeyMapping.GLFW_RELEASE, 0)
+        }
+        main.postDelayed({
+            if (suspended || serviceRef !== service) return@postDelayed
+            for (ch in clean) {
+                if (Character.isISOControl(ch)) continue
+                sendInput("quickInputChar") { service.sendChar(ch) }
+            }
+            main.postDelayed({
+                if (suspended || serviceRef !== service) return@postDelayed
+                sendInput("quickInputSend") {
+                    service.sendKey(257, 0, KeyMapping.GLFW_PRESS, 0)
+                    service.sendKey(257, 0, KeyMapping.GLFW_RELEASE, 0)
+                }
+            }, 120L)
+        }, 120L)
+    }
 
     private fun sendInput(name: String, block: () -> Unit) {
         try {
