@@ -1079,6 +1079,19 @@ export default function Settings() {
     notify(t('settings.saved'), 'success')
   }
 
+  async function updateAndroidSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
+    const previous = settingsRef.current
+    const next = { ...previous, [key]: value }
+    setSettings(next)
+    try {
+      await saveSettings(next, true)
+      notify(t('settings.saved'), 'success')
+    } catch (e) {
+      setSettings(previous)
+      notify(e instanceof ApiError ? e.displayMessage : e instanceof Error ? e.message : String(e), 'error')
+    }
+  }
+
   const validCount = runtimes.filter((j) => j.state === 'Valid').length
 
   const isWindows = !navigator.userAgent.includes('Mac') && !navigator.userAgent.includes('Linux')
@@ -1089,6 +1102,14 @@ export default function Settings() {
     androidRendererValue,
     ...(androidRenderers.length > 0 ? androidRenderers : ['ng-gl4es']),
   ]))
+  const androidResolutionScaleValue = settings.androidResolutionScale ?? 100
+  const androidResolutionScaleChoices = Array.from(
+    new Set([androidResolutionScaleValue, 100, 75, 50, 25]),
+  ).sort((a, b) => b - a)
+  const androidMaxFrameRateValue = settings.androidMaxFrameRate ?? 0
+  const androidMaxFrameRateChoices = Array.from(
+    new Set([androidMaxFrameRateValue, 0, 30, 60, 90, 120, 144, 240]),
+  ).sort((a, b) => a - b)
 
   useEffect(() => {
     if (!isAndroid) return
@@ -1719,7 +1740,7 @@ export default function Settings() {
                   control={
                     <Select
                       value={androidRendererValue}
-                      onChange={(v) => update('androidRenderer', v)}
+                      onChange={(v) => void updateAndroidSetting('androidRenderer', v)}
                       className="w-48"
                     >
                       {androidRendererChoices.map((id) => (
@@ -1733,11 +1754,11 @@ export default function Settings() {
                   description={t('settings.androidRenderer.resolutionScaleDesc')}
                   control={
                     <Select
-                      value={String(settings.androidResolutionScale ?? 100)}
-                      onChange={(v) => update('androidResolutionScale', Number(v))}
+                      value={String(androidResolutionScaleValue)}
+                      onChange={(v) => void updateAndroidSetting('androidResolutionScale', Number(v))}
                       className="w-32"
                     >
-                      {[100, 75, 50, 25].map((v) => (
+                      {androidResolutionScaleChoices.map((v) => (
                         <SelectOption key={v} value={String(v)}>{v}%</SelectOption>
                       ))}
                     </Select>
@@ -1748,13 +1769,14 @@ export default function Settings() {
                   description={t('settings.androidRenderer.maxFrameRateDesc')}
                   control={
                     <Select
-                      value={String(settings.androidMaxFrameRate ?? 0)}
-                      onChange={(v) => update('androidMaxFrameRate', Number(v))}
+                      value={String(androidMaxFrameRateValue)}
+                      onChange={(v) => void updateAndroidSetting('androidMaxFrameRate', Number(v))}
                       className="w-36"
                     >
-                      <SelectOption value="0">{t('settings.androidRenderer.unlimited')}</SelectOption>
-                      {[30, 60, 90, 120, 144, 240].map((v) => (
-                        <SelectOption key={v} value={String(v)}>{v} FPS</SelectOption>
+                      {androidMaxFrameRateChoices.map((v) => (
+                        <SelectOption key={v} value={String(v)}>
+                          {v === 0 ? t('settings.androidRenderer.unlimited') : `${v} FPS`}
+                        </SelectOption>
                       ))}
                     </Select>
                   }

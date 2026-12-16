@@ -7,8 +7,9 @@
 //! `list` 直接返回空（不发请求、零行为）。安装目录
 //! `{BaseDir}/renderers/<renderer>/<version>/<abi>/`，先校验 SHA1 再原子移动。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -337,6 +338,16 @@ pub async fn ensure_installed(client: &reqwest::Client, id: &str) -> Result<Inst
     ensure_package(client, &base, &package).await
 }
 
+fn install_lock(dest: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = locks.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(dest.to_path_buf())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 async fn ensure_package(
     client: &reqwest::Client,
     base: &Path,
@@ -357,6 +368,8 @@ async fn ensure_package(
     }
 
     let dest = install_dir(base, package);
+    let lock = install_lock(&dest);
+    let _guard = lock.lock().await;
     if existing_files_match(&dest, &package.files).await {
         let dir = std::path::absolute(&dest).unwrap_or(dest);
         return Ok(installed(package, dir, &first_file.name));
@@ -635,5 +648,14 @@ mod tests {
         assert_eq!(resolution_scale_value(100), "1");
         assert_eq!(resolution_scale_value(50), "0.5");
         assert_eq!(resolution_scale_value(25), "0.25");
+    }
+
+    #[test]
+    fn install_lock_is_per_destination() {
+        let a = install_lock(Path::new("/data/renderers/a"));
+        let b = install_lock(Path::new("/data/renderers/a"));
+        let c = install_lock(Path::new("/data/renderers/b"));
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &c));
     }
 }

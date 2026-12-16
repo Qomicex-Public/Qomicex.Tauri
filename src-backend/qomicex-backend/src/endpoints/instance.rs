@@ -189,6 +189,12 @@ fn normalize_android_renderer(value: Option<String>) -> ApiResult<Option<String>
     }
 }
 
+fn record_explicit_clear(cleared: &mut Vec<String>, key: &str) {
+    if !cleared.iter().any(|k| k == key) {
+        cleared.push(key.to_string());
+    }
+}
+
 /// 图片图标体积上限。PNG 会由 `pcl_icon` 缩到 128px，入口上限用于挡住
 /// 解不出图的坏 data URI，避免把 `instances.json` 撑大。
 const MAX_ICON_DATA_LEN: usize = 512 * 1024;
@@ -676,6 +682,11 @@ async fn update_instance(
         Some(value) => Some(normalize_android_renderer(value)?),
         None => None,
     };
+    // 显式 null/空白重置即使旧值本来就是 None 也要记 cleared，避免接管时被旧记录补回。
+    let android_renderer_explicit_clear =
+        android_renderer_patch.as_ref().is_some_and(Option::is_none);
+    let android_scale_explicit_clear = matches!(req.android_resolution_scale, Some(None));
+    let android_fps_explicit_clear = matches!(req.android_max_frame_rate, Some(None));
     // 改名成功但后续配置/镜像写入失败时，需要把目录名还原，避免记录与磁盘错位。
     let mut renamed_from: Option<(GameInstance, String)> = None;
     if let Some(name) = new_name {
@@ -768,14 +779,23 @@ async fn update_instance(
         }
         if let Some(v) = android_renderer_patch.clone() {
             existing.android_renderer = v;
+            if android_renderer_explicit_clear {
+                record_explicit_clear(&mut existing.cleared_settings, "androidRenderer");
+            }
         }
         if let Some(v) = req.android_resolution_scale {
             existing.android_resolution_scale =
                 v.map(crate::services::renderers::normalize_resolution_scale);
+            if android_scale_explicit_clear {
+                record_explicit_clear(&mut existing.cleared_settings, "androidResolutionScale");
+            }
         }
         if let Some(v) = req.android_max_frame_rate {
             existing.android_max_frame_rate =
                 v.map(crate::services::renderers::normalize_frame_rate_cap);
+            if android_fps_explicit_clear {
+                record_explicit_clear(&mut existing.cleared_settings, "androidMaxFrameRate");
+            }
         }
         if let Some(v) = req.custom_group_ids.clone() {
             existing.custom_group_ids = v;

@@ -141,7 +141,87 @@ pub fn ensure_lang(
     }
 }
 
+fn options_file_path(game_dir: &str, version_dir: &str, isolated: bool) -> std::path::PathBuf {
+    let root = std::path::Path::new(game_dir);
+    if isolated {
+        root.join("versions").join(version_dir).join("options.txt")
+    } else {
+        root.join("options.txt")
+    }
+}
+
+fn option_line_key(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let colon = trimmed.find(':');
+    let equals = trimmed.find('=');
+    let split = match (colon, equals) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
+    Some(trimmed[..split].trim())
+}
+
+fn replace_option_value(existing: &str, name: &str, value: &str) -> String {
+    let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
+    let mut replaced = false;
+    for line in &mut lines {
+        if option_line_key(line) == Some(name) {
+            *line = format!("{name}:{value}");
+            replaced = true;
+            break;
+        }
+    }
+    if !replaced {
+        lines.push(format!("{name}:{value}"));
+    }
+    let mut content = lines.join("\n");
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content
+}
+
+fn write_options_atomic(path: &std::path::Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("options.txt");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(error) = std::fs::write(&tmp, content) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入临时文件失败：{error}"));
+    }
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(first_error) => {
+            // Windows std::fs::rename 不覆盖已存在文件；该写入仅 Android 启动路径使用，
+            // 桌面单测走删除后重试，Android 上 rename 为原子替换。
+            #[cfg(windows)]
+            {
+                if path.exists() && std::fs::remove_file(path).is_ok() {
+                    if std::fs::rename(&tmp, path).is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!("替换 options.txt 失败：{first_error}"))
+        }
+    }
+}
+
 /// 启动前应用 Android 帧率上限：`>0` 时写入 `maxFps`；`0`（不限）不覆盖游戏内设置。
+///
+/// 直接按行替换 `maxFps` 并原子替换文件，避免 OptionsProvider 截断写入失败时
+/// 丢失其它游戏设置；`options.json` 定义仍用于确认该版本支持 `maxFps`。
 pub fn apply_max_fps(
     core: &GameCore,
     game_dir: &str,
@@ -155,7 +235,35 @@ pub fn apply_max_fps(
         return;
     }
     let options = create_options(core, game_dir, version_dir, game_version, isolated);
-    if let Err(error) = options.set_option("maxFps", &value.to_string()) {
+    match options.get_definition("maxFps") {
+        Ok(Some(definition)) if definition.is_available_in_current_version => {}
+        Ok(_) => return,
+        Err(error) => {
+            tracing::warn!(
+                game_dir,
+                version_dir,
+                %error,
+                "读取 maxFps 选项定义失败，跳过帧率上限写入"
+            );
+            return;
+        }
+    }
+    let path = options_file_path(game_dir, version_dir, isolated);
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            tracing::warn!(
+                game_dir,
+                version_dir,
+                %error,
+                "读取 options.txt 帧率上限失败"
+            );
+            return;
+        }
+    };
+    let content = replace_option_value(&existing, "maxFps", &value.to_string());
+    if let Err(error) = write_options_atomic(&path, &content) {
         tracing::warn!(
             game_dir,
             version_dir,
@@ -343,6 +451,17 @@ mod tests {
         apply_max_fps(&core, dir.to_str().unwrap(), "1.20.1", "1.20.1", true, 60);
         let options = dir.join("versions").join("1.20.1").join("options.txt");
         assert_eq!(std::fs::read_to_string(&options).unwrap(), "maxFps:60\n");
+
+        std::fs::write(
+            &options,
+            "fov:0.5\nmaxFps:120\nresourcePacks:[\"a:b.zip\"]\n",
+        )
+        .unwrap();
+        apply_max_fps(&core, dir.to_str().unwrap(), "1.20.1", "1.20.1", true, 90);
+        assert_eq!(
+            std::fs::read_to_string(&options).unwrap(),
+            "fov:0.5\nmaxFps:90\nresourcePacks:[\"a:b.zip\"]\n"
+        );
 
         let unlimited_dir = temp_game_dir();
         std::fs::create_dir_all(unlimited_dir.join("versions").join("1.20.1")).unwrap();

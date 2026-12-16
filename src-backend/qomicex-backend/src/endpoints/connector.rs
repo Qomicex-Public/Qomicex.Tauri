@@ -891,19 +891,6 @@ async fn host_instance(
         .language
         .unwrap_or_else(|| crate::settings::load_settings().language);
 
-    // 渲染器准备失败时尚未进入 Starting，直接返回错误即可。
-    #[cfg(target_os = "android")]
-    let android_launch = {
-        let settings = crate::settings::load_settings();
-        Some(
-            crate::services::renderers::prepare_launch(&state.http_client, &instance, &settings)
-                .await
-                .map_err(|message| ApiError::bad_request("RENDERER_UNAVAILABLE", message))?,
-        )
-    };
-    #[cfg(not(target_os = "android"))]
-    let android_launch: Option<crate::services::renderers::AndroidLaunch> = None;
-
     let conn = connector();
     {
         let mut mode = conn.mode.lock().await;
@@ -1026,89 +1013,118 @@ async fn host_instance(
                         source: None,
                     })
                 } else {
-                    // 首次启动写游戏语言（与普通启动路径同一口径）。
-                    let isolation = instance_clone
-                        .version_isolation
-                        .unwrap_or_else(crate::settings::get_global_version_isolation);
-                    crate::services::options::ensure_lang(
-                        &core,
-                        &instance_clone.game_dir,
-                        &instance_clone.name,
-                        &instance_clone.game_version,
-                        isolation,
-                        &game_language,
-                    );
-                    if let Some(android) = android_launch.as_ref() {
-                        crate::services::options::apply_max_fps(
-                            &core,
-                            &instance_clone.game_dir,
-                            &instance_clone.name,
-                            &instance_clone.game_version,
-                            isolation,
-                            android.settings.max_frame_rate,
-                        );
-                    }
-                    // 独显偏好/游戏模式必须在进程创建前就位（与普通启动路径同一口径）。
-                    crate::services::hardware::prepare_launch(&java_path);
-                    let launch_options = {
-                        // core.launch 细分阶段回调（与普通启动路径口径一致）
-                        let cb_tracker = tracker.clone();
-                        let cb_id = starting_id.clone();
-                        let on_stage: qomicex_core::models::launch::LaunchStageCallback =
-                            Arc::new(move |stage: &str| {
-                                let (s, msg, prog) = match stage {
-                                    "natives" => ("natives", "正在解压游戏文件...", 55.0),
-                                    "params" => ("params", "正在生成启动参数...", 80.0),
-                                    _ => return,
-                                };
-                                cb_tracker.set_progress(
-                                    &cb_id,
-                                    LaunchProgress {
-                                        stage: s.to_string(),
-                                        message: msg.to_string(),
-                                        progress: prog,
-                                        is_running: false,
-                                        ..Default::default()
-                                    },
+                    // 渲染器准备放进后台启动任务，避免下载阻塞建房请求；
+                    // 失败走下方 failed 进度并复位联机会话状态。
+                    #[cfg(target_os = "android")]
+                    let android_launch_result: Result<
+                        Option<crate::services::renderers::AndroidLaunch>,
+                        String,
+                    > = crate::services::renderers::prepare_launch(
+                        &state.http_client,
+                        &instance_clone,
+                        &crate::settings::load_settings(),
+                    )
+                    .await
+                    .map(Some);
+                    #[cfg(not(target_os = "android"))]
+                    let android_launch_result: Result<
+                        Option<crate::services::renderers::AndroidLaunch>,
+                        String,
+                    > = Ok(None);
+                    match android_launch_result {
+                        Err(message) => Err(qomicex_core::error::Error::Params {
+                            message,
+                            source: None,
+                        }),
+                        Ok(android_launch) => {
+                            // 首次启动写游戏语言（与普通启动路径同一口径）。
+                            let isolation = instance_clone
+                                .version_isolation
+                                .unwrap_or_else(crate::settings::get_global_version_isolation);
+                            crate::services::options::ensure_lang(
+                                &core,
+                                &instance_clone.game_dir,
+                                &instance_clone.name,
+                                &instance_clone.game_version,
+                                isolation,
+                                &game_language,
+                            );
+                            if let Some(android) = android_launch.as_ref() {
+                                crate::services::options::apply_max_fps(
+                                    &core,
+                                    &instance_clone.game_dir,
+                                    &instance_clone.name,
+                                    &instance_clone.game_version,
+                                    isolation,
+                                    android.settings.max_frame_rate,
                                 );
-                            });
-                        // auto 模式按当前模组数重算堆：建房入口不经过普通启动链路，
-                        // 直接沿用落盘值会在模组变化后给出过期的堆与 GC 判断。
-                        let heap_mb =
-                            crate::services::auto_memory::effective_heap_mb(&instance_clone);
-                        let mut opts = build_launch_options(
-                            &instance_clone,
-                            core.java_provider(),
-                            &java_path,
-                            heap_mb,
-                            Some(auth_options),
-                            extra_game_args.clone(),
-                            &authlib_jvm_args,
-                            &adaptation,
-                            android_launch.as_ref(),
-                        );
-                        opts.on_stage = Some(on_stage);
-                        opts
-                    };
-                    let launch_fut = core.launch().launch(launch_options);
-                    tokio::pin!(launch_fut);
-                    let result = loop {
-                        tokio::select! {
-                            r = &mut launch_fut => break r,
-                            // core.launch() 内部可能做完整性检查/下载（数分钟），期间写心跳进度
-                            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                        }
-                    };
-                    result.and_then(|r| {
-                        if r.success {
-                            Ok(r.process_id)
-                        } else {
-                            Err(qomicex_core::error::Error::Params {
-                                message: r.message.unwrap_or_else(|| "启动失败".to_string()),
-                                source: None,
+                            }
+                            // 独显偏好/游戏模式必须在进程创建前就位（与普通启动路径同一口径）。
+                            crate::services::hardware::prepare_launch(&java_path);
+                            let launch_options = {
+                                // core.launch 细分阶段回调（与普通启动路径口径一致）
+                                let cb_tracker = tracker.clone();
+                                let cb_id = starting_id.clone();
+                                let on_stage: qomicex_core::models::launch::LaunchStageCallback =
+                                    Arc::new(move |stage: &str| {
+                                        let (s, msg, prog) = match stage {
+                                            "natives" => ("natives", "正在解压游戏文件...", 55.0),
+                                            "params" => ("params", "正在生成启动参数...", 80.0),
+                                            _ => return,
+                                        };
+                                        cb_tracker.set_progress(
+                                            &cb_id,
+                                            LaunchProgress {
+                                                stage: s.to_string(),
+                                                message: msg.to_string(),
+                                                progress: prog,
+                                                is_running: false,
+                                                ..Default::default()
+                                            },
+                                        );
+                                    });
+                                // auto 模式按当前模组数重算堆：建房入口不经过普通启动链路，
+                                // 直接沿用落盘值会在模组变化后给出过期的堆与 GC 判断。
+                                let heap_mb = crate::services::auto_memory::effective_heap_mb(
+                                    &instance_clone,
+                                );
+                                let mut opts = build_launch_options(
+                                    &instance_clone,
+                                    core.java_provider(),
+                                    &java_path,
+                                    heap_mb,
+                                    Some(auth_options),
+                                    extra_game_args.clone(),
+                                    &authlib_jvm_args,
+                                    &adaptation,
+                                    android_launch.as_ref(),
+                                );
+                                opts.on_stage = Some(on_stage);
+                                opts
+                            };
+                            let launch_fut = core.launch().launch(launch_options);
+                            tokio::pin!(launch_fut);
+                            let result = loop {
+                                tokio::select! {
+                                    r = &mut launch_fut => break r,
+                                    // core.launch() 内部可能做完整性检查/下载（数分钟），期间写心跳进度
+                                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                                }
+                            };
+                            result.and_then(|r| {
+                                if r.success {
+                                    Ok(r.process_id)
+                                } else {
+                                    Err(qomicex_core::error::Error::Params {
+                                        message: r
+                                            .message
+                                            .unwrap_or_else(|| "启动失败".to_string()),
+                                        source: None,
+                                    })
+                                }
                             })
                         }
-                    })
+                    }
                 }
             }
         };
