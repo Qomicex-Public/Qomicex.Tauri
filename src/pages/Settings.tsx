@@ -45,6 +45,7 @@ import { useI18n } from '../i18n/index.tsx'
 import { LANGS } from '../i18n/lang.ts'
 import type { LangChoice } from '../i18n/lang.ts'
 import { cn } from '../lib/utils.ts'
+import { memoryAutoMb, memorySliderMax, MEMORY_MIN_MB, MEMORY_STEP_MB } from '../lib/memory.ts'
 import { normalizeHex, THEME_COLOR_MODE_BACKGROUND } from '../lib/themeColor.ts'
 import { applySettingsToDom } from '../lib/applySettingsToDom.ts'
 import { logError, logWarn } from '../lib/frontendLog.ts'
@@ -1099,7 +1100,7 @@ export default function Settings() {
         setSysInfo(info)
         const cur = settingsRef.current
         if (cur.memoryMode === 'auto') {
-          const autoVal = Math.max(512, Math.floor(info.availableMemory * 0.7))
+          const autoVal = memoryAutoMb(info.memory)
           if (autoVal !== cur.defaultMaxMemory) {
             const next = { ...cur, defaultMaxMemory: autoVal }
             setSettings(next)
@@ -1115,8 +1116,8 @@ export default function Settings() {
 
   useEffect(() => {
     if (!loadedRef.current) return
-    if (settings.memoryMode === 'auto') {
-      const autoVal = Math.max(512, Math.floor((sysInfo?.availableMemory ?? 0) * 0.7))
+    if (settings.memoryMode === 'auto' && sysInfo) {
+      const autoVal = memoryAutoMb(sysInfo.memory)
       if (autoVal !== settings.defaultMaxMemory) {
         const next = { ...settings, defaultMaxMemory: autoVal }
         setSettings(next)
@@ -2233,7 +2234,7 @@ export default function Settings() {
                     <div className="flex items-center gap-2">
                       <button onClick={() => {
                         const next = { ...settings, memoryMode: 'auto' as const }
-                        if (sysInfo) next.defaultMaxMemory = Math.max(512, Math.floor(sysInfo.availableMemory * 0.7))
+                        if (sysInfo) next.defaultMaxMemory = memoryAutoMb(sysInfo.memory)
                         setSettings(next)
                         saveSettings(next)
                         notify(t('settings.saved'), 'success')
@@ -2250,9 +2251,9 @@ export default function Settings() {
                         <div className="flex items-center gap-3 py-1">
                           <input
                             type="range"
-                            min={512}
-                            max={Math.max(512, Math.floor(sysInfo.availableMemory))}
-                            step={256}
+                            min={MEMORY_MIN_MB}
+                            max={memorySliderMax(sysInfo.memory)}
+                            step={MEMORY_STEP_MB}
                             value={settings.defaultMaxMemory}
                             disabled={settings.memoryMode === 'auto'}
                             onChange={(e) => update('defaultMaxMemory', parseInt(e.target.value))}
@@ -2267,7 +2268,7 @@ export default function Settings() {
                           const totalMb = sysInfo.memory
                           const availMb = sysInfo.availableMemory
                           const usedMb = Math.max(0, totalMb - availMb)
-                          const gameMb = Math.min(settings.defaultMaxMemory, availMb)
+                          const gameMb = Math.min(settings.defaultMaxMemory, totalMb)
                           const totalPx = totalMb
                           const usedPct = (usedMb / totalPx) * 100
                           const gamePct = (gameMb / totalPx) * 100
@@ -2281,7 +2282,7 @@ export default function Settings() {
                                 <span>{t('settings.java.totalMemory', { value: (totalMb / 1024).toFixed(1) })}</span>
                                 <span>{t('settings.java.usedMemory', { value: (usedMb / 1024).toFixed(1) })}</span>
                                 <span>{t('settings.java.gameMemory', { value: (gameMb / 1024).toFixed(1) })}</span>
-                                <span>{t('settings.java.remainingMemory', { value: ((availMb - gameMb) / 1024).toFixed(1) })}</span>
+                                <span>{t('settings.java.remainingMemory', { value: (Math.max(0, availMb - settings.defaultMaxMemory) / 1024).toFixed(1) })}</span>
                               </div>
                             </div>
                           )
@@ -2291,9 +2292,9 @@ export default function Settings() {
                       <div className="flex items-center gap-3">
                         <input
                           type="range"
-                          min={512}
-                          max={16384}
-                          step={256}
+                          min={MEMORY_MIN_MB}
+                          max={memorySliderMax(16384)}
+                          step={MEMORY_STEP_MB}
                           value={settings.defaultMaxMemory}
                           disabled={settings.memoryMode === 'auto'}
                           onChange={(e) => update('defaultMaxMemory', parseInt(e.target.value))}

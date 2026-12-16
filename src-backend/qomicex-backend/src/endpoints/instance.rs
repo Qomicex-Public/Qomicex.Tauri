@@ -939,7 +939,7 @@ async fn memory_recommendation(
         .instance
         .get_by_id(&id)
         .ok_or_else(|| instance_not_found(&id))?;
-    let (total_mb, available_mb) = crate::util::sysinfo::memory();
+    let (total_mb, _available_mb) = crate::util::sysinfo::memory();
     let modpack = auto_memory::is_modpack(&instance);
     let expert = auto_memory::is_expert(&instance);
     // 与启动链路同口径：加载器（Cleanroom/Babric）可能把要求的 Java 版本抬高。
@@ -954,13 +954,7 @@ async fn memory_recommendation(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::internal)?;
-    let plan = auto_memory::recommend(
-        available_mb as f64,
-        total_mb as f64,
-        mod_count,
-        modpack,
-        expert,
-    );
+    let plan = auto_memory::recommend(total_mb as f64, mod_count, modpack, expert);
     Ok(Json(MemoryRecommendationDto {
         recommended_mb: plan.recommended_mb,
         mod_count,
@@ -1085,7 +1079,7 @@ async fn launch_instance(
     // issue #319：auto 模式在每次启动前按实际模组数重算，并落盘供设置页展示。
     let mut max_memory = instance.max_memory;
     if auto_memory::is_auto_mode(&instance) {
-        let (total_mb, available_mb) = crate::util::sysinfo::memory();
+        let (total_mb, _available_mb) = crate::util::sysinfo::memory();
         let snapshot = instance.clone();
         let scan = tokio::task::spawn_blocking(move || auto_memory::count_mods(&snapshot)).await;
         let mod_count = match scan {
@@ -1111,7 +1105,6 @@ async fn launch_instance(
             // 在锁内按**最新**记录重算：扫描期间用户可能切换了专家模式。
             let plan = |inst: &GameInstance| {
                 auto_memory::recommend(
-                    available_mb as f64,
                     total_mb as f64,
                     mod_count,
                     auto_memory::is_modpack(inst),

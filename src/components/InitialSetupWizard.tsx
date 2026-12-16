@@ -11,6 +11,7 @@ import { useI18n } from '../i18n/index.tsx'
 import { LANGS } from '../i18n/lang.ts'
 import type { LangChoice } from '../i18n/lang.ts'
 import { cn } from '../lib/utils.ts'
+import { memoryAutoMb, memorySliderMax, MEMORY_MIN_MB, MEMORY_STEP_MB } from '../lib/memory.ts'
 import { saveSettings, setDataDir } from '../api/settings.ts'
 import type { AppSettings } from '../api/settings.ts'
 import { scanRuntimes, refreshCustomRuntimes, useJavaRuntimes } from '../stores/javaStore.ts'
@@ -163,10 +164,10 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
     return () => { cancelled = true }
   }, [open])
 
-  // auto 内存模式：同步为系统可用内存的 70%（与设置页一致）
+  // auto 内存模式：同步为系统总内存的 70%（与设置页一致）
   useEffect(() => {
     if (!open || memoryMode !== 'auto' || !sysInfo) return
-    const autoVal = Math.max(512, Math.floor(sysInfo.availableMemory * 0.7))
+    const autoVal = memoryAutoMb(sysInfo.memory)
     setDefaultMaxMemory((cur) => (cur === autoVal ? cur : autoVal))
   }, [open, memoryMode, sysInfo])
 
@@ -765,18 +766,18 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                   <div className="flex items-center gap-3">
                     <input
                       type="range"
-                      min={512}
-                      max={sysInfo ? Math.max(512, Math.floor(sysInfo.memory)) : 16384}
-                      step={256}
+                      min={MEMORY_MIN_MB}
+                      max={sysInfo ? memorySliderMax(sysInfo.memory) : memorySliderMax(16384)}
+                      step={MEMORY_STEP_MB}
                       value={defaultMaxMemory}
                       onChange={(e) => setDefaultMaxMemory(parseInt(e.target.value) || 4096)}
                       className="flex-1"
                     />
                     <Input
                       type="number"
-                      min={512}
-                      max={sysInfo ? Math.max(512, Math.floor(sysInfo.memory)) : 16384}
-                      step={256}
+                      min={MEMORY_MIN_MB}
+                      max={sysInfo ? memorySliderMax(sysInfo.memory) : memorySliderMax(16384)}
+                      step={MEMORY_STEP_MB}
                       value={defaultMaxMemory}
                       onChange={(e) => setDefaultMaxMemory(parseInt(e.target.value) || 4096)}
                       className="w-24 text-center tabular-nums"
@@ -790,7 +791,7 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                     const totalMb = sysInfo.memory
                     const availMb = sysInfo.availableMemory
                     const usedMb = Math.max(0, totalMb - availMb)
-                    const gameMb = Math.min(defaultMaxMemory, availMb)
+                    const gameMb = Math.min(defaultMaxMemory, totalMb)
                     const totalPx = totalMb
                     const usedPct = (usedMb / totalPx) * 100
                     const gamePct = (gameMb / totalPx) * 100
@@ -804,7 +805,7 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                           <span>{t('settings.java.totalMemory', { value: (totalMb / 1024).toFixed(1) })}</span>
                           <span>{t('settings.java.usedMemory', { value: (usedMb / 1024).toFixed(1) })}</span>
                           <span>{t('settings.java.gameMemory', { value: (gameMb / 1024).toFixed(1) })}</span>
-                          <span>{t('settings.java.remainingMemory', { value: ((availMb - gameMb) / 1024).toFixed(1) })}</span>
+                          <span>{t('settings.java.remainingMemory', { value: (Math.max(0, availMb - defaultMaxMemory) / 1024).toFixed(1) })}</span>
                         </div>
                       </div>
                     )
@@ -814,7 +815,7 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
               {memoryMode === 'auto' && (
                 <div className="rounded-lg bg-muted px-4 py-3 text-xs text-muted-foreground">
                   {sysInfo
-                    ? `${t('wizard.memoryAutoDesc')}：${Math.max(512, Math.floor(sysInfo.availableMemory * 0.7))} ${t('wizard.memoryMb')}`
+                    ? `${t('wizard.memoryAutoDesc')}：${memoryAutoMb(sysInfo.memory)} ${t('wizard.memoryMb')}`
                     : t('common.loading')}
                 </div>
               )}
