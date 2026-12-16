@@ -314,14 +314,16 @@ export default function Instances() {
 
   const pendingPublicDirRef = useRef<string | null>(null)
   const dirSwitchSeqRef = useRef(0)
+  const lastSelectedDirRef = useRef(currentDir)
   useEffect(() => {
     return onSettingsChange((s) => {
-      if (!s.gameDir || s.gameDir === currentDir) return
+      if (!s.gameDir || s.gameDir === currentDirRef.current || s.gameDir === lastSelectedDirRef.current) return
       pendingPublicDirRef.current = null
       dirSwitchSeqRef.current += 1
+      lastSelectedDirRef.current = s.gameDir
       setCurrentDir(s.gameDir)
     })
-  }, [currentDir])
+  }, [])
   const [dirManager, setDirManager] = useState(false)
   const popoverRef = useRef<HTMLDivElement>(null)
   const dirPopoverRef = useRef<HTMLDivElement>(null)
@@ -569,6 +571,7 @@ export default function Instances() {
   )
 
   function applyPickedDir(path: string) {
+    lastSelectedDirRef.current = path
     setCurrentDir(path)
     saveSettings({ gameDir: path })
     setManagedDirs((prev) => {
@@ -594,6 +597,7 @@ export default function Instances() {
 
   function applySwitchDir(dir: string) {
     if (dir === currentDirRef.current) { setDirPopover(false); return }
+    lastSelectedDirRef.current = dir
     setCurrentDir(dir)
     saveSettings({ gameDir: dir })
     setDirPopover(false)
@@ -673,6 +677,7 @@ export default function Instances() {
       if (seq !== dirSwitchSeqRef.current || pendingPublicDirRef.current !== pending) return
       pendingPublicDirRef.current = null
       if (pending !== currentDirRef.current) {
+        lastSelectedDirRef.current = pending
         setCurrentDir(pending)
         saveSettings({ gameDir: pending })
       }
