@@ -68,6 +68,16 @@ class GyroModule(context: Context) : OverlayModule {
             settings.gyroSensitivity = value
             sensitivityValue.text = String.format(Locale.US, "%.1f", value)
         })
+        card.addView(OverlaySettingRows.switchRow(
+            context,
+            context.getString(R.string.overlay_gyro_invert_x),
+            settings.gyroInvertX,
+        ) { checked -> settings.gyroInvertX = checked })
+        card.addView(OverlaySettingRows.switchRow(
+            context,
+            context.getString(R.string.overlay_gyro_invert_y),
+            settings.gyroInvertY,
+        ) { checked -> settings.gyroInvertY = checked })
 
         column.addView(card)
         return ScrollView(context).apply {

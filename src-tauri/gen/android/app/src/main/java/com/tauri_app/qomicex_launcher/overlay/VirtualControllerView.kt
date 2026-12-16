@@ -57,6 +57,15 @@ class VirtualControllerView @JvmOverloads constructor(
     private var rightLastY = 0f
     private var scrollAccum = 0f
     private var leftClickPending = false
+    private var dragMousePressed = false
+    private var hotbarPointerId = -1
+    private var hotbarSlot = -1
+    private var hotbarDownX = 0f
+    private var hotbarDownY = 0f
+    private var hotbarLongPressFired = false
+    private var hotbarLongPressRunnable: Runnable? = null
+    private var lastHotbarSlot = -1
+    private var lastHotbarTapTime = 0L
     private val leftReleaseRunnable = Runnable {
         if (leftClickPending) {
             leftClickPending = false
@@ -151,15 +160,17 @@ class VirtualControllerView @JvmOverloads constructor(
             } else {
                 Color.argb((54 * opacity).toInt().coerceIn(0, 255), 10, 14, 20)
             }
-            borderPaint.color = Color.argb(
-                ((if (button.held || editMode) 220 else 145) * opacity).toInt().coerceIn(0, 255),
-                255,
-                255,
-                255,
-            )
-            borderPaint.strokeWidth = if (editMode) 2f * density else 1.2f * density
             canvas.drawRoundRect(button.rect, radius, radius, fillPaint)
-            canvas.drawRoundRect(button.rect, radius, radius, borderPaint)
+            if (settings.controllerShowBorder || button.held || editMode) {
+                borderPaint.color = Color.argb(
+                    ((if (button.held || editMode) 220 else 145) * opacity).toInt().coerceIn(0, 255),
+                    255,
+                    255,
+                    255,
+                )
+                borderPaint.strokeWidth = if (editMode) 2f * density else 1.2f * density
+                canvas.drawRoundRect(button.rect, radius, radius, borderPaint)
+            }
 
             textPaint.color = Color.argb(
                 (255 * opacity).toInt().coerceIn(0, 255),
@@ -210,7 +221,9 @@ class VirtualControllerView @JvmOverloads constructor(
             pressButton(button)
             return
         }
-        if (handleHotbarTap(x, y)) return
+        if (handleHotbarDown(pointerId, x, y)) return
+        if (!settings.gestureEnabled) return
+        if (settings.disableLeftHalfTouch && width > 0 && x < width / 2f) return
         if (mousePointerId == -1) {
             mousePointerId = pointerId
             mouseDownX = x
@@ -221,10 +234,17 @@ class VirtualControllerView @JvmOverloads constructor(
             mouseMoved = false
             if (!sink.isGrabbing()) {
                 sink.sendCursorPosAbsolute(x, y)
+                if (settings.mouseControlMode == MouseControlMode.DRAG) {
+                    dragMousePressed = true
+                    sink.sendMouseButton(0, KEY_PRESS)
+                }
+            } else if (settings.gestureMode == TouchGestureMode.BUILD) {
+                sink.sendCursorPosAbsolute(x, y)
             }
             return
         }
         if (!twoFingerActive) {
+            if (settings.disableBedrockGestures) return
             val elapsed = SystemClock.uptimeMillis() - mouseDownTime
             val distance = hypot((x - mouseDownX).toDouble(), (y - mouseDownY).toDouble())
             if (!mouseMoved && elapsed < 250L && distance < 24f * density) {
@@ -241,6 +261,7 @@ class VirtualControllerView @JvmOverloads constructor(
     private fun pressButton(button: ControllerButtonConfig) {
         if (button.held) return
         button.held = true
+        triggerHaptic()
         when (button.kind) {
             ControllerButtonKind.KEY -> sink.sendKey(button.key, KEY_PRESS)
             ControllerButtonKind.MOUSE_LEFT,
@@ -250,6 +271,10 @@ class VirtualControllerView @JvmOverloads constructor(
             ControllerButtonKind.KEYBOARD -> Unit
         }
         invalidate()
+    }
+
+    private fun triggerHaptic() {
+        OverlayHaptics.perform(this, settings)
     }
 
     private fun releaseButton(button: ControllerButtonConfig) {
@@ -267,13 +292,38 @@ class VirtualControllerView @JvmOverloads constructor(
     }
 
     /** 抓取态下直接点击底部物品栏区域切换 1-9 槽位，不需要顶部数字键。 */
-    private fun handleHotbarTap(x: Float, y: Float): Boolean {
-        if (!sink.isGrabbing() || width <= 0 || height <= 0) return false
-        val nx = x / width
-        val ny = y / height
-        if (ny < 0.88f || nx < 0.325f || nx > 0.675f) return false
-        val slot = (((nx - 0.325f) / 0.35f) * 9f).toInt().coerceIn(0, 8)
-        tapKey(49 + slot)
+    private fun cancelHotbarLongPress() {
+        hotbarLongPressRunnable?.let { main.removeCallbacks(it) }
+        hotbarLongPressRunnable = null
+    }
+
+    private fun handleHotbarDown(pointerId: Int, x: Float, y: Float): Boolean {
+        if (!sink.isGrabbing() || !settings.hotbarTapEnabled || width <= 0 || height <= 0) return false
+        val bounds = OverlayHotbar.bounds(
+            settings.hotbarCustomSize,
+            settings.hotbarWidth,
+            settings.hotbarHeight,
+        )
+        val slot = OverlayHotbar.slotAt(x / width, y / height, bounds)
+        if (slot < 0) return false
+        cancelHotbarLongPress()
+        hotbarPointerId = pointerId
+        hotbarSlot = slot
+        hotbarDownX = x
+        hotbarDownY = y
+        hotbarLongPressFired = false
+        if (settings.hotbarLongPressInventory) {
+            val runnable = Runnable {
+                if (hotbarPointerId == pointerId && !hotbarLongPressFired) {
+                    hotbarLongPressFired = true
+                    lastHotbarSlot = -1
+                    tapKey(69)
+                    triggerHaptic()
+                }
+            }
+            hotbarLongPressRunnable = runnable
+            main.postDelayed(runnable, settings.hotbarLongPressDelayMs.toLong())
+        }
         return true
     }
 
@@ -288,6 +338,15 @@ class VirtualControllerView @JvmOverloads constructor(
             val pointerId = event.getPointerId(index)
             val x = event.getX(index)
             val y = event.getY(index)
+            if (pointerId == hotbarPointerId) {
+                if (hypot((x - hotbarDownX).toDouble(), (y - hotbarDownY).toDouble()) > 24f * density) {
+                    cancelHotbarLongPress()
+                    hotbarPointerId = -1
+                    hotbarSlot = -1
+                    hotbarLongPressFired = false
+                }
+                continue
+            }
             if (twoFingerActive && pointerId == rightPointerId) {
                 val dy = y - rightLastY
                 rightLastY = y
@@ -307,7 +366,7 @@ class VirtualControllerView @JvmOverloads constructor(
                     if (hypot((x - mouseDownX).toDouble(), (y - mouseDownY).toDouble()) > 24f * density) {
                         mouseMoved = true
                     }
-                    if (sink.isGrabbing()) {
+                    if (sink.isGrabbing() && settings.gestureMode != TouchGestureMode.BUILD) {
                         sink.sendCursorPosRelative(dx, dy)
                     } else {
                         sink.sendCursorPosAbsolute(x, y)
@@ -328,6 +387,33 @@ class VirtualControllerView @JvmOverloads constructor(
             releaseButton(button)
             return
         }
+        if (pointerId == hotbarPointerId) {
+            cancelHotbarLongPress()
+            val slot = hotbarSlot
+            val longFired = hotbarLongPressFired
+            val moved = hypot((x - hotbarDownX).toDouble(), (y - hotbarDownY).toDouble()) > 24f * density
+            hotbarPointerId = -1
+            hotbarSlot = -1
+            hotbarLongPressFired = false
+            if (!moved && !longFired && slot >= 0) {
+                val now = SystemClock.uptimeMillis()
+                if (settings.hotbarDoubleTapOffhand &&
+                    lastHotbarSlot == slot &&
+                    now - lastHotbarTapTime <= settings.hotbarDoubleTapWindowMs
+                ) {
+                    lastHotbarSlot = -1
+                    lastHotbarTapTime = 0L
+                    tapKey(70)
+                    triggerHaptic()
+                } else {
+                    lastHotbarSlot = slot
+                    lastHotbarTapTime = now
+                    tapKey(49 + slot)
+                    triggerHaptic()
+                }
+            }
+            return
+        }
         if (pointerId == rightPointerId) {
             if (twoFingerActive) {
                 twoFingerActive = false
@@ -340,7 +426,10 @@ class VirtualControllerView @JvmOverloads constructor(
             if (!twoFingerActive) {
                 val elapsed = SystemClock.uptimeMillis() - mouseDownTime
                 val distance = hypot((x - mouseDownX).toDouble(), (y - mouseDownY).toDouble())
-                if (!mouseMoved && elapsed < 250L && distance < 24f * density) {
+                if (dragMousePressed) {
+                    dragMousePressed = false
+                    sink.sendMouseButton(0, KEY_RELEASE)
+                } else if (!mouseMoved && elapsed < 250L && distance < 24f * density) {
                     clickLeft()
                 }
             }
@@ -371,8 +460,22 @@ class VirtualControllerView @JvmOverloads constructor(
             MotionEvent.ACTION_MOVE -> {
                 val button = editDragButton ?: return true
                 if (width <= 0 || height <= 0) return true
-                val left = (event.x - editDragOffsetX).coerceIn(0f, (width - button.rect.width()).coerceAtLeast(0f))
-                val top = (event.y - editDragOffsetY).coerceIn(0f, (height - button.rect.height()).coerceAtLeast(0f))
+                var left = (event.x - editDragOffsetX).coerceIn(0f, (width - button.rect.width()).coerceAtLeast(0f))
+                var top = (event.y - editDragOffsetY).coerceIn(0f, (height - button.rect.height()).coerceAtLeast(0f))
+                if (settings.controllerEdgeSnap) {
+                    val snapX = settings.controllerSnapDistance * width
+                    val snapY = settings.controllerSnapDistance * height
+                    if (left <= snapX) {
+                        left = 0f
+                    } else if (left + button.rect.width() >= width - snapX) {
+                        left = (width - button.rect.width()).coerceAtLeast(0f)
+                    }
+                    if (top <= snapY) {
+                        top = 0f
+                    } else if (top + button.rect.height() >= height - snapY) {
+                        top = (height - button.rect.height()).coerceAtLeast(0f)
+                    }
+                }
                 button.nx = (left / width).coerceIn(0f, 1f)
                 button.ny = (top / height).coerceIn(0f, 1f)
                 button.nw = (button.rect.width() / width).coerceIn(0.03f, 0.4f)
@@ -403,9 +506,17 @@ class VirtualControllerView @JvmOverloads constructor(
 
     fun releaseAll() {
         releaseButtonPointers()
+        cancelHotbarLongPress()
+        hotbarPointerId = -1
+        hotbarSlot = -1
+        hotbarLongPressFired = false
         if (leftClickPending) {
             main.removeCallbacks(leftReleaseRunnable)
             leftClickPending = false
+            sink.sendMouseButton(0, KEY_RELEASE)
+        }
+        if (dragMousePressed) {
+            dragMousePressed = false
             sink.sendMouseButton(0, KEY_RELEASE)
         }
         if (mousePointerId != -1 || rightPointerId != -1 || twoFingerActive) {

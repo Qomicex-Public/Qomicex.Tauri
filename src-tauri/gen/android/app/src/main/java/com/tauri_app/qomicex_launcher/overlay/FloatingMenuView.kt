@@ -10,8 +10,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.tauri_app.qomicex_launcher.R
 
 /**
@@ -34,11 +37,28 @@ class FloatingMenuView @JvmOverloads constructor(
     private var builtIds: List<String> = emptyList()
     private var currentIndex = -1
     private var menuOpen = false
+    private var dockLeft = false
+    private var insetLeft = 0
+    private var insetTop = 0
+    private var insetRight = 0
+    private var insetBottom = 0
 
     init {
         setWillNotDraw(false)
         setBackgroundColor(Color.TRANSPARENT)
         clipChildren = false
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            insetLeft = bars.left
+            insetTop = bars.top
+            insetRight = bars.right
+            insetBottom = maxOf(bars.bottom, ime.bottom)
+            requestLayout()
+            windowInsets
+        }
 
         panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -84,8 +104,15 @@ class FloatingMenuView @JvmOverloads constructor(
             setPadding(hPad, top, hPad, bottom)
         }
         tabsView = OverlayTabsView(context)
+        val tabsScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(
+                tabsView,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+        }
         tabsContainer.addView(
-            tabsView,
+            tabsScroll,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
         )
         panel.addView(
@@ -114,10 +141,12 @@ class FloatingMenuView @JvmOverloads constructor(
             resolveSize(w, widthMeasureSpec),
             resolveSize(h, heightMeasureSpec),
         )
-        val margin = OverlayTheme.dp(context, 16f).toInt()
+        val margin = OverlayTheme.dp(context, 8f).toInt()
         val preferred = OverlayTheme.dp(context, 420f).toInt()
-        val panelWidth = preferred.coerceAtMost((w - margin * 2).coerceAtLeast(1))
-        val panelHeight = (h - margin * 2).coerceAtLeast(1)
+        val availableWidth = (w - insetLeft - insetRight).coerceAtLeast(1)
+        val availableHeight = (h - insetTop - insetBottom).coerceAtLeast(1)
+        val panelWidth = preferred.coerceAtMost((availableWidth - margin * 2).coerceAtLeast(1))
+        val panelHeight = (availableHeight - margin * 2).coerceAtLeast(1)
         panel.measure(
             MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(panelHeight, MeasureSpec.EXACTLY),
@@ -127,8 +156,11 @@ class FloatingMenuView @JvmOverloads constructor(
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val panelWidth = panel.measuredWidth
         val panelHeight = panel.measuredHeight
-        val x = ((right - left) - panelWidth) / 2
-        val y = ((bottom - top) - panelHeight) / 2
+        val margin = OverlayTheme.dp(context, 8f).toInt()
+        val minX = insetLeft + margin
+        val maxX = (right - left) - insetRight - margin - panelWidth
+        val x = if (dockLeft) minX else maxX.coerceAtLeast(minX)
+        val y = insetTop + margin
         panel.layout(x, y, x + panelWidth, y + panelHeight)
     }
 
@@ -144,12 +176,14 @@ class FloatingMenuView @JvmOverloads constructor(
         return true
     }
 
-    fun open() {
+    fun open(dockLeft: Boolean = false) {
+        this.dockLeft = dockLeft
         ensureBuilt()
         if (visibility != VISIBLE) {
             visibility = VISIBLE
             bringToFront()
         }
+        requestLayout()
         menuOpen = true
         if (currentIndex in builtModules.indices) {
             builtModules[currentIndex].onShow()

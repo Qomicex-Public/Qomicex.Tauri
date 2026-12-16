@@ -8,6 +8,9 @@ interface OverlayModuleHost {
     fun closeMenu()
     fun releaseGameInput()
     fun showMessage(message: String)
+    fun returnToLauncher()
+    fun stopGame()
+    fun sendQuickInput(text: String)
 }
 
 /** 悬浮菜单内容模块；菜单壳按 order/id 排序后自动生成导航页。 */

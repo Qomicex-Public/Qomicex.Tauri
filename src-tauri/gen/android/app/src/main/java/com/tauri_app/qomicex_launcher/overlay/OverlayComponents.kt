@@ -12,12 +12,14 @@ import android.graphics.drawable.RippleDrawable
 import android.text.InputType
 import android.util.AttributeSet
 import android.view.Gravity
+import android.view.Menu
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.TextView
 
 /** 与 plugin-ui 对齐的自定义控件与工厂，模块只能使用这一套组件。 */
@@ -140,6 +142,40 @@ object OverlayComponents {
             isChecked = checked
             setOnCheckedChanged { onChanged(it) }
         }
+
+    fun select(
+        context: Context,
+        options: List<String>,
+        selectedIndex: Int,
+        onChanged: (Int) -> Unit,
+    ): TextView = TextView(context).apply {
+        val safeIndex = selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+        fun render(index: Int) {
+            text = "${options.getOrElse(index) { "" }} ▾"
+        }
+        render(safeIndex)
+        textSize = 13f
+        gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        setTextColor(OverlayTheme.palette.primary)
+        isClickable = true
+        isFocusable = true
+        val px = dp(context, 8f).toInt()
+        val py = dp(context, 4f).toInt()
+        setPadding(px, py, px, py)
+        setOnClickListener { anchor ->
+            val popup = PopupMenu(context, anchor)
+            options.forEachIndexed { index, label ->
+                popup.menu.add(Menu.NONE, index, index, label)
+            }
+            popup.setOnMenuItemClickListener { item ->
+                val index = item.itemId.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+                render(index)
+                onChanged(index)
+                true
+            }
+            popup.show()
+        }
+    }
 
     fun slider(
         context: Context,
