@@ -188,7 +188,7 @@ done < "$WORK/packages.tsv"
 log "已解包 $(wc -l < "$WORK/packages.tsv") 个包，sysroot 内 .pc 数量: $(find "$SYSROOT" -name '*.pc' | wc -l)"
 log "示例 .pc: $(find "$SYSROOT" -name '*.pc' -printf '%f ' 2>/dev/null | cut -c1-300)"
 
-PKGCONFIG_LIBDIR="$SYSROOT/usr/local/libdata/pkgconfig:$SYSROOT/usr/local/lib/pkgconfig:$SYSROOT/usr/libdata/pkgconfig:$SYSROOT/usr/share/pkgconfig"
+PKGCONFIG_LIBDIR="$SYSROOT/usr/local/libdata/pkgconfig:$SYSROOT/usr/local/lib/pkgconfig:$SYSROOT/usr/local/share/pkgconfig:$SYSROOT/usr/libdata/pkgconfig:$SYSROOT/usr/share/pkgconfig"
 export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
 export PKG_CONFIG_PATH=""
 export PKG_CONFIG_LIBDIR="$PKGCONFIG_LIBDIR"
