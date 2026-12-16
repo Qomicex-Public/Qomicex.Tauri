@@ -16,6 +16,7 @@ import type { SlotId } from './slots.tsx'
 import { NavItem } from '../components/Sidebar.tsx'
 import { PluginIcon } from '../components/PluginIcon.tsx'
 import { useSidebarExpanded } from '../components/sidebarExpansion.tsx'
+import { useSidebarStyle } from '../hooks/useSidebarStyle.ts'
 import { cn } from '../lib/utils.ts'
 import { API_BASE, apiFetch, apiUrl } from '../api/client.ts'
 import { reportPluginError } from '../lib/telemetry.ts'
@@ -281,13 +282,15 @@ export async function activatePlugin(plugin: PluginInfo) {
             `overlay:${overlay.file}`,
           )
         } else {
+          const route = `/plugins/p/${plugin.manifest.id}`
           registerSlot(
             plugin.manifest.id,
             'sidebar:bottom',
-            () => <NavItem to={`/plugins/p/${plugin.manifest.id}`} label={item.label} icon={<PluginIcon pluginId={plugin.manifest.id} icon={resolvePluginAssetUrl(plugin.manifest.id, item.icon ?? '')} fallback={item.label[0]} />} />,
+            ({ active = true } = {}) => <NavItem to={route} label={item.label} icon={<PluginIcon pluginId={plugin.manifest.id} icon={resolvePluginAssetUrl(plugin.manifest.id, item.icon ?? '')} fallback={item.label[0]} className="h-5 w-5 shrink-0" />} active={active} />,
             undefined,
             item.label,
             `menu:${item.action}:${item.path ?? item.label}`,
+            route,
           )
         }
       }
@@ -454,35 +457,60 @@ function OverlaySidebarButton({ pluginId, item, overlay }: { pluginId: string; i
     })
   }
 
+  const style = useSidebarStyle()
   const { expanded } = useSidebarExpanded()
 
-  const button = (
-    <button
-      onClick={handleClick}
-      aria-label={item.label}
-      className={cn(
-        'relative flex h-11 items-center overflow-hidden rounded-lg text-muted-foreground transition-colors duration-200 anim-transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-        expanded ? 'w-full' : 'w-11'
-      )}
-    >
-      <span className="flex h-11 w-11 shrink-0 items-center justify-center text-lg">
-        <PluginIcon pluginId={pluginId} icon={resolvePluginAssetUrl(pluginId, item.icon ?? '')} fallback={item.label[0]} />
-      </span>
-      <span
-        aria-hidden
+  if (style === 'classic') {
+    const button = (
+      <button
+        onClick={handleClick}
+        aria-label={item.label}
         className={cn(
-          'min-w-0 flex-1 truncate whitespace-nowrap text-sm transition-opacity duration-200 anim-transition',
-          expanded ? 'opacity-100' : 'opacity-0'
+          'relative flex h-11 items-center overflow-hidden rounded-lg text-muted-foreground anim-transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+          expanded ? 'w-full' : 'w-11'
         )}
       >
-        {item.label}
-      </span>
-    </button>
-  )
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center text-lg">
+          <PluginIcon
+            pluginId={pluginId}
+            icon={resolvePluginAssetUrl(pluginId, item.icon ?? '')}
+            fallback={item.label[0]}
+            className="h-5 w-5 shrink-0"
+          />
+        </span>
+        <span aria-hidden className={cn('min-w-0 flex-1 truncate whitespace-nowrap text-sm anim-transition', expanded ? 'opacity-100' : 'opacity-0')}>
+          {item.label}
+        </span>
+      </button>
+    )
+    return (
+      <li className="relative flex w-full justify-center">
+        {expanded ? button : <Tooltip content={item.label} side="right">{button}</Tooltip>}
+      </li>
+    )
+  }
 
   return (
-    <li className="relative flex w-full justify-center">
-      {expanded ? button : <Tooltip content={item.label} side="right">{button}</Tooltip>}
+    <li className="flex w-full justify-center">
+      <Tooltip
+        content={item.label}
+        side="right"
+        delay={150}
+        className="rounded-full border-border/60 bg-popover px-3 py-1 text-[13px] font-medium text-popover-foreground shadow-xl shadow-black/20"
+      >
+        <button
+          onClick={handleClick}
+          aria-label={item.label}
+          className="relative z-10 flex h-12 w-12 items-center justify-center rounded-2xl text-lg text-muted-foreground anim-tap hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <PluginIcon
+            pluginId={pluginId}
+            icon={resolvePluginAssetUrl(pluginId, item.icon ?? '')}
+            fallback={item.label[0]}
+            className="h-5 w-5 shrink-0"
+          />
+        </button>
+      </Tooltip>
     </li>
   )
 }

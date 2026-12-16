@@ -2852,6 +2852,21 @@ export default function Settings() {
                 />
               </SettingSection>
 
+              <SettingRow
+                label={t('settings.appearance.sidebarStyle')}
+                description={t('settings.appearance.sidebarStyleDesc')}
+                control={
+                  <Select
+                    value={settings.sidebarStyle ?? 'capsule'}
+                    onChange={(v) => update('sidebarStyle', v === 'classic' ? 'classic' : 'capsule')}
+                    className="w-48"
+                  >
+                    <SelectOption value="capsule">{t('settings.appearance.sidebarStyleCapsule')}</SelectOption>
+                    <SelectOption value="classic">{t('settings.appearance.sidebarStyleClassic')}</SelectOption>
+                  </Select>
+                }
+              />
+
               <SidebarOrderSection />
             </div>
           </TabContent>

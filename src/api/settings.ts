@@ -41,6 +41,8 @@ export interface AppSettings {
   animationSpeed: number
   /** GPU 硬件加速动画（force3D）：缺失 = 开启（默认开） */
   gpuAcceleration?: boolean
+  /** 侧边栏样式：'capsule' 胶囊（默认）/ 'classic' 经典可展开 */
+  sidebarStyle?: 'capsule' | 'classic'
   maxFrameRate: number
   backgroundImage: string
   backgroundRandom: boolean
@@ -154,6 +156,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   animationsEnabled: true,
   animationSpeed: 1,
   gpuAcceleration: true,
+  sidebarStyle: 'capsule',
   maxFrameRate: 0,
   backgroundImage: '',
   backgroundRandom: false,
@@ -198,8 +201,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 let cached: AppSettings = { ...DEFAULT_SETTINGS }
 let loaded = false
+/** 首次加载是否已跑完（成功或重试耗尽都算）；用于把「加载中」与「加载失败」区分开。 */
+let settleState: 'idle' | 'loading' | 'loaded' | 'failed' = 'idle'
 let inflight: Promise<AppSettings> | null = null
 const listeners = new Set<(s: AppSettings) => void>()
+/** 首次加载状态订阅：只用于 loading → failed/loaded 的界面切换，不广播设置快照。 */
+const loadStateListeners = new Set<() => void>()
+const notifyLoadState = () => loadStateListeners.forEach((fn) => fn())
 
 /**
  * 把 `downloadTimeout`（秒，0 = 不限）应用到前端全局请求超时。
@@ -217,7 +225,21 @@ export async function loadSettings(): Promise<AppSettings> {
   // 并发调用合并：App 启动、设置页、各安装对话框都会读设置，各自发起一轮
   // /settings + /settings/data-dir 会把冷启动拖慢数倍。
   if (!inflight) {
-    inflight = doLoadSettings().finally(() => { inflight = null })
+    if (!loaded) {
+      settleState = 'loading'
+      notifyLoadState()
+    }
+    inflight = doLoadSettings()
+      .then((s) => {
+        // 失败只通知加载状态（让重试入口出现）；设置值订阅方只在加载成功时由 doLoadSettings 通知，
+        // 否则会把 defaults（initialized:false）当成真实设置，误触发初始化向导。
+        if (!loaded) {
+          settleState = 'failed'
+          notifyLoadState()
+        }
+        return s
+      })
+      .finally(() => { inflight = null })
   }
   return inflight
 }
@@ -243,6 +265,8 @@ async function doLoadSettings(): Promise<AppSettings> {
         animationSpeed: data.animationSpeed ?? cached.animationSpeed ?? DEFAULT_SETTINGS.animationSpeed,
         animationsEnabled: data.animationsEnabled ?? cached.animationsEnabled ?? DEFAULT_SETTINGS.animationsEnabled,
         gpuAcceleration: data.gpuAcceleration ?? cached.gpuAcceleration ?? DEFAULT_SETTINGS.gpuAcceleration,
+        // 后端可返回 null / 手改的非法值；收敛到合法档位，避免侧边栏与选择器口径不一致。
+        sidebarStyle: data.sidebarStyle === 'classic' ? 'classic' : 'capsule',
         launchHardwareBoost:
           data.launchHardwareBoost ?? cached.launchHardwareBoost ?? DEFAULT_SETTINGS.launchHardwareBoost,
         processPriority: data.processPriority ?? cached.processPriority ?? DEFAULT_SETTINGS.processPriority,
@@ -265,7 +289,9 @@ async function doLoadSettings(): Promise<AppSettings> {
         cached.componentMaterial = 'frosted'
       }
       loaded = true
+      settleState = 'loaded'
       applyDownloadTimeoutSetting(cached)
+      notifyLoadState()
       listeners.forEach(fn => fn(cached))
       break
     } catch (e) {
@@ -282,6 +308,19 @@ export function getSettings(): AppSettings {
 
 export function isSettingsLoaded(): boolean {
   return loaded
+}
+
+export type SettingsLoadState = 'idle' | 'loading' | 'loaded' | 'failed'
+
+/** 首次设置加载状态：重试耗尽为 failed，调用方可据此给出重试入口。 */
+export function getSettingsLoadState(): SettingsLoadState {
+  return loaded ? 'loaded' : settleState
+}
+
+/** 订阅首次加载状态变化（不广播设置值）。 */
+export function onSettingsLoadStateChange(fn: () => void): () => void {
+  loadStateListeners.add(fn)
+  return () => loadStateListeners.delete(fn)
 }
 
 /**

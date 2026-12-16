@@ -14,13 +14,15 @@ export type SlotId =
 interface SlotRegistration {
   slotId: SlotId
   pluginId: string
-  render: () => ReactNode
+  render: (props?: { active?: boolean }) => ReactNode
   /** 可选的去重键：运行时追加的条目据此避免重复注册（停用后随注册表一并清除）。 */
   dedupeKey?: string
   /** 侧边栏排序设置里显示的条目标题；渲染内容本身不透明，需要单独提供。 */
   label?: string
   /** 稳定排序键：不含显示文案；缺省时排序会退回 dedupeKey / 注册序号。 */
   sortKey?: string
+  /** 菜单项路由（侧边栏用它判断哪些插件入口同时命中当前路由）。 */
+  route?: string
 }
 
 const slotRegistry = new Map<SlotId, SlotRegistration[]>()
@@ -48,15 +50,16 @@ function subscribe(onChange: () => void): () => void {
 export function registerSlot(
   pluginId: string,
   slotId: SlotId,
-  render: () => ReactNode,
+  render: (props?: { active?: boolean }) => ReactNode,
   dedupeKey?: string,
   label?: string,
   sortKey?: string,
+  route?: string,
 ) {
   if (!slotRegistry.has(slotId)) {
     slotRegistry.set(slotId, [])
   }
-  slotRegistry.get(slotId)!.push({ slotId, pluginId, render, dedupeKey, label, sortKey })
+  slotRegistry.get(slotId)!.push({ slotId, pluginId, render, dedupeKey, label, sortKey, route })
   bump()
 }
 
