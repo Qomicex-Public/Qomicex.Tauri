@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# JNI 契约类与方法名由 native 代码按名称查找，release minify 不可重命名/裁剪。
+-keep class com.tauri_app.qomicex_launcher.StorageAccess {
+    public static *;
+}
+-keepclasseswithmembernames class * {
+    native <methods>;
+}

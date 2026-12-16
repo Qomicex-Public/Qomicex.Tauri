@@ -30,5 +30,11 @@ export default {
       },
     },
   },
-  plugins: [typography],
+  plugins: [
+    typography,
+    function ({ addVariant }) {
+      addVariant('touch', 'html[data-input-modality="touch"] &')
+      addVariant('mouse', 'html[data-input-modality="mouse"] &')
+    },
+  ],
 }

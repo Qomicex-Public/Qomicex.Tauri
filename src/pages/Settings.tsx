@@ -63,7 +63,7 @@ import { getSystemInfo } from '../api/system.ts'
 import { ApiError, get, apiFetch, apiUrl } from '../api/client.ts'
 import { invoke } from '@tauri-apps/api/core'
 import { openUrl, revealItemInDir, openPath } from '@tauri-apps/plugin-opener'
-import { DEFAULT_SETTINGS, saveSettings as apiSaveSettings, loadSettings as apiLoadSettings, getSettings, clearCache, clearCurseForgeCache, clearNeoForgeCache, clearFtbCache, clearModsListCache, clearModUpdatesCache, clearModpackTemp, getCacheStats, setDataDir, getSystemFonts } from '../api/settings.ts'
+import { DEFAULT_SETTINGS, saveSettings as apiSaveSettings, loadSettings as apiLoadSettings, getSettings, clearCache, clearCurseForgeCache, clearNeoForgeCache, clearFtbCache, clearModsListCache, clearModUpdatesCache, clearModpackTemp, getCacheStats, setDataDir, getSystemFonts, openFolder, getBackgroundsDir } from '../api/settings.ts'
 import type { CacheStats, CacheDirStats } from '../api/settings.ts'
 import { cacheInvalidate } from '../lib/simple-cache.ts'
 import type { AppSettings } from '../api/settings.ts'
@@ -73,7 +73,7 @@ import type { Dependency } from '../constants/credits.ts'
 import { LegalDialog } from '../components/LegalDialog.tsx'
 import { PrivacyDialog } from '../components/PrivacyDialog.tsx'
 import { fetchSponsors, type Sponsor } from '../api/sponsors.ts'
-import { resolveIsAndroid } from '../lib/platform.ts'
+import { resolveIsAndroid, IS_ANDROID_BUILD } from '../lib/platform.ts'
 import { listRenderers, readInstalledRenderer, saveInstalledRenderer } from '../api/renderers.ts'
 import type { InstalledRenderer } from '../api/renderers.ts'
 
@@ -1203,15 +1203,27 @@ export default function Settings() {
   }
 
   function handleOpenFolder(path: string) {
+    const dir = path.replace(/[/\\][^/\\]+$/i, '')
+    if (IS_ANDROID_BUILD || /Android/i.test(navigator.userAgent)) {
+      openFolder(dir).catch((e) => {
+        logError('settings.openFolder', e, { path: dir })
+        notify(t('dialogs.common.openFailed'), 'error')
+      })
+      return
+    }
     revealItemInDir(path).catch(() => {
-      const dir = path.replace(/[/\\][^/\\]+$/i, '')
       openPath(dir).catch(() => {})
     })
   }
 
   async function handleOpenBackgrounds() {
     try {
-      await apiFetch('/settings/open-backgrounds', { method: 'POST' })
+      if (IS_ANDROID_BUILD || /Android/i.test(navigator.userAgent)) {
+        const dir = await getBackgroundsDir()
+        await openFolder(dir)
+      } else {
+        await apiFetch('/settings/open-backgrounds', { method: 'POST' })
+      }
     } catch (e) {
       // 用户点了按钮却没有任何反应；复用 dialogs.common.openFailed，不新增翻译 key。
       notify(t('dialogs.common.openFailed'), 'error')

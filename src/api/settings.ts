@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { get, put, post, setDefaultRequestTimeout } from './client.ts'
+import { IS_ANDROID_BUILD } from '../lib/platform.ts'
 
 interface CustomJavaEntry {
   name: string
@@ -374,8 +375,32 @@ export async function setDataDir(path: string): Promise<string> {
   return result
 }
 
+function isAndroidRuntime(): boolean {
+  return IS_ANDROID_BUILD || (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent))
+}
+
 export function openFolder(path: string): Promise<void> {
+  if (isAndroidRuntime()) {
+    return import('../stores/folderBrowserStore.ts').then(({ openFolderBrowser }) => openFolderBrowser(path))
+  }
   return post('/settings/open-folder', { path })
+}
+
+/** Android 打开已存在文件/目录的父级浏览，不自动创建缺失路径。 */
+export function openFolderExisting(path: string): Promise<void> {
+  if (isAndroidRuntime()) {
+    return import('../stores/folderBrowserStore.ts').then(({ openFolderBrowser }) => openFolderBrowser(path, { create: false }))
+  }
+  return post('/settings/open-folder', { path })
+}
+
+export function ensureDir(path: string): Promise<void> {
+  return post('/settings/ensure-dir', { path })
+}
+
+export async function getBackgroundsDir(): Promise<string> {
+  const { path } = await get<{ path: string }>('/settings/backgrounds-dir')
+  return path
 }
 
 export async function getDataDir(): Promise<string> {

@@ -150,6 +150,8 @@
 - [ADR-146 移动端进程内后端与传输](1-决策记录/ADR-146-移动端进程内后端与传输.md)
 - [ADR-147 Android JVM 服务进程与JNI绑定](1-决策记录/ADR-147-Android-JVM-服务进程与JNI绑定.md)
 - [ADR-148 Android 渲染器与窗口层](1-决策记录/ADR-148-Android渲染器与窗口层.md)
+- [ADR-149 Android 精确退出码与退出 hook](1-决策记录/ADR-149-Android精确退出码与退出hook.md)
+- [ADR-150 Android 双默认游戏目录与目录打开](1-决策记录/ADR-150-Android双默认游戏目录与目录打开.md)
 - [Batch Plan: Full Migration C# → Rust + Axum→IPC](1-决策记录/BATCH-PLAN-CSharp到Rust迁移批次计划.md)
 - [复测记录：connector 房主身份解析修复 + host_port game_info/game_mods 增强](1-决策记录/VERIFICATION_LOG-联机房主解析复测.md)
 

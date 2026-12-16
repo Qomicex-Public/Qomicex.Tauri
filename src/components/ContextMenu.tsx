@@ -27,6 +27,7 @@ export function ContextMenu({ items, children }: ContextMenuProps) {
   const [pos, setPos] = useState({ x: 0, y: 0, flipY: false })
   const menuRef = useRef<HTMLDivElement>(null)
   const closeTimerRef = useRef<number | undefined>(undefined)
+  const longPressRef = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null)
 
   const close = useCallback(() => {
     if (!open) return
@@ -54,26 +55,73 @@ export function ContextMenu({ items, children }: ContextMenuProps) {
     if (closeTimerRef.current !== undefined) window.clearTimeout(closeTimerRef.current)
   }, [])
 
-  const onContextMenu = useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
+  const openAt = useCallback((x: number, y: number) => {
     if (closeTimerRef.current !== undefined) {
       window.clearTimeout(closeTimerRef.current)
       closeTimerRef.current = undefined
     }
     setClosing(false)
     const vh = window.innerHeight
-    const flipY = e.clientY + MENU_MAX_H > vh && e.clientY - MENU_MAX_H > 0
-    setPos({ x: e.clientX, y: e.clientY, flipY })
+    const flipY = y + MENU_MAX_H > vh && y - MENU_MAX_H > 0
+    setPos({ x, y, flipY })
     setOpen(true)
   }, [])
 
+  const onContextMenu = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    openAt(e.clientX, e.clientY)
+  }, [openAt])
+
+  const clearLongPress = useCallback(() => {
+    const pending = longPressRef.current
+    if (!pending) return
+    window.clearTimeout(pending.timer)
+    longPressRef.current = null
+  }, [])
+
+  const onTouchStart = useCallback((e: React.TouchEvent) => {
+    const touch = e.touches[0]
+    if (!touch) return
+    if (!e.currentTarget.contains(e.target as Node)) return
+    clearLongPress()
+    const timer = window.setTimeout(() => {
+      const pending = longPressRef.current
+      if (!pending) return
+      pending.fired = true
+      openAt(pending.x, pending.y)
+    }, 500)
+    longPressRef.current = { timer, x: touch.clientX, y: touch.clientY, fired: false }
+  }, [clearLongPress, openAt])
+
+  const onTouchMove = useCallback((e: React.TouchEvent) => {
+    const pending = longPressRef.current
+    const touch = e.touches[0]
+    if (!pending || !touch) return
+    if (Math.abs(touch.clientX - pending.x) > 10 || Math.abs(touch.clientY - pending.y) > 10) {
+      clearLongPress()
+    }
+  }, [clearLongPress])
+
+  const onTouchEnd = useCallback((e: React.TouchEvent) => {
+    if (longPressRef.current?.fired) {
+      e.preventDefault()
+    }
+    clearLongPress()
+  }, [clearLongPress])
+
+  useEffect(() => () => clearLongPress(), [clearLongPress])
+
   useEffect(() => {
     if (!open) return
-    const handler = (e: MouseEvent) => {
+    const handler = (e: Event) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) close()
     }
+    document.addEventListener('pointerdown', handler)
     document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
+    return () => {
+      document.removeEventListener('pointerdown', handler)
+      document.removeEventListener('mousedown', handler)
+    }
   }, [open, close])
 
   useEffect(() => {
@@ -95,7 +143,7 @@ export function ContextMenu({ items, children }: ContextMenuProps) {
 
   return (
     <>
-      <div onContextMenu={onContextMenu}>{children}</div>
+      <div onContextMenu={onContextMenu} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={clearLongPress}>{children}</div>
       {(open || closing) && createPortal(
         <div
           ref={menuRef}

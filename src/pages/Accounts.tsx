@@ -805,7 +805,7 @@ export default function Accounts() {
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); handleSetDefault(acc.uuid) }}
-                        className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-primary/10 hover:text-primary group-hover:opacity-100"
+                        className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-primary/10 hover:text-primary group-hover:opacity-100 touch:opacity-100"
                       >
                         <Star className="h-3 w-3" />
                       </button>
@@ -814,7 +814,7 @@ export default function Accounts() {
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); handleDelete(acc.uuid) }}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 touch:opacity-100"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>

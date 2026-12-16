@@ -47,6 +47,12 @@ pub struct SystemInfoResponse {
     /// macOS `~/Library/Application Support/minecraft`、Linux `~/.minecraft`。
     /// 也是启动器的默认 `gameDir`。
     pub official_game_dir: String,
+    /// Android 私有默认游戏目录（应用私有存储），默认目录。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_game_dir: Option<String>,
+    /// Android 公有游戏目录（`/storage/emulated/0/QML/games`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_game_dir: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -65,6 +71,31 @@ pub struct DataDirRequest {
 #[serde(rename_all = "camelCase")]
 pub struct OpenPathResponse {
     pub path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDirRequest {
+    pub path: String,
+    #[serde(default)]
+    pub create: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirEntryInfo {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirListResponse {
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<DirEntryInfo>,
 }
 
 #[derive(Serialize)]

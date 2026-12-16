@@ -9,6 +9,7 @@ import android.os.RemoteException
 import androidx.core.content.ContextCompat
 import com.qomicex.platform.PlatformBridge
 import com.tauri_app.qomicex_launcher.overlay.GameLogBuffer
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -53,6 +54,7 @@ object GameServiceClient {
 
                     override fun onExit(code: Int) {
                         GameSurfaceOverlay.hide()
+                        readNativeExitCode()?.let { File(appContext.filesDir, GameService.EXIT_CODE_FILE).delete() }
                         deliverExitOnce(handle, code)
                         unbind(handle)
                     }
@@ -74,12 +76,13 @@ object GameServiceClient {
             override fun onServiceDisconnected(name: ComponentName?) {
                 GameSurfaceOverlay.hide()
                 services.remove(handle)
-                deliverExitOnce(handle, -1)
+                deliverExitOnce(handle, readNativeExitCode() ?: -1)
                 // 连接还挂着时 BIND_AUTO_CREATE 会让系统按连接重建服务，形成每秒一次的重启循环。
                 unbind(handle)
             }
         }
         bindings[handle] = connection
+        File(appContext.filesDir, GameService.EXIT_CODE_FILE).delete()
         val intent = Intent(appContext, GameService::class.java)
         ContextCompat.startForegroundService(appContext, intent)
         // bindService 失败时 onServiceConnected 永不触发，这里必须给出终态。
@@ -93,7 +96,7 @@ object GameServiceClient {
 
     fun stopActiveGames() {
         for (handle in bindings.keys.toList()) {
-            stop(handle)
+            PlatformBridge.stopJvm(handle)
         }
     }
 
@@ -107,6 +110,18 @@ object GameServiceClient {
         // 必须在 unbind 前补终态，否则 Rust 侧 wait() 永远阻塞。
         deliverExitOnce(handle, -1)
         unbind(handle)
+    }
+
+    private fun readNativeExitCode(): Int? {
+        val file = File(appContext.filesDir, GameService.EXIT_CODE_FILE)
+        if (!file.isFile) return null
+        return try {
+            val code = file.readText().trim().toIntOrNull()
+            file.delete()
+            code
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun deliverExitOnce(handle: Long, code: Int) {

@@ -102,7 +102,7 @@ export default function ShaderCard({ shader, instanceId, gameDir, gameVersion, l
           compact ? 'gap-2.5 px-2.5 py-2' : 'gap-4 p-4',
           (selectMode || selected)
             ? (compact ? 'pl-9' : 'pl-10')
-            : (compact ? 'group-hover:pl-9 focus-within:pl-9' : 'group-hover:pl-10 focus-within:pl-10')
+            : (compact ? 'group-hover:pl-9 focus-within:pl-9 touch:pl-9' : 'group-hover:pl-10 focus-within:pl-10 touch:pl-10')
         )}>
           <div className={cn('absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-r-full bg-primary transition-all duration-200', selected ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
           {/* 复选框：批量选择模式 / 已选中时常驻，否则 Hover 淡入；点击独立于卡片选中逻辑 */}
@@ -112,7 +112,7 @@ export default function ShaderCard({ shader, instanceId, gameDir, gameVersion, l
                 'absolute left-2.5 top-1/2 z-10 -translate-y-1/2 transition-all duration-200',
                 selectMode || selected
                   ? 'opacity-100 scale-100'
-                  : 'pointer-events-none opacity-0 scale-90 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:scale-100 focus-within:pointer-events-auto focus-within:opacity-100'
+                  : 'pointer-events-none opacity-0 scale-90 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:scale-100 focus-within:pointer-events-auto focus-within:opacity-100 touch:pointer-events-auto touch:opacity-100 touch:scale-100'
               )}
               onClick={(e) => {
                 // 阻止冒泡避免触发卡片自身的 onClick 造成二次 toggle
@@ -183,7 +183,7 @@ export default function ShaderCard({ shader, instanceId, gameDir, gameVersion, l
                 <button
                   type="button"
                   aria-label={t('instanceDetail.mods.moreActions')}
-                  className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring', menuOpen ? 'opacity-100' : 'opacity-0')}
+                  className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring', menuOpen ? 'opacity-100' : 'opacity-0 touch:opacity-100')}
                 >
                   <Ellipsis className="h-4 w-4" />
                 </button>

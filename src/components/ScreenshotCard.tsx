@@ -72,7 +72,7 @@ export default function ScreenshotCard({ screenshot, instanceId, onRefresh, sele
               'absolute left-2.5 top-1/2 z-10 -translate-y-1/2 transition-all duration-200',
               selectMode || selected
                 ? 'opacity-100 scale-100'
-                : 'pointer-events-none opacity-0 scale-90 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:scale-100 focus-within:pointer-events-auto focus-within:opacity-100'
+                : 'pointer-events-none opacity-0 scale-90 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:scale-100 focus-within:pointer-events-auto focus-within:opacity-100 touch:pointer-events-auto touch:opacity-100 touch:scale-100'
             )}
             onClick={(e) => {
               // 阻止冒泡避免触发卡片自身的 onClick 造成二次 toggle
@@ -92,7 +92,7 @@ export default function ScreenshotCard({ screenshot, instanceId, onRefresh, sele
             <Checkbox checked={!!selected} aria-label={t('instanceDetail.mods.selectMod', { name: screenshot.fileName })} />
           </div>
         )}
-        <div className="absolute right-2 top-2 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className="absolute right-2 top-2 opacity-0 group-hover:opacity-100 touch:opacity-100 transition-opacity">
           <Tooltip content={t('common.delete')}>
             <button onClick={(e) => { e.stopPropagation(); setConfirmOpen(true) }} disabled={deleting} className="flex h-7 w-7 items-center justify-center rounded-md bg-background/80 text-muted-foreground hover:bg-destructive hover:text-destructive-foreground">
               <Trash2 className="h-3.5 w-3.5" />
@@ -117,7 +117,7 @@ export default function ScreenshotCard({ screenshot, instanceId, onRefresh, sele
                 <button
                   type="button"
                   aria-label={t('instanceDetail.mods.moreActions')}
-                  className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring', menuOpen ? 'opacity-100' : 'opacity-0')}
+                  className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring', menuOpen ? 'opacity-100' : 'opacity-0 touch:opacity-100')}
                 >
                   <Ellipsis className="h-4 w-4" />
                 </button>

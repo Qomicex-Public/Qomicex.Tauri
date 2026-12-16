@@ -33,8 +33,9 @@ import { Select, SelectOption, SelectDivider } from '../components/ui'
 import { Tabs } from '../components/ui'
 import { Skeleton } from '../components/ui'
 import type { ScannedVersion, RemoteVersionInfo, CreateInstanceRequest, LoaderVersionInfo, LoaderAddonInfo, DownloadTask, GameInstance } from '../types/index.ts'
-import { getSettings, saveSettings as apiSaveSettings, loadSettings as apiLoadSettings, onSettingsChange, openFolder } from '../api/settings.ts'
+import { getSettings, saveSettings as apiSaveSettings, loadSettings as apiLoadSettings, onSettingsChange, openFolder, ensureDir } from '../api/settings.ts'
 import { getSystemInfo } from '../api/system.ts'
+import { hasPublicStorageAccess, requestPublicStorageAccess } from '../api/storage.ts'
 import { InstanceIcon } from '../components/InstanceIcon.tsx'
 import { MicrosoftReauthDialog } from '../components/MicrosoftReauthDialog.tsx'
 import { ApiError } from '../api/client.ts'
@@ -56,12 +57,13 @@ import { logError, logWarn } from '../lib/frontendLog.ts'
 import { logWindowUrl, openLogWindow } from '../lib/gameLogWindow.ts'
 import { useRunningActions } from '../contexts/RunningContext.tsx'
 import { useRunningInstances } from '../stores/runningStore.ts'
+import { useInputModality } from '../lib/inputModality.ts'
 
 interface ManagedDir {
   path: string
   name: string
   /** 不可删除的固定目录；路径跟随系统解析，名称取 i18n。 */
-  fixed?: 'official'
+  fixed?: 'official' | 'private' | 'public'
 }
 
 /** 路径比较键：统一分隔符、去尾斜杠；Windows 盘符路径不区分大小写。 */
@@ -75,37 +77,44 @@ function dirKey(d: ManagedDir): string {
   return d.fixed ? `fixed:${d.fixed}` : d.path
 }
 
+interface FixedDirPreset {
+  path: string
+  fixed: 'official' | 'private' | 'public'
+}
+
 /**
- * 把固定的官方启动器目录并入已保存列表：路径跟随系统更新、与普通目录去重、
- * 缺失时插到最前面。旧版本留下的 `fixed: 'launcher'` 条目一并清掉。
+ * 把系统固定目录并入已保存列表：路径跟随系统更新、与普通目录去重、
+ * 缺失时按预设顺序插到最前面。旧版本留下的 `fixed: 'launcher'` 及当前
+ * 平台不存在的固定角色一并清掉（Android 旧 `official` 迁移为 `private`）。
  */
-function mergeFixedDirs(dirs: ManagedDir[], officialPath: string): ManagedDir[] {
+function mergeFixedDirs(dirs: ManagedDir[], presets: FixedDirPreset[]): ManagedDir[] {
   let changed = false
-  let next = dirs.filter((d) => {
-    if ((d.fixed as string | undefined) === 'launcher') {
+  const allowed = new Set(presets.map((p) => p.fixed))
+  const presetKeys = new Set(presets.map((p) => pathKey(p.path)))
+  const next = dirs.filter((d) => {
+    const fixed = d.fixed as string | undefined
+    if (fixed === 'launcher' || (d.fixed && !allowed.has(d.fixed))) {
+      changed = true
+      return false
+    }
+    if (!d.fixed && presetKeys.has(pathKey(d.path))) {
       changed = true
       return false
     }
     return true
   })
-  if (officialPath) {
-    const officialKey = pathKey(officialPath)
-    next = next.filter((d) => {
-      if (d.fixed || pathKey(d.path) !== officialKey) return true
-      changed = true
-      return false
-    })
-    const idx = next.findIndex((d) => d.fixed === 'official')
+  presets.forEach((preset, index) => {
+    const idx = next.findIndex((d) => d.fixed === preset.fixed)
     if (idx >= 0) {
-      if (next[idx].path !== officialPath) {
-        next[idx] = { ...next[idx], path: officialPath }
+      if (next[idx].path !== preset.path) {
+        next[idx] = { ...next[idx], path: preset.path }
         changed = true
       }
     } else {
-      next.unshift({ path: officialPath, name: '', fixed: 'official' })
+      next.splice(Math.min(index, next.length), 0, { path: preset.path, name: '', fixed: preset.fixed })
       changed = true
     }
-  }
+  })
   return changed ? next : dirs
 }
 
@@ -274,9 +283,18 @@ export default function Instances() {
     getSystemInfo()
       .then((info) => {
         if (cancelled) return
-        const official = (info.officialGameDir || '').replace(/[\\/]+$/, '')
+        const presets: FixedDirPreset[] = []
+        if (info.privateGameDir) {
+          presets.push({ fixed: 'private', path: info.privateGameDir.replace(/[\\/]+$/, '') })
+          if (info.publicGameDir) {
+            presets.push({ fixed: 'public', path: info.publicGameDir.replace(/[\\/]+$/, '') })
+          }
+        } else {
+          const official = (info.officialGameDir || '').replace(/[\\/]+$/, '')
+          if (official) presets.push({ fixed: 'official', path: official })
+        }
         const prev = managedDirsRef.current
-        const next = mergeFixedDirs(prev, official)
+        const next = mergeFixedDirs(prev, presets)
         if (next !== prev) {
           setManagedDirs(next)
           saveDirs(next)
@@ -288,15 +306,24 @@ export default function Instances() {
 
   /** 固定目录的名称取 i18n，普通目录用保存的名称。 */
   const dirLabel = useCallback((d: ManagedDir) => {
+    if (d.fixed === 'private') return t('instances.privateDir')
+    if (d.fixed === 'public') return t('instances.publicDir')
     if (d.fixed === 'official') return t('instances.officialDir')
     return d.name || dirName(d.path)
   }, [t])
 
+  const pendingPublicDirRef = useRef<string | null>(null)
+  const dirSwitchSeqRef = useRef(0)
+  const lastSelectedDirRef = useRef(currentDir)
   useEffect(() => {
     return onSettingsChange((s) => {
-      if (s.gameDir && s.gameDir !== currentDir) setCurrentDir(s.gameDir)
+      if (!s.gameDir || s.gameDir === currentDirRef.current || s.gameDir === lastSelectedDirRef.current) return
+      pendingPublicDirRef.current = null
+      dirSwitchSeqRef.current += 1
+      lastSelectedDirRef.current = s.gameDir
+      setCurrentDir(s.gameDir)
     })
-  }, [currentDir])
+  }, [])
   const [dirManager, setDirManager] = useState(false)
   const popoverRef = useRef<HTMLDivElement>(null)
   const dirPopoverRef = useRef<HTMLDivElement>(null)
@@ -311,6 +338,21 @@ export default function Instances() {
   const [remoteSort, setRemoteSort] = useState('recommended')
   const [remoteViewMode, setRemoteViewMode] = useState<'grid' | 'list'>(() => loadViewMode(REMOTE_VIEW_KEY))
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => loadViewMode(INSTANCE_VIEW_KEY))
+  const touchMode = useInputModality() === 'touch'
+  const [revealedCard, setRevealedCard] = useState<string | null>(null)
+  useEffect(() => {
+    if (!touchMode || !revealedCard) return
+    const handler = (event: PointerEvent) => {
+      const target = event.target as Element | null
+      const key = target?.closest('[data-card-key]')?.getAttribute('data-card-key')
+      if (key !== revealedCard) setRevealedCard(null)
+    }
+    document.addEventListener('pointerdown', handler, true)
+    return () => document.removeEventListener('pointerdown', handler, true)
+  }, [touchMode, revealedCard])
+  useEffect(() => {
+    if (!touchMode) setRevealedCard(null)
+  }, [touchMode])
   // 视图模式切换时同步持久化，页面导航/刷新/重进页面后保持用户选择。
   const changeViewMode = useCallback((mode: 'grid' | 'list') => {
     setViewMode(mode)
@@ -528,42 +570,125 @@ export default function Instances() {
     [favFolders, favFolderModCounts],
   )
 
+  function applyPickedDir(path: string) {
+    lastSelectedDirRef.current = path
+    setCurrentDir(path)
+    saveSettings({ gameDir: path })
+    setManagedDirs((prev) => {
+      if (prev.some((d) => d.path === path)) return prev
+      const next = [...prev, { path, name: dirName(path) }]
+      saveDirs(next)
+      return next
+    })
+    setDirPopover(false)
+  }
+
   async function handlePickDir() {
+    const seq = ++dirSwitchSeqRef.current
+    pendingPublicDirRef.current = null
     try {
       const dir = await invoke<string | null>('pick_dialog', { options: { directory: true, title: t('instances.pickGameDirTitle') } })
-      if (dir) {
-        const path = dir as string
-        setCurrentDir(path)
-        saveSettings({ gameDir: path })
-        setManagedDirs((prev) => {
-          if (prev.some((d) => d.path === path)) return prev
-          const next = [...prev, { path, name: dirName(path) }]
-          saveDirs(next)
-          return next
-        })
-        setDirPopover(false)
-      }
+      if (dir && seq === dirSwitchSeqRef.current) applyPickedDir(dir as string)
     } catch {
       const dir = await msgPrompt(t('instances.enterDirPath'), t('instances.chooseDir'))
-      if (dir) {
-        setCurrentDir(dir)
-        saveSettings({ gameDir: dir })
-        setManagedDirs((prev) => {
-          if (prev.some((d) => d.path === dir)) return prev
-          const next = [...prev, { path: dir, name: dirName(dir) }]
-          saveDirs(next)
-          return next
-        })
-      }
+      if (dir && seq === dirSwitchSeqRef.current) applyPickedDir(dir)
     }
   }
 
-  function switchDir(dir: string) {
-    if (dir === currentDir) { setDirPopover(false); return }
+  function applySwitchDir(dir: string) {
+    if (dir === currentDirRef.current) { setDirPopover(false); return }
+    lastSelectedDirRef.current = dir
     setCurrentDir(dir)
     saveSettings({ gameDir: dir })
     setDirPopover(false)
   }
+
+  async function switchDir(dir: string) {
+    const seq = ++dirSwitchSeqRef.current
+    pendingPublicDirRef.current = null
+    const preset = managedDirsRef.current.find((d) => d.fixed === 'public')
+    const isPublic = !!preset && pathKey(preset.path) === pathKey(dir)
+    if (!isPublic) {
+      applySwitchDir(dir)
+      return
+    }
+    let allowed: boolean
+    try {
+      allowed = await hasPublicStorageAccess()
+    } catch (e) {
+      if (seq === dirSwitchSeqRef.current) {
+        logError('instances.publicStorageAccess', e, { path: dir })
+        notify(t('dialogs.common.openFailed'), 'error')
+      }
+      return
+    }
+    if (seq !== dirSwitchSeqRef.current) return
+    if (!allowed) {
+      pendingPublicDirRef.current = dir
+      try {
+        await requestPublicStorageAccess()
+        if (seq === dirSwitchSeqRef.current) notify(t('instances.publicDirPermissionHint'), 'info')
+      } catch (e) {
+        if (seq === dirSwitchSeqRef.current) {
+          logError('instances.requestPublicStorageAccess', e, { path: dir })
+          notify(t('dialogs.common.openFailed'), 'error')
+        }
+      }
+      if (seq === dirSwitchSeqRef.current) setDirPopover(false)
+      return
+    }
+    try {
+      await ensureDir(dir)
+    } catch (e) {
+      if (seq === dirSwitchSeqRef.current) {
+        logError('instances.ensurePublicDir', e, { path: dir })
+        notify(t('dialogs.common.openFailed'), 'error')
+      }
+      return
+    }
+    if (seq !== dirSwitchSeqRef.current) return
+    pendingPublicDirRef.current = null
+    applySwitchDir(dir)
+  }
+
+  useEffect(() => {
+    async function checkPendingPublic() {
+      if (document.visibilityState !== 'visible') return
+      const pending = pendingPublicDirRef.current
+      if (!pending) return
+      const seq = dirSwitchSeqRef.current
+      let allowed: boolean
+      try {
+        allowed = await hasPublicStorageAccess()
+      } catch (e) {
+        logError('instances.publicStorageAccess', e, { path: pending })
+        return
+      }
+      if (!allowed || seq !== dirSwitchSeqRef.current || pendingPublicDirRef.current !== pending) return
+      try {
+        await ensureDir(pending)
+      } catch (e) {
+        logError('instances.ensurePublicDir', e, { path: pending })
+        if (seq === dirSwitchSeqRef.current && pendingPublicDirRef.current === pending) {
+          notify(t('dialogs.common.openFailed'), 'error')
+        }
+        return
+      }
+      if (seq !== dirSwitchSeqRef.current || pendingPublicDirRef.current !== pending) return
+      pendingPublicDirRef.current = null
+      if (pending !== currentDirRef.current) {
+        lastSelectedDirRef.current = pending
+        setCurrentDir(pending)
+        saveSettings({ gameDir: pending })
+      }
+    }
+    document.addEventListener('visibilitychange', checkPendingPublic)
+    window.addEventListener('focus', checkPendingPublic)
+    return () => {
+      document.removeEventListener('visibilitychange', checkPendingPublic)
+      window.removeEventListener('focus', checkPendingPublic)
+    }
+  }, [])
 
   function removeDir(path: string) {
     if (managedDirs.some((d) => d.fixed && d.path === path)) return
@@ -1658,7 +1783,14 @@ export default function Instances() {
               )}
             >
               <Folder className="h-3.5 w-3.5 text-muted-foreground" />
-              <span className="max-w-[140px] truncate">{currentDir ? dirName(currentDir) : t('instances.selectGameDir')}</span>
+              <span className="max-w-[140px] truncate">
+                {currentDir
+                  ? (() => {
+                      const fixed = managedDirs.find((d) => d.fixed && pathKey(d.path) === pathKey(currentDir))
+                      return fixed ? dirLabel(fixed) : dirName(currentDir)
+                    })()
+                  : t('instances.selectGameDir')}
+              </span>
               <ChevronDown className={cn('h-2.5 w-2.5 text-muted-foreground transition-transform', dirPopover && 'rotate-180')} />
             </button>
             {dirPopover && (
@@ -1811,9 +1943,12 @@ export default function Instances() {
         <div className="space-y-6">
           {scannedLocal.length > 0 && (viewMode === 'grid' ? (
           <div ref={gridAnimRef} className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 [@media(max-height:560px)]:gap-2">
-            {filtered.map((v, vi) => (
-              <ContextMenu key={listKeyOf(v, vi)} items={buildInstanceContextItems(v)}>
-                <div data-key={listKeyOf(v, vi)} className="group glass-surface relative flex cursor-pointer flex-col items-center rounded-xl border bg-card p-5 text-center anim-row hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5 [@media(max-height:560px)]:p-3" onClick={() => openVersionSettings(v)}>
+            {filtered.map((v, vi) => {
+              const cardKey = listKeyOf(v, vi)
+              const revealed = touchMode && revealedCard === cardKey
+              return (
+              <ContextMenu key={cardKey} items={buildInstanceContextItems(v)}>
+                <div data-key={cardKey} data-card-key={cardKey} className={cn("group glass-surface relative flex cursor-pointer flex-col items-center rounded-xl border bg-card p-5 text-center anim-row hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5 [@media(max-height:560px)]:p-3", revealed && 'border-primary/40 shadow-md')} onClick={() => { if (touchMode && !revealed) { setRevealedCard(cardKey); return } openVersionSettings(v) }}>
                 <InstanceIcon icon={getInstanceForVersion(v)?.icon ?? null} iconData={getInstanceForVersion(v)?.iconData ?? null} loader={getLoadersForVersion(v)[0]?.type} className="mb-3 h-16 w-16 rounded-2xl [@media(max-height:560px)]:mb-2 [@media(max-height:560px)]:h-12 [@media(max-height:560px)]:w-12" />
                 <h3 className="w-full truncate text-sm font-medium leading-tight">{matchKeyOf(v)}</h3>
                 {getInstanceForVersion(v)?.remark && (
@@ -1834,7 +1969,7 @@ export default function Instances() {
                     {v.state === 'Available' ? t('instances.available') : t('instances.unavailable')}
                   </span>
                 </div>
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/60 opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100">
+                <div className={cn('absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/60 backdrop-blur-sm transition-opacity', touchMode ? (revealed ? 'opacity-100' : 'pointer-events-none opacity-0') : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100')} onClick={(e) => e.stopPropagation()}>
                     <Tooltip content={t('instances.launch')}>
                     <Button className="h-10 w-10 rounded-full bg-primary text-primary-foreground shadow-lg shadow-primary/30 hover:bg-primary/90" onClick={(e) => { e.stopPropagation(); handleLaunch(v) }}>
                       <Play className="h-5 w-5" />
@@ -1861,13 +1996,17 @@ export default function Instances() {
                   </div>
                 </div>
               </ContextMenu>
-            ))}
+              )
+            })}
           </div>
         ) : (
           <div ref={listAnimRef} className="space-y-3">
-            {filtered.map((v, vi) => (
-              <ContextMenu key={listKeyOf(v, vi)} items={buildInstanceContextItems(v)}>
-                <div data-key={listKeyOf(v, vi)} className="group glass-surface flex items-center gap-4 rounded-xl border bg-card px-5 py-4 anim-row hover:border-primary/30 hover:shadow-sm">
+            {filtered.map((v, vi) => {
+              const cardKey = listKeyOf(v, vi)
+              const revealed = touchMode && revealedCard === cardKey
+              return (
+              <ContextMenu key={cardKey} items={buildInstanceContextItems(v)}>
+                <div data-key={cardKey} data-card-key={cardKey} className={cn("group glass-surface flex items-center gap-4 rounded-xl border bg-card px-5 py-4 anim-row hover:border-primary/30 hover:shadow-sm", revealed && 'border-primary/40')} onClick={(e) => { if (!touchMode) return; if ((e.target as HTMLElement).closest('button')) return; setRevealedCard(revealed ? null : cardKey) }}>
                 <InstanceIcon icon={getInstanceForVersion(v)?.icon ?? null} iconData={getInstanceForVersion(v)?.iconData ?? null} loader={getLoadersForVersion(v)[0]?.type} className="h-12 w-12 shrink-0 rounded-xl" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
@@ -1897,7 +2036,7 @@ export default function Instances() {
                     </span>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                <div className={cn('flex shrink-0 items-center gap-1 transition-opacity', touchMode ? (revealed ? 'opacity-100' : 'pointer-events-none opacity-0') : 'opacity-0 group-hover:opacity-100')}>
                   <Tooltip content={t('instances.launch')}>
                     <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => handleLaunch(v)}>
                       <Play className="h-4 w-4" />
@@ -1922,7 +2061,8 @@ export default function Instances() {
                  </div>
                </div>
               </ContextMenu>
-            ))}
+              )
+            })}
           </div>
         ))}
         </div>
