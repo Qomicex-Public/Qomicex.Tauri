@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
-import { ArrowLeft, ArrowUp, Ban, Bot, Box, Camera, Check, ChevronDown, Clipboard, Cloud, CopyPlus, Database, Download, Eye, FileOutput, FolderOpen, Gamepad2, ImagePlus, Info, Layers, LayoutList, List, ListChecks, MemoryStick, Monitor, Package, Pen, PenTool, Play, Plus, RotateCcw, RotateCw, Rows3, Save, Search, Server, Settings, ShieldCheck, SlidersHorizontal, SquareTerminal, Star, Sun, Trash2, TriangleAlert, User, Wifi, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Ban, Bot, Box, Camera, Check, ChevronDown, Clipboard, Cloud, CopyPlus, Database, Download, Eye, FileOutput, FolderOpen, Gamepad2, ImagePlus, Info, Layers, LayoutList, List, ListChecks, MemoryStick, Monitor, Package, Pen, PenTool, Play, Plus, RotateCcw, RotateCw, Rows3, Save, Search, Server, Settings, ShieldCheck, SlidersHorizontal, SquareTerminal, Star, Sun, Trash2, TriangleAlert, User, Wifi, X, Zap } from 'lucide-react'
 import { ArrowUp as ArrowUpData, RotateCw as RotateCwData, Upload as UploadData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { SettingRow, SettingSection } from '../components/settings/SettingRow.tsx'
@@ -35,6 +35,8 @@ import { loadAccounts } from '../stores/accountsStore.ts'
 import { loadInstances, useInstancesStore } from '../stores/instancesStore.ts'
 import { isSavesSynced, loadSyncConfig, useSyncStore } from '../stores/syncStore.ts'
 import { getSystemInfo } from '../api/system.ts'
+import { listRenderers } from '../api/renderers.ts'
+import { resolveIsAndroid } from '../lib/platform.ts'
 import type { GameInstance, CreateInstanceRequest, Account, SystemInfo, ServerEntry, ServerState, LanGameEntry, GameSettingDto, FileEntry, GcOption } from '../types/index.ts'
 import { getServers, addServer, deleteServer, pingServer, getLanGames, getModsMetadata, enrichMods, getModsCount, getModsProgress, batchEnableMods, batchDisableMods, batchDeleteMods, getResourcePacksMetadata, getShadersMetadata, getSavesMetadata, getScreenshotsMetadata, getDataPacksMetadata, getModUpdatesCache, checkModUpdates, getSchematics, deleteSchematic, renameSchematic, importSchematic } from '../api/instance-files.ts'
 import { searchResources, resolveResourceSlug } from '../api/resource.ts'
@@ -3162,6 +3164,9 @@ const INSTANCE_PATCH_FIELDS = new Set<string>([
   'gameWindowWidth',
   'gameWindowHeight',
   'processPriority',
+  'androidRenderer',
+  'androidResolutionScale',
+  'androidMaxFrameRate',
   'icon',
   'iconData',
 ])
@@ -3193,6 +3198,15 @@ function toInstancePatch(field: string, value: unknown): InstancePatch | null {
   if (field === 'gameWindowMode' || field === 'processPriority') {
     // 实例侧 null = 跟随全局；重置到初始 undefined 时同样必须发 null。
     return { [field]: value === undefined ? null : (value as string | null) } as InstancePatch
+  }
+  if (field === 'androidRenderer') {
+    const text = typeof value === 'string' ? value.trim() : ''
+    return { androidRenderer: text || null }
+  }
+  if (field === 'androidResolutionScale' || field === 'androidMaxFrameRate') {
+    if (value === undefined || value === null) return { [field]: null } as InstancePatch
+    const num = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : null
+    return { [field]: num } as InstancePatch
   }
   if (field === 'gameWindowWidth' || field === 'gameWindowHeight') {
     const num = typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : null
@@ -3256,6 +3270,8 @@ export default function InstanceDetailPage() {
   const isWindows = !navigator.userAgent.includes('Mac') && !navigator.userAgent.includes('Linux')
   const initialFormRef = useRef<GameInstance | null>(null)
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null)
+  const [androidRenderers, setAndroidRenderers] = useState<string[]>([])
+  const isAndroid = resolveIsAndroid(sysInfo?.osName)
   const [memoryMode, setMemoryMode] = useState<'auto' | 'custom'>('auto')
   const [memPlan, setMemPlan] = useState<MemoryRecommendation | null>(null)
   const [isDefault, setIsDefault] = useState(false)
@@ -3279,6 +3295,15 @@ export default function InstanceDetailPage() {
   const [groups, setGroups] = useState<InstanceGroup[]>([])
   const [editingRemark, setEditingRemark] = useState(false)
   const [remarkValue, setRemarkValue] = useState('')
+
+  useEffect(() => {
+    if (!isAndroid) return
+    let cancelled = false
+    listRenderers()
+      .then((list) => { if (!cancelled) setAndroidRenderers(list.map((p) => p.renderer)) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [isAndroid])
 
   const refreshDetail = useCallback(() => {
     cacheInvalidate('api-instance-')
@@ -3815,6 +3840,18 @@ export default function InstanceDetailPage() {
     : form.gc && form.gc !== 'auto' ? ['auto', form.gc] : ['auto']
   const gcValue = gcOptions.includes(form.gc ?? 'auto') ? (form.gc ?? 'auto') : 'auto'
   const memoryMaxMb = Math.max(memorySliderMax(sysInfo?.memory ?? 16384), form.maxMemory)
+  const androidRendererChoices = Array.from(new Set([
+    ...(form.androidRenderer ? [form.androidRenderer] : []),
+    ...(androidRenderers.length > 0 ? androidRenderers : ['ng-gl4es']),
+  ]))
+  const androidScaleOptions = Array.from(new Set([
+    ...(form.androidResolutionScale != null ? [form.androidResolutionScale] : []),
+    100, 75, 50, 25,
+  ])).sort((a, b) => b - a)
+  const androidFrameRateOptions = Array.from(new Set([
+    ...(form.androidMaxFrameRate != null ? [form.androidMaxFrameRate] : []),
+    0, 30, 60, 90, 120, 144, 240,
+  ])).sort((a, b) => a - b)
 
   return (
     <PageShell className="flex h-screen flex-col space-y-6 overflow-hidden p-8">
@@ -4338,6 +4375,58 @@ export default function InstanceDetailPage() {
                   }
                 />
               </SettingSection>
+
+              {isAndroid && (
+                <SettingSection title={t('settings.androidRenderer.title')} icon={<Zap className="h-4 w-4" />} action={<ResetButton fields={['androidRenderer', 'androidResolutionScale', 'androidMaxFrameRate']} />}>
+                  <SettingRow
+                    label={t('settings.androidRenderer.renderer')}
+                    description={t('settings.androidRenderer.rendererDesc')}
+                    control={
+                      <Select
+                        value={form.androidRenderer ?? 'global'}
+                        onChange={(v) => update('androidRenderer', v === 'global' ? null : v)}
+                      >
+                        <SelectOption value="global">{t('instanceDetail.settingsTab.followGlobal')}</SelectOption>
+                        {androidRendererChoices.map((id) => (
+                          <SelectOption key={id} value={id}>{id}</SelectOption>
+                        ))}
+                      </Select>
+                    }
+                  />
+                  <SettingRow
+                    label={t('settings.androidRenderer.resolutionScale')}
+                    description={t('settings.androidRenderer.resolutionScaleDesc')}
+                    control={
+                      <Select
+                        value={form.androidResolutionScale == null ? 'global' : String(form.androidResolutionScale)}
+                        onChange={(v) => update('androidResolutionScale', v === 'global' ? null : Number(v))}
+                      >
+                        <SelectOption value="global">{t('instanceDetail.settingsTab.followGlobal')}</SelectOption>
+                        {androidScaleOptions.map((v) => (
+                          <SelectOption key={v} value={String(v)}>{v}%</SelectOption>
+                        ))}
+                      </Select>
+                    }
+                  />
+                  <SettingRow
+                    label={t('settings.androidRenderer.maxFrameRate')}
+                    description={t('settings.androidRenderer.maxFrameRateDesc')}
+                    control={
+                      <Select
+                        value={form.androidMaxFrameRate == null ? 'global' : String(form.androidMaxFrameRate)}
+                        onChange={(v) => update('androidMaxFrameRate', v === 'global' ? null : Number(v))}
+                      >
+                        <SelectOption value="global">{t('instanceDetail.settingsTab.followGlobal')}</SelectOption>
+                        {androidFrameRateOptions.map((v) => (
+                          <SelectOption key={v} value={String(v)}>
+                            {v === 0 ? t('settings.androidRenderer.unlimited') : `${v} FPS`}
+                          </SelectOption>
+                        ))}
+                      </Select>
+                    }
+                  />
+                </SettingSection>
+              )}
 
               <SettingSection title={t('instanceDetail.settingsTab.jvmArgs')} icon={<SquareTerminal className="h-4 w-4" />} action={<ResetButton fields={['jvmArgs', 'accountUuid', 'accountName', 'accessToken']} />}>
                 <div className="px-4 py-3">

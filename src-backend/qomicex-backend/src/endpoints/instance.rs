@@ -106,6 +106,15 @@ struct UpdateInstanceRequest {
     game_window_height: Option<Option<i32>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     process_priority: Option<Option<String>>,
+    /// 缺失=不修改；null/空白=跟随全局；安全渲染器 id=覆盖。
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    android_renderer: Option<Option<String>>,
+    /// 缺失=不修改；null=跟随全局；25-100=实例缩放。
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    android_resolution_scale: Option<Option<i32>>,
+    /// 缺失=不修改；null=跟随全局；0=不限/10-260=上限。
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    android_max_frame_rate: Option<Option<i32>>,
     #[serde(default)]
     custom_group_ids: Option<Vec<String>>,
     /// 用户自定义备注：缺失=不修改；null=清除；Some(Some(v))=设置。
@@ -163,6 +172,26 @@ fn normalize_gc(value: Option<String>) -> ApiResult<Option<String>> {
             "INSTANCE_GC_INVALID",
             "gc must be auto, g1, zgc, parallel, serial or cms",
         )),
+    }
+}
+
+fn normalize_android_renderer(value: Option<String>) -> ApiResult<Option<String>> {
+    match value.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(_) => crate::services::renderers::normalize_renderer_id(value.as_deref())
+            .map(Some)
+            .ok_or_else(|| {
+                ApiError::bad_request(
+                    "INSTANCE_ANDROID_RENDERER_INVALID",
+                    "androidRenderer contains invalid characters",
+                )
+            }),
+    }
+}
+
+fn record_explicit_clear(cleared: &mut Vec<String>, key: &str) {
+    if !cleared.iter().any(|k| k == key) {
+        cleared.push(key.to_string());
     }
 }
 
@@ -649,6 +678,15 @@ async fn update_instance(
         Some(None) => Some(None),
         None => None,
     };
+    let android_renderer_patch = match req.android_renderer.clone() {
+        Some(value) => Some(normalize_android_renderer(value)?),
+        None => None,
+    };
+    // 显式 null/空白重置即使旧值本来就是 None 也要记 cleared，避免接管时被旧记录补回。
+    let android_renderer_explicit_clear =
+        android_renderer_patch.as_ref().is_some_and(Option::is_none);
+    let android_scale_explicit_clear = matches!(req.android_resolution_scale, Some(None));
+    let android_fps_explicit_clear = matches!(req.android_max_frame_rate, Some(None));
     // 改名成功但后续配置/镜像写入失败时，需要把目录名还原，避免记录与磁盘错位。
     let mut renamed_from: Option<(GameInstance, String)> = None;
     if let Some(name) = new_name {
@@ -738,6 +776,26 @@ async fn update_instance(
         if let Some(v) = req.process_priority.clone() {
             existing.process_priority =
                 v.filter(|level| crate::services::hardware::is_known_priority(level));
+        }
+        if let Some(v) = android_renderer_patch.clone() {
+            existing.android_renderer = v;
+            if android_renderer_explicit_clear {
+                record_explicit_clear(&mut existing.cleared_settings, "androidRenderer");
+            }
+        }
+        if let Some(v) = req.android_resolution_scale {
+            existing.android_resolution_scale =
+                v.map(crate::services::renderers::normalize_resolution_scale);
+            if android_scale_explicit_clear {
+                record_explicit_clear(&mut existing.cleared_settings, "androidResolutionScale");
+            }
+        }
+        if let Some(v) = req.android_max_frame_rate {
+            existing.android_max_frame_rate =
+                v.map(crate::services::renderers::normalize_frame_rate_cap);
+            if android_fps_explicit_clear {
+                record_explicit_clear(&mut existing.cleared_settings, "androidMaxFrameRate");
+            }
         }
         if let Some(v) = req.custom_group_ids.clone() {
             existing.custom_group_ids = v;
@@ -1055,25 +1113,14 @@ async fn launch_instance(
     }
 
     #[cfg(target_os = "android")]
-    let android_renderer = {
+    let android_launch = {
         let settings = crate::settings::load_settings();
-        let renderer_id = settings.android_renderer.trim();
-        let renderer_id = if renderer_id.is_empty() {
-            "ng-gl4es"
-        } else {
-            renderer_id
-        };
-        let installed =
-            crate::services::renderers::ensure_installed(&state.http_client, renderer_id)
-                .await
-                .map_err(|e| {
-                    state.launch_tracker.cancel_and_remove(&instance_id);
-                    ApiError::bad_request(
-                        "RENDERER_UNAVAILABLE",
-                        format!("Android 渲染器 `{renderer_id}` 不可用，无法启动：{e}"),
-                    )
-                })?;
-        (renderer_id.to_string(), installed)
+        crate::services::renderers::prepare_launch(&state.http_client, &instance, &settings)
+            .await
+            .map_err(|message| {
+                state.launch_tracker.cancel_and_remove(&instance_id);
+                ApiError::bad_request("RENDERER_UNAVAILABLE", message)
+            })?
     };
 
     // issue #319：auto 模式在每次启动前按实际模组数重算，并落盘供设置页展示。
@@ -1278,6 +1325,15 @@ async fn launch_instance(
                 version_isolation,
                 &game_language,
             );
+            #[cfg(target_os = "android")]
+            crate::services::options::apply_max_fps(
+                &core,
+                &game_dir,
+                &name,
+                &game_version,
+                version_isolation,
+                android_launch.settings.max_frame_rate,
+            );
 
             // Determine required Java major version from the version JSON chain.
             // Pick the Java runtime: user-specified path wins, else auto-recommend.
@@ -1343,14 +1399,11 @@ async fn launch_instance(
                         );
                         args.extend(gc_args);
                         #[cfg(target_os = "android")]
-                        {
-                            let (renderer_id, installed) = &android_renderer;
-                            args.push(format!(
-                                "-Dorg.lwjgl.opengl.libname={}",
-                                installed.lib_path.display()
-                            ));
-                            args.push(format!("-Dqomicex.renderer={renderer_id}"));
-                        }
+                        crate::services::renderers::append_launch_args(
+                            &mut args,
+                            &android_launch.installed.lib_path,
+                            &android_launch.settings,
+                        );
                         (!args.is_empty()).then_some(args)
                     },
                 }),
@@ -3274,6 +3327,38 @@ mod update_request_tests {
             normalize_optional_text(" -Xmx8G ".to_string()),
             Some("-Xmx8G".to_string())
         );
+    }
+
+    #[test]
+    fn android_renderer_update_fields_distinguish_missing_null_and_value() {
+        let missing: UpdateInstanceRequest = serde_json::from_str("{}").unwrap();
+        assert!(missing.android_renderer.is_none());
+        assert!(missing.android_resolution_scale.is_none());
+        assert!(missing.android_max_frame_rate.is_none());
+
+        let nulls: UpdateInstanceRequest = serde_json::from_str(
+            r#"{"androidRenderer":null,"androidResolutionScale":null,"androidMaxFrameRate":null}"#,
+        )
+        .unwrap();
+        assert_eq!(nulls.android_renderer, Some(None));
+        assert_eq!(nulls.android_resolution_scale, Some(None));
+        assert_eq!(nulls.android_max_frame_rate, Some(None));
+
+        let values: UpdateInstanceRequest = serde_json::from_str(
+            r#"{"androidRenderer":" zink ","androidResolutionScale":75,"androidMaxFrameRate":0}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            normalize_android_renderer(values.android_renderer.unwrap()).unwrap(),
+            Some("zink".to_string())
+        );
+        assert_eq!(values.android_resolution_scale, Some(Some(75)));
+        assert_eq!(values.android_max_frame_rate, Some(Some(0)));
+        assert_eq!(
+            normalize_android_renderer(Some("   ".into())).unwrap(),
+            None
+        );
+        assert!(normalize_android_renderer(Some("../evil".into())).is_err());
     }
 
     /// 图标名会被拼进 `/instances-icons/{name}.png`：分隔符、`..`、空串、

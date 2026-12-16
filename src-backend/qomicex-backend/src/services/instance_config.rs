@@ -57,6 +57,9 @@ const ALLOWED_KEYS: &[&str] = &[
     "gameWindowWidth",
     "gameWindowHeight",
     "processPriority",
+    "androidRenderer",
+    "androidResolutionScale",
+    "androidMaxFrameRate",
     "customGroupIds",
     "remark",
 ];
@@ -221,12 +224,26 @@ fn merge_raw(base: &GameInstance, raw: &Map<String, Value>) -> Option<GameInstan
         }
     }
     match serde_json::from_value::<GameInstance>(Value::Object(obj)) {
-        Ok(inst) => Some(inst),
+        Ok(mut inst) => {
+            normalize_android_overrides(&mut inst);
+            Some(inst)
+        }
         Err(e) => {
             tracing::warn!(error = %e, "qomicex.json 含非法字段，按 instances.json 回退并重写");
             None
         }
     }
+}
+
+fn normalize_android_overrides(inst: &mut GameInstance) {
+    inst.android_renderer =
+        crate::services::renderers::normalize_renderer_id(inst.android_renderer.as_deref());
+    inst.android_resolution_scale = inst
+        .android_resolution_scale
+        .map(crate::services::renderers::normalize_resolution_scale);
+    inst.android_max_frame_rate = inst
+        .android_max_frame_rate
+        .map(crate::services::renderers::normalize_frame_rate_cap);
 }
 
 /// 计算写回内容：保留独立文件里已有的非空键，缺失/空值只补「非默认」的回退值。
@@ -247,6 +264,21 @@ fn heal_map(raw: &Map<String, Value>, merged: &GameInstance) -> Map<String, Valu
             }
             _ => {
                 out.remove(*key);
+            }
+        }
+    }
+    // Android 渲染器覆盖值以规范化后的合并结果为准：清理非法渲染器，修正越界数值。
+    for key in [
+        "androidRenderer",
+        "androidResolutionScale",
+        "androidMaxFrameRate",
+    ] {
+        match merged_map.get(key) {
+            Some(value) if !is_blank(value) => {
+                out.insert(key.to_string(), value.clone());
+            }
+            _ => {
+                out.remove(key);
             }
         }
     }
@@ -303,6 +335,7 @@ pub fn load(inst: &GameInstance) -> GameInstance {
         },
         None => (inst.clone(), None),
     };
+    normalize_android_overrides(&mut merged);
     // 身份字段始终以记录为准：配置文件可能来自整合包或另一个启动器，
     // 不能让它改掉实例 id（default/running 引用会错位）或指向别的目录。
     merged.id = inst.id.clone();
@@ -620,6 +653,46 @@ mod tests {
             assert!(!after.contains_key("jvmArgs"), "清空 JVM 应只删对应键");
             assert_eq!(after["javaPath"], "C:/Java/bin/javaw.exe");
             assert_eq!(after["maxMemory"], 4096);
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn android_overrides_are_normalized_on_read_and_heal() {
+        let home = temp_home("android-overrides");
+        let game_dir = home.join("mc");
+        let version_dir = game_dir.join("versions").join("1.20.1");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        let config = version_dir.join(CONFIG_FILE);
+        write_json(
+            &config,
+            r#"{"androidRenderer":"../bad","androidResolutionScale":1,"androidMaxFrameRate":999}"#,
+        );
+
+        let unified = inst(game_dir.to_str().unwrap(), "1.20.1");
+        with_home(&home, || {
+            let merged = load(&unified);
+            assert_eq!(merged.android_renderer, None);
+            assert_eq!(merged.android_resolution_scale, Some(25));
+            assert_eq!(merged.android_max_frame_rate, Some(260));
+
+            let healed = read_raw(&config).unwrap();
+            assert!(!healed.contains_key("androidRenderer"));
+            assert_eq!(healed["androidResolutionScale"], 25);
+            assert_eq!(healed["androidMaxFrameRate"], 260);
+
+            write_json(
+                &config,
+                r#"{"androidRenderer":"ng-gl4es","androidResolutionScale":75,"androidMaxFrameRate":0}"#,
+            );
+            let merged = load(&unified);
+            assert_eq!(merged.android_renderer.as_deref(), Some("ng-gl4es"));
+            assert_eq!(merged.android_resolution_scale, Some(75));
+            assert_eq!(merged.android_max_frame_rate, Some(0));
+            let healed = read_raw(&config).unwrap();
+            assert_eq!(healed["androidRenderer"], "ng-gl4es");
+            assert_eq!(healed["androidResolutionScale"], 75);
+            assert_eq!(healed["androidMaxFrameRate"], 0);
         });
         let _ = std::fs::remove_dir_all(&home);
     }

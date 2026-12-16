@@ -96,6 +96,15 @@ pub struct GameInstance {
     /// 实例进程优先级：缺失/null = 跟随全局；below_normal/normal/above_normal/high。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_priority: Option<String>,
+    /// 实例 Android 渲染器覆盖：缺失/null = 跟随全局。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub android_renderer: Option<String>,
+    /// 实例 Android 分辨率缩放（25-100）：缺失/null = 跟随全局。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub android_resolution_scale: Option<i32>,
+    /// 实例 Android 帧率上限（0 = 不限）：缺失/null = 跟随全局。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub android_max_frame_rate: Option<i32>,
     // 对应 C# [JsonIgnore(WhenWritingNull)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_game_dir: Option<String>,
@@ -158,6 +167,9 @@ impl Default for GameInstance {
             game_window_width: None,
             game_window_height: None,
             process_priority: None,
+            android_renderer: None,
+            android_resolution_scale: None,
+            android_max_frame_rate: None,
             resolved_game_dir: None,
             custom_group_ids: Vec::new(),
             remark: None,
@@ -679,6 +691,24 @@ impl InstanceService {
             "processPriority",
             old.process_priority.is_some(),
             next.process_priority.is_some(),
+        );
+        track(
+            &mut cleared,
+            "androidRenderer",
+            old.android_renderer.is_some(),
+            next.android_renderer.is_some(),
+        );
+        track(
+            &mut cleared,
+            "androidResolutionScale",
+            old.android_resolution_scale.is_some(),
+            next.android_resolution_scale.is_some(),
+        );
+        track(
+            &mut cleared,
+            "androidMaxFrameRate",
+            old.android_max_frame_rate.is_some(),
+            next.android_max_frame_rate.is_some(),
         );
         track(
             &mut cleared,
@@ -1583,6 +1613,16 @@ impl InstanceService {
         if target.process_priority.is_none() && !cleared.contains("processPriority") {
             target.process_priority = source.process_priority.clone();
         }
+        if target.android_renderer.is_none() && !cleared.contains("androidRenderer") {
+            target.android_renderer = source.android_renderer.clone();
+        }
+        if target.android_resolution_scale.is_none() && !cleared.contains("androidResolutionScale")
+        {
+            target.android_resolution_scale = source.android_resolution_scale;
+        }
+        if target.android_max_frame_rate.is_none() && !cleared.contains("androidMaxFrameRate") {
+            target.android_max_frame_rate = source.android_max_frame_rate;
+        }
         if !target.skip_integrity_check
             && source.skip_integrity_check
             && !cleared.contains("skipIntegrityCheck")
@@ -1797,6 +1837,15 @@ impl InstanceService {
         if cleared("processPriority") {
             slot.process_priority = cur.process_priority.clone();
         }
+        if cleared("androidRenderer") {
+            slot.android_renderer = cur.android_renderer.clone();
+        }
+        if cleared("androidResolutionScale") {
+            slot.android_resolution_scale = cur.android_resolution_scale;
+        }
+        if cleared("androidMaxFrameRate") {
+            slot.android_max_frame_rate = cur.android_max_frame_rate;
+        }
         if cleared("customGroupIds") {
             slot.custom_group_ids = cur.custom_group_ids.clone();
         }
@@ -1858,6 +1907,15 @@ impl InstanceService {
         }
         if cur.process_priority != orig.process_priority {
             slot.process_priority = cur.process_priority.clone();
+        }
+        if cur.android_renderer != orig.android_renderer {
+            slot.android_renderer = cur.android_renderer.clone();
+        }
+        if cur.android_resolution_scale != orig.android_resolution_scale {
+            slot.android_resolution_scale = cur.android_resolution_scale;
+        }
+        if cur.android_max_frame_rate != orig.android_max_frame_rate {
+            slot.android_max_frame_rate = cur.android_max_frame_rate;
         }
         if cur.account_name != orig.account_name {
             slot.account_name = cur.account_name.clone();

@@ -100,6 +100,15 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 
 另外，core `services/launch/process.rs` 的 `LogGate` 增加 ready 标记：ready 之后即使 `pid == 0` 的日志行也会正常转发，避免渲染器/JVM 早期日志在 `:game` 路径被误丢。
 
+### Android 渲染器设置（#553）
+
+- 全局 `settings.json` 新增 `androidResolutionScale`（25–100，默认 100）与 `androidMaxFrameRate`（0 = 不限，10–260，默认 0），与既有 `androidRenderer`（默认 `ng-gl4es`）一并在读写时钳位/清理无效值。
+- 实例独立配置 `qomicex.json` 支持同名可选覆盖字段 `androidRenderer` / `androidResolutionScale` / `androidMaxFrameRate`：`null` 或缺失跟随全局，写入前校验渲染器 id 字符集并规范化数值范围。
+- 生效值按「实例 → 全局 → 默认」合并；普通启动与联机建房在 Android 下都先 `ensure_installed` 所选渲染器，再通过既有 `extra_jvm_args` 追加 `-Dorg.lwjgl.opengl.libname=<安装路径>`、`-Dqomicex.renderer=<id>`、`-Dqomicex.resolutionScale=<0.25–1>`、`-Dqomicex.maxFrameRate=<n>`。`JvmLaunchPlan.renderer_library` 仍保持 `None`（由平台层按 libname 预载）。
+- 帧率上限大于 0 时，启动前校验 `options.json` 版本定义后将 `maxFps` 按行替换写入 `options.txt`，采用同目录临时文件 + rename 原子替换，写失败保留原文件并记录日志；选择「不限」（0）时不修改游戏内设置。
+- 前端设置页与实例设置页的渲染器区块仅在 Android 平台渲染；渲染器选项来自 `/api/renderer` 清单（当前清单仅提供 `ng-gl4es`，不硬编码 Zink / VirGL）。
+- 分辨率缩放参数已随启动 plan 下发；实际帧缓冲缩放由平台/原生层消费该参数实现，本次主仓改动不修改 `libpojavexec`。
+
 ### Android 兼容库适配
 
 - `services/compat_libraries.rs` 的 `android_platform_arch` 补齐 `x86_64 -> x64` 映射，保证 x86_64 模拟器/设备拿到 Android x64 的 LWJGL natives。
@@ -193,3 +202,5 @@ Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥�
 | 2026-12-16 | v1.6 | 补充 #555 游戏内悬浮层：SYSTEM_ALERT_WINDOW 与应用内 overlay 对比、选择理由、行为说明（贴边菜单、返回启动器/继续游戏/停止游戏、虚拟按键、性能浮层、快捷输入、灵敏度）与不崩溃降级 | AI Agent |
 | 2026-12-16 | v1.7 | 扩展 #555 悬浮窗设置：手势与快捷栏规则、鼠标模式/实体鼠标/可见灵敏度/自绘指针外观、触觉反馈、控件边缘与自动吸附、陀螺仪轴反转、悬浮球锁定与 FPS 折线图 | AI Agent |
 | 2026-12-16 | v1.8 | 按 PR 评审校正文档：区分游戏画面可见与 Activity 生命周期、说明挂载失败时 Surface/触摸输入不转发、明确虚拟控制器 UI 已实现而手势映射未完成 | AI Agent |
+| 2026-12-16 | v1.9 | 补充 #553 Android 渲染器设置：全局/实例字段与合并规则、启动参数（libname/renderer/resolutionScale/maxFrameRate）、`maxFps` 写入策略与分辨率缩放消费边界 | AI Agent |
+| 2026-12-16 | v1.10 | 按 PR #565 评审修正：渲染器安装按目标目录串行化、建房渲染器准备移入后台任务、独立配置读写规范化与显式清空标记、`maxFps` 原子替换写入 | AI Agent |

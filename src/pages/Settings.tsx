@@ -979,6 +979,7 @@ export default function Settings() {
   const settingsRef = useRef(settings)
   settingsRef.current = settings
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null)
+  const [androidRenderers, setAndroidRenderers] = useState<string[]>([])
   const runtimes = useJavaRuntimes()
   const [showInvalid, setShowInvalid] = useState(false)
   const listRuntimes = showInvalid ? runtimes : runtimes.filter((j) => j.state === 'Valid')
@@ -1078,10 +1079,48 @@ export default function Settings() {
     notify(t('settings.saved'), 'success')
   }
 
+  async function updateAndroidSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
+    const previous = settingsRef.current
+    const next = { ...previous, [key]: value }
+    setSettings(next)
+    try {
+      await saveSettings(next, true)
+      notify(t('settings.saved'), 'success')
+    } catch (e) {
+      setSettings(previous)
+      notify(e instanceof ApiError ? e.displayMessage : e instanceof Error ? e.message : String(e), 'error')
+    }
+  }
+
   const validCount = runtimes.filter((j) => j.state === 'Valid').length
 
   const isWindows = !navigator.userAgent.includes('Mac') && !navigator.userAgent.includes('Linux')
   const isMacos = navigator.userAgent.includes('Mac')
+  const isAndroid = resolveIsAndroid(sysInfo?.osName)
+  const androidRendererValue = settings.androidRenderer || 'ng-gl4es'
+  const androidRendererChoices = Array.from(new Set([
+    androidRendererValue,
+    ...(androidRenderers.length > 0 ? androidRenderers : ['ng-gl4es']),
+  ]))
+  const androidResolutionScaleValue = settings.androidResolutionScale ?? 100
+  const androidResolutionScaleChoices = Array.from(
+    new Set([androidResolutionScaleValue, 100, 75, 50, 25]),
+  ).sort((a, b) => b - a)
+  const androidMaxFrameRateValue = settings.androidMaxFrameRate ?? 0
+  const androidMaxFrameRateChoices = Array.from(
+    new Set([androidMaxFrameRateValue, 0, 30, 60, 90, 120, 144, 240]),
+  ).sort((a, b) => a - b)
+
+  useEffect(() => {
+    if (!isAndroid) return
+    let cancelled = false
+    listRenderers()
+      .then((list) => {
+        if (!cancelled) setAndroidRenderers(list.map((p) => p.renderer))
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [isAndroid])
 
   // 非 Windows 上提升档位需要 root（后端会按 normal 执行），所以只给可用的两档。
   const prioritySelect = (
@@ -1692,6 +1731,58 @@ export default function Settings() {
                 />
               )}
             </SettingSection>
+
+            {isAndroid && (
+              <SettingSection title={t('settings.androidRenderer.title')} icon={<Zap className="h-4 w-4" />}>
+                <SettingRow
+                  label={t('settings.androidRenderer.renderer')}
+                  description={t('settings.androidRenderer.rendererDesc')}
+                  control={
+                    <Select
+                      value={androidRendererValue}
+                      onChange={(v) => void updateAndroidSetting('androidRenderer', v)}
+                      className="w-48"
+                    >
+                      {androidRendererChoices.map((id) => (
+                        <SelectOption key={id} value={id}>{id}</SelectOption>
+                      ))}
+                    </Select>
+                  }
+                />
+                <SettingRow
+                  label={t('settings.androidRenderer.resolutionScale')}
+                  description={t('settings.androidRenderer.resolutionScaleDesc')}
+                  control={
+                    <Select
+                      value={String(androidResolutionScaleValue)}
+                      onChange={(v) => void updateAndroidSetting('androidResolutionScale', Number(v))}
+                      className="w-32"
+                    >
+                      {androidResolutionScaleChoices.map((v) => (
+                        <SelectOption key={v} value={String(v)}>{v}%</SelectOption>
+                      ))}
+                    </Select>
+                  }
+                />
+                <SettingRow
+                  label={t('settings.androidRenderer.maxFrameRate')}
+                  description={t('settings.androidRenderer.maxFrameRateDesc')}
+                  control={
+                    <Select
+                      value={String(androidMaxFrameRateValue)}
+                      onChange={(v) => void updateAndroidSetting('androidMaxFrameRate', Number(v))}
+                      className="w-36"
+                    >
+                      {androidMaxFrameRateChoices.map((v) => (
+                        <SelectOption key={v} value={String(v)}>
+                          {v === 0 ? t('settings.androidRenderer.unlimited') : `${v} FPS`}
+                        </SelectOption>
+                      ))}
+                    </Select>
+                  }
+                />
+              </SettingSection>
+            )}
 
             <SettingSection title={t('settings.category.download')} icon={<Download className="h-4 w-4" />}>
               <SettingRow
