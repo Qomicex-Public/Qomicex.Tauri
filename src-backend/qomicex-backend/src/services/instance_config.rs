@@ -57,6 +57,9 @@ const ALLOWED_KEYS: &[&str] = &[
     "gameWindowWidth",
     "gameWindowHeight",
     "processPriority",
+    "androidRenderer",
+    "androidResolutionScale",
+    "androidMaxFrameRate",
     "customGroupIds",
     "remark",
 ];

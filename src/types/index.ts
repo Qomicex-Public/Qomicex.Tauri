@@ -250,6 +250,12 @@ export interface GameInstance {
   gameWindowHeight?: number | null
   /** 进程优先级：null = 跟随全局 */
   processPriority?: string | null
+  /** Android 渲染器覆盖：null/缺失 = 跟随全局 */
+  androidRenderer?: string | null
+  /** Android 分辨率缩放百分比（25-100）：null/缺失 = 跟随全局 */
+  androidResolutionScale?: number | null
+  /** Android 帧率上限（0 = 不限）：null/缺失 = 跟随全局 */
+  androidMaxFrameRate?: number | null
   icon: string | null
   iconData: string | null
   modpackName: string | null
@@ -297,6 +303,12 @@ export interface CreateInstanceRequest {
   gameWindowHeight?: number | null
   /** 进程优先级：null = 跟随全局 */
   processPriority?: string | null
+  /** Android 渲染器覆盖：null/缺失 = 跟随全局 */
+  androidRenderer?: string | null
+  /** Android 分辨率缩放百分比（25-100）：null/缺失 = 跟随全局 */
+  androidResolutionScale?: number | null
+  /** Android 帧率上限（0 = 不限）：null/缺失 = 跟随全局 */
+  androidMaxFrameRate?: number | null
   icon?: string | null
   skipIntegrityCheck?: boolean
   iconData?: string | null

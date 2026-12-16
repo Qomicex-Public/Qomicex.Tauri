@@ -15,6 +15,139 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use crate::services::compat_libraries::ADAPTATION_BASE;
+use crate::services::instance::GameInstance;
+
+/// 默认 Android 渲染器 id。
+pub const DEFAULT_RENDERER: &str = "ng-gl4es";
+pub const MIN_RESOLUTION_SCALE_PERCENT: i32 = 25;
+pub const MAX_RESOLUTION_SCALE_PERCENT: i32 = 100;
+pub const DEFAULT_RESOLUTION_SCALE_PERCENT: i32 = 100;
+pub const MIN_FRAME_RATE_CAP: i32 = 10;
+pub const MAX_FRAME_RATE_CAP: i32 = 260;
+
+pub fn normalize_renderer_id(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|v| {
+            !v.is_empty()
+                && *v != "."
+                && *v != ".."
+                && v.len() <= 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
+        .map(str::to_string)
+}
+
+pub fn normalize_resolution_scale(value: i32) -> i32 {
+    value.clamp(MIN_RESOLUTION_SCALE_PERCENT, MAX_RESOLUTION_SCALE_PERCENT)
+}
+
+pub fn normalize_frame_rate_cap(value: i32) -> i32 {
+    if value <= 0 {
+        0
+    } else {
+        value.clamp(MIN_FRAME_RATE_CAP, MAX_FRAME_RATE_CAP)
+    }
+}
+
+/// 全局/实例渲染器设置合并后的生效值。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchSettings {
+    pub renderer: String,
+    pub resolution_scale: i32,
+    pub max_frame_rate: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct AndroidLaunch {
+    pub settings: LaunchSettings,
+    pub installed: Installed,
+}
+
+/// 实例覆盖 → 全局设置 → 默认值；渲染器 id 非法回退上一层，数值越界钳位。
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+pub fn effective_launch_settings(
+    instance: &GameInstance,
+    settings: &crate::settings::SettingsResponse,
+) -> LaunchSettings {
+    let renderer = normalize_renderer_id(instance.android_renderer.as_deref())
+        .or_else(|| normalize_renderer_id(Some(settings.android_renderer.as_str())))
+        .unwrap_or_else(|| DEFAULT_RENDERER.to_string());
+    let resolution_scale = normalize_resolution_scale(
+        instance
+            .android_resolution_scale
+            .unwrap_or(settings.android_resolution_scale),
+    );
+    let max_frame_rate = normalize_frame_rate_cap(
+        instance
+            .android_max_frame_rate
+            .unwrap_or(settings.android_max_frame_rate),
+    );
+    LaunchSettings {
+        renderer,
+        resolution_scale,
+        max_frame_rate,
+    }
+}
+
+fn resolution_scale_value(scale: i32) -> String {
+    let scale = normalize_resolution_scale(scale);
+    if scale == 100 {
+        return "1".to_string();
+    }
+    let mut value = format!("{:.2}", scale as f64 / 100.0);
+    while value.ends_with('0') {
+        value.pop();
+    }
+    if value.ends_with('.') {
+        value.pop();
+    }
+    value
+}
+
+/// 追加 Android 渲染器相关 JVM 参数（renderer 标记、库路径、分辨率缩放、帧率上限）。
+pub fn append_launch_args(
+    args: &mut Vec<String>,
+    renderer_library: &Path,
+    settings: &LaunchSettings,
+) {
+    args.push(format!(
+        "-Dorg.lwjgl.opengl.libname={}",
+        renderer_library.display()
+    ));
+    args.push(format!("-Dqomicex.renderer={}", settings.renderer));
+    args.push(format!(
+        "-Dqomicex.resolutionScale={}",
+        resolution_scale_value(settings.resolution_scale)
+    ));
+    args.push(format!(
+        "-Dqomicex.maxFrameRate={}",
+        normalize_frame_rate_cap(settings.max_frame_rate)
+    ));
+}
+
+/// 确保生效渲染器已安装，返回渲染器设置与安装结果。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub async fn prepare_launch(
+    client: &reqwest::Client,
+    instance: &GameInstance,
+    settings: &crate::settings::SettingsResponse,
+) -> Result<AndroidLaunch, String> {
+    let launch_settings = effective_launch_settings(instance, settings);
+    let installed = ensure_installed(client, &launch_settings.renderer)
+        .await
+        .map_err(|e| {
+            format!(
+                "Android 渲染器 `{}` 不可用，无法启动：{e}",
+                launch_settings.renderer
+            )
+        })?;
+    Ok(AndroidLaunch {
+        settings: launch_settings,
+        installed,
+    })
+}
 
 #[cfg(target_os = "android")]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -437,5 +570,70 @@ mod tests {
     async fn list_returns_empty_on_desktop() {
         let client = reqwest::Client::new();
         assert!(list(&client).await.is_empty());
+    }
+
+    #[test]
+    fn renderer_settings_merge_instance_over_global() {
+        let mut global = crate::settings::SettingsResponse::default();
+        global.android_renderer = "global-renderer".into();
+        global.android_resolution_scale = 75;
+        global.android_max_frame_rate = 60;
+        let instance = GameInstance::default();
+        let launch = effective_launch_settings(&instance, &global);
+        assert_eq!(launch.renderer, "global-renderer");
+        assert_eq!(launch.resolution_scale, 75);
+        assert_eq!(launch.max_frame_rate, 60);
+
+        let mut override_instance = GameInstance::default();
+        override_instance.android_renderer = Some("  zink-1  ".into());
+        override_instance.android_resolution_scale = Some(50);
+        override_instance.android_max_frame_rate = Some(0);
+        let launch = effective_launch_settings(&override_instance, &global);
+        assert_eq!(launch.renderer, "zink-1");
+        assert_eq!(launch.resolution_scale, 50);
+        assert_eq!(launch.max_frame_rate, 0, "实例显式不限应覆盖全局上限");
+    }
+
+    #[test]
+    fn renderer_settings_dirty_values_fall_back_to_defaults() {
+        let mut global = crate::settings::SettingsResponse::default();
+        global.android_renderer = "../bad".into();
+        let mut instance = GameInstance::default();
+        instance.android_renderer = Some("bad/id".into());
+        instance.android_resolution_scale = Some(1);
+        instance.android_max_frame_rate = Some(999);
+        let launch = effective_launch_settings(&instance, &global);
+        assert_eq!(launch.renderer, DEFAULT_RENDERER);
+        assert_eq!(launch.resolution_scale, MIN_RESOLUTION_SCALE_PERCENT);
+        assert_eq!(launch.max_frame_rate, MAX_FRAME_RATE_CAP);
+        assert_eq!(normalize_frame_rate_cap(-1), 0);
+    }
+
+    #[test]
+    fn renderer_launch_args_include_lib_and_tunables() {
+        let settings = LaunchSettings {
+            renderer: "ng-gl4es".into(),
+            resolution_scale: 75,
+            max_frame_rate: 120,
+        };
+        let mut args = Vec::new();
+        append_launch_args(
+            &mut args,
+            Path::new("/data/renderers/ng-gl4es/libng_gl4es.so"),
+            &settings,
+        );
+        assert_eq!(
+            args,
+            vec![
+                "-Dorg.lwjgl.opengl.libname=/data/renderers/ng-gl4es/libng_gl4es.so".to_string(),
+                "-Dqomicex.renderer=ng-gl4es".to_string(),
+                "-Dqomicex.resolutionScale=0.75".to_string(),
+                "-Dqomicex.maxFrameRate=120".to_string(),
+            ]
+        );
+
+        assert_eq!(resolution_scale_value(100), "1");
+        assert_eq!(resolution_scale_value(50), "0.5");
+        assert_eq!(resolution_scale_value(25), "0.25");
     }
 }

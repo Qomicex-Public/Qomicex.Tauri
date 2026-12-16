@@ -141,6 +141,30 @@ pub fn ensure_lang(
     }
 }
 
+/// 启动前应用 Android 帧率上限：`>0` 时写入 `maxFps`；`0`（不限）不覆盖游戏内设置。
+pub fn apply_max_fps(
+    core: &GameCore,
+    game_dir: &str,
+    version_dir: &str,
+    game_version: &str,
+    isolated: bool,
+    max_frame_rate: i32,
+) {
+    let value = crate::services::renderers::normalize_frame_rate_cap(max_frame_rate);
+    if value <= 0 {
+        return;
+    }
+    let options = create_options(core, game_dir, version_dir, game_version, isolated);
+    if let Err(error) = options.set_option("maxFps", &value.to_string()) {
+        tracing::warn!(
+            game_dir,
+            version_dir,
+            %error,
+            "写入 options.txt 帧率上限失败"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +333,34 @@ mod tests {
             "resourcePacks:[\"a:b.zip\"]\nlang:zh_cn\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_max_fps_writes_limit_and_skips_unlimited() {
+        let dir = temp_game_dir();
+        std::fs::create_dir_all(dir.join("versions").join("1.20.1")).unwrap();
+        let core = crate::test_support::core();
+        apply_max_fps(&core, dir.to_str().unwrap(), "1.20.1", "1.20.1", true, 60);
+        let options = dir.join("versions").join("1.20.1").join("options.txt");
+        assert_eq!(std::fs::read_to_string(&options).unwrap(), "maxFps:60\n");
+
+        let unlimited_dir = temp_game_dir();
+        std::fs::create_dir_all(unlimited_dir.join("versions").join("1.20.1")).unwrap();
+        apply_max_fps(
+            &core,
+            unlimited_dir.to_str().unwrap(),
+            "1.20.1",
+            "1.20.1",
+            true,
+            0,
+        );
+        assert!(!unlimited_dir
+            .join("versions")
+            .join("1.20.1")
+            .join("options.txt")
+            .exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&unlimited_dir);
     }
 }

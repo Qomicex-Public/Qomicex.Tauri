@@ -891,6 +891,19 @@ async fn host_instance(
         .language
         .unwrap_or_else(|| crate::settings::load_settings().language);
 
+    // 渲染器准备失败时尚未进入 Starting，直接返回错误即可。
+    #[cfg(target_os = "android")]
+    let android_launch = {
+        let settings = crate::settings::load_settings();
+        Some(
+            crate::services::renderers::prepare_launch(&state.http_client, &instance, &settings)
+                .await
+                .map_err(|message| ApiError::bad_request("RENDERER_UNAVAILABLE", message))?,
+        )
+    };
+    #[cfg(not(target_os = "android"))]
+    let android_launch: Option<crate::services::renderers::AndroidLaunch> = None;
+
     let conn = connector();
     {
         let mut mode = conn.mode.lock().await;
@@ -1025,6 +1038,16 @@ async fn host_instance(
                         isolation,
                         &game_language,
                     );
+                    if let Some(android) = android_launch.as_ref() {
+                        crate::services::options::apply_max_fps(
+                            &core,
+                            &instance_clone.game_dir,
+                            &instance_clone.name,
+                            &instance_clone.game_version,
+                            isolation,
+                            android.settings.max_frame_rate,
+                        );
+                    }
                     // 独显偏好/游戏模式必须在进程创建前就位（与普通启动路径同一口径）。
                     crate::services::hardware::prepare_launch(&java_path);
                     let launch_options = {
@@ -1062,6 +1085,7 @@ async fn host_instance(
                             extra_game_args.clone(),
                             &authlib_jvm_args,
                             &adaptation,
+                            android_launch.as_ref(),
                         );
                         opts.on_stage = Some(on_stage);
                         opts
@@ -2578,6 +2602,7 @@ fn build_launch_options(
     extra_game_args: Option<Vec<String>>,
     agent_jvm_args: &[String],
     adaptation: &crate::services::compat_libraries::Adaptation,
+    android_launch: Option<&crate::services::renderers::AndroidLaunch>,
 ) -> qomicex_core::models::launch::LaunchOptions {
     use qomicex_core::models::launch::LaunchOptions;
     LaunchOptions {
@@ -2613,6 +2638,13 @@ fn build_launch_options(
                     ),
                     heap_mb,
                 ));
+                if let Some(android) = android_launch {
+                    crate::services::renderers::append_launch_args(
+                        &mut args,
+                        &android.installed.lib_path,
+                        &android.settings,
+                    );
+                }
                 (!args.is_empty()).then_some(args)
             },
         }),

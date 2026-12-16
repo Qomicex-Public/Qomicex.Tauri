@@ -133,6 +133,10 @@ export interface AppSettings {
   fileNaming?: string
   /** Android 渲染器 id（`GET /api/renderer` 清单中的 `renderer`）；缺省 ng-gl4es */
   androidRenderer?: string
+  /** Android 游戏渲染分辨率缩放百分比（25–100）；缺省 100 */
+  androidResolutionScale?: number
+  /** Android 游戏帧率上限（0 = 不限）；缺省 0 */
+  androidMaxFrameRate?: number
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -197,6 +201,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gameWindowMode: null,
   gameWindowWidth: null,
   gameWindowHeight: null,
+  androidRenderer: 'ng-gl4es',
+  androidResolutionScale: 100,
+  androidMaxFrameRate: 0,
 }
 
 let cached: AppSettings = { ...DEFAULT_SETTINGS }

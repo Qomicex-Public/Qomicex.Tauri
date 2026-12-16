@@ -22,7 +22,11 @@ fn default_proxy_mode() -> String {
 
 /// Android 渲染器默认 id（`ng-gl4es`）。
 fn default_android_renderer() -> String {
-    "ng-gl4es".to_string()
+    crate::services::renderers::DEFAULT_RENDERER.to_string()
+}
+
+fn default_android_resolution_scale() -> i32 {
+    crate::services::renderers::DEFAULT_RESOLUTION_SCALE_PERCENT
 }
 
 /// 「文件下载源」默认值：系统时区为 UTC+8（中国大陆及周边）时取镜像源（1），
@@ -404,6 +408,12 @@ pub struct SettingsResponse {
     /// Android 渲染器 id（`GET /api/renderer` 清单中的 `renderer`）；默认 `ng-gl4es`。
     #[serde(default = "default_android_renderer")]
     pub android_renderer: String,
+    /// Android 游戏渲染分辨率缩放百分比（25–100）；默认 100。
+    #[serde(default = "default_android_resolution_scale")]
+    pub android_resolution_scale: i32,
+    /// Android 游戏帧率上限（0 = 不限，10–260）；默认 0。
+    #[serde(default)]
+    pub android_max_frame_rate: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -490,6 +500,8 @@ impl Default for SettingsResponse {
             game_window_width: None,
             game_window_height: None,
             android_renderer: default_android_renderer(),
+            android_resolution_scale: default_android_resolution_scale(),
+            android_max_frame_rate: 0,
         }
     }
 }
@@ -523,6 +535,10 @@ impl SettingsResponse {
         // 否则会以负时长形式传入前端超时计算（issue #133）。
         let (lo, hi) = DOWNLOAD_TIMEOUT_RANGE;
         self.download_timeout = self.download_timeout.clamp(lo, hi);
+        self.android_resolution_scale =
+            crate::services::renderers::normalize_resolution_scale(self.android_resolution_scale);
+        self.android_max_frame_rate =
+            crate::services::renderers::normalize_frame_rate_cap(self.android_max_frame_rate);
     }
 
     /// 导出 CurseForge 拉取服务的配置。取值已按 [`Self::clamp_numeric_ranges`] 的
@@ -555,6 +571,9 @@ fn normalize_loaded_settings(s: &mut SettingsResponse) {
     }
     // 窗口模式/宽高的脏值收敛为「不指定」，避免启动参数拿到半套值。
     normalize_game_window(s);
+    s.android_renderer =
+        crate::services::renderers::normalize_renderer_id(Some(&s.android_renderer))
+            .unwrap_or_else(default_android_renderer);
     // `gameDir` 落盘后必须是绝对路径：相对值只可能来自旧配置/手改，交给
     // [`normalize_game_dir`] 一次解析干净，避免每个消费点各自按 cwd 猜。
     s.game_dir = normalize_game_dir(&s.game_dir);
@@ -1275,6 +1294,27 @@ mod relay_node_tests {
             normalize_loaded_settings(&mut ok);
             assert_eq!(ok.game_window_mode.as_deref(), Some("custom"));
             assert_eq!(ok.game_window_height, Some(720));
+        }
+
+        #[test]
+        fn missing_android_renderer_fields_use_defaults_and_clamp() {
+            let mut s = parse("");
+            assert_eq!(s.android_renderer, "ng-gl4es");
+            assert_eq!(s.android_resolution_scale, 100);
+            assert_eq!(s.android_max_frame_rate, 0);
+
+            s.android_renderer = "../evil".into();
+            s.android_resolution_scale = 1;
+            s.android_max_frame_rate = 999;
+            s.clamp_numeric_ranges();
+            normalize_loaded_settings(&mut s);
+            assert_eq!(s.android_renderer, "ng-gl4es");
+            assert_eq!(s.android_resolution_scale, 25);
+            assert_eq!(s.android_max_frame_rate, 260);
+
+            s.android_max_frame_rate = -5;
+            s.clamp_numeric_ranges();
+            assert_eq!(s.android_max_frame_rate, 0);
         }
     }
 }
