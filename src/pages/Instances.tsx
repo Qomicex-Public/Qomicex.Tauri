@@ -316,9 +316,10 @@ export default function Instances() {
   const dirSwitchSeqRef = useRef(0)
   useEffect(() => {
     return onSettingsChange((s) => {
+      if (!s.gameDir || s.gameDir === currentDir) return
       pendingPublicDirRef.current = null
       dirSwitchSeqRef.current += 1
-      if (s.gameDir && s.gameDir !== currentDir) setCurrentDir(s.gameDir)
+      setCurrentDir(s.gameDir)
     })
   }, [currentDir])
   const [dirManager, setDirManager] = useState(false)

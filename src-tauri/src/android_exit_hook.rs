@@ -24,11 +24,8 @@ unsafe extern "C" fn hooked_exit(code: c_int) -> ! {
         let fd = EXIT_FD.load(Ordering::SeqCst);
         if fd >= 0 {
             let mut buffer = [0u8; 24];
-            let mut value = code;
-            let negative = value < 0;
-            if negative {
-                value = value.saturating_abs();
-            }
+            let negative = code < 0;
+            let value = code.unsigned_abs();
             let mut len = 0usize;
             let mut digits = [0u8; 16];
             let mut count = 0usize;
@@ -36,7 +33,7 @@ unsafe extern "C" fn hooked_exit(code: c_int) -> ! {
                 digits[0] = b'0';
                 count = 1;
             } else {
-                let mut v = value as u32;
+                let mut v = value;
                 while v > 0 {
                     digits[count] = b'0' + (v % 10) as u8;
                     v /= 10;
@@ -303,15 +300,12 @@ fn wait_and_patch_libjvm() {
         return;
     }
     for _ in 0..600 {
-        std::thread::sleep(Duration::from_millis(100));
-        match patch_library("libjvm.so") {
-            Ok(patched) => {
-                JVM_HOOKED.store(true, Ordering::SeqCst);
-                eprintln!("[android-exit-hook] patched libjvm relocations={patched}");
-                return;
-            }
-            Err(_) => continue,
+        if let Ok(patched) = patch_library("libjvm.so") {
+            JVM_HOOKED.store(true, Ordering::SeqCst);
+            eprintln!("[android-exit-hook] patched libjvm relocations={patched}");
+            return;
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
     eprintln!("[android-exit-hook] libjvm hook not installed within timeout");
 }
@@ -326,6 +320,16 @@ fn install_hook(java_home: &str, exit_file: &str) -> Result<usize, String> {
     if handle.is_null() {
         return fail(format!(
             "dlopen libjli failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // 同步预加载 libjvm 并立即修补，避免 JVM 初始化/参数解析失败时退出码丢失。
+    let jvm_path = format!("{java_home}/lib/server/libjvm.so");
+    let jvm_c = CString::new(jvm_path.as_bytes()).map_err(|e| e.to_string())?;
+    let jvm_handle = unsafe { libc::dlopen(jvm_c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    if jvm_handle.is_null() {
+        return fail(format!(
+            "dlopen libjvm failed: {}",
             std::io::Error::last_os_error()
         ));
     }
@@ -348,11 +352,16 @@ fn install_hook(java_home: &str, exit_file: &str) -> Result<usize, String> {
         unsafe { libc::close(previous) };
     }
     let patched = patch_library("libjli.so")?;
+    let jvm_patched = patch_library("libjvm.so")?;
     HOOKED.store(true, Ordering::SeqCst);
-    std::thread::Builder::new()
-        .name("qomicex-exit-hook".into())
-        .spawn(wait_and_patch_libjvm)
-        .map_err(|e| format!("spawn libjvm hook watcher: {e}"))?;
+    if jvm_patched == 0 {
+        std::thread::Builder::new()
+            .name("qomicex-exit-hook".into())
+            .spawn(wait_and_patch_libjvm)
+            .map_err(|e| format!("spawn libjvm hook watcher: {e}"))?;
+    } else {
+        eprintln!("[android-exit-hook] patched libjvm relocations={jvm_patched}");
+    }
     Ok(patched)
 }
 

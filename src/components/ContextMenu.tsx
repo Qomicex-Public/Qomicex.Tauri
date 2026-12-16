@@ -113,11 +113,15 @@ export function ContextMenu({ items, children }: ContextMenuProps) {
 
   useEffect(() => {
     if (!open) return
-    const handler = (e: PointerEvent) => {
+    const handler = (e: Event) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) close()
     }
     document.addEventListener('pointerdown', handler)
-    return () => document.removeEventListener('pointerdown', handler)
+    document.addEventListener('mousedown', handler)
+    return () => {
+      document.removeEventListener('pointerdown', handler)
+      document.removeEventListener('mousedown', handler)
+    }
   }, [open, close])
 
   useEffect(() => {
