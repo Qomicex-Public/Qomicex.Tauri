@@ -240,11 +240,8 @@ async fn sysinfo(State(state): State<SharedState>) -> ApiResult<Json<SystemInfoR
         #[cfg(not(target_os = "android"))]
         private_game_dir: None,
         #[cfg(target_os = "android")]
-        public_game_dir: Some(
-            crate::settings::public_game_dir()
-                .to_string_lossy()
-                .into_owned(),
-        ),
+        public_game_dir: crate::settings::public_game_dir()
+            .map(|dir| dir.to_string_lossy().into_owned()),
         #[cfg(not(target_os = "android"))]
         public_game_dir: None,
     }))

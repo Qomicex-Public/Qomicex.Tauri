@@ -129,19 +129,19 @@ pub(crate) fn private_game_dir() -> PathBuf {
 }
 
 /// Android 公有游戏目录：当前用户的共享存储根下的 `QML/games`。
-/// 共享存储根由 Android `Environment.getExternalStorageDirectory()` 经环境变量传入。
+/// 共享存储根由 Android `Environment.getExternalStorageDirectory()` 经环境变量传入；
+/// 拿不到时返回 `None`，前端不提供公有目录选项，避免回退到写死的 user 0 路径。
 #[cfg(any(test, target_os = "android"))]
-pub(crate) fn public_game_dir() -> PathBuf {
-    let override_dir = std::env::var("QOMICEX_PUBLIC_GAMES_DIR").ok();
-    resolve_public_game_dir(override_dir.as_deref())
+pub(crate) fn public_game_dir() -> Option<PathBuf> {
+    let raw = std::env::var("QOMICEX_PUBLIC_GAMES_DIR").ok();
+    resolve_public_game_dir(raw.as_deref())
 }
 
 #[cfg(any(test, target_os = "android"))]
-fn resolve_public_game_dir(raw: Option<&str>) -> PathBuf {
-    if let Some(dir) = raw.map(str::trim).filter(|dir| !dir.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    PathBuf::from("/storage/emulated/0/QML/games")
+fn resolve_public_game_dir(raw: Option<&str>) -> Option<PathBuf> {
+    raw.map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
 }
 
 /// 解析 `gameDir`：绝对路径原样返回，相对路径按**用户主目录**展开。
@@ -188,18 +188,12 @@ mod default_dir_tests {
 
     #[test]
     fn android_fixed_game_dirs_are_private_and_public() {
-        assert_eq!(
-            resolve_public_game_dir(None),
-            PathBuf::from("/storage/emulated/0/QML/games")
-        );
+        assert_eq!(resolve_public_game_dir(None), None);
         assert_eq!(
             resolve_public_game_dir(Some(" /storage/emulated/10/QML/games ")),
-            PathBuf::from("/storage/emulated/10/QML/games")
+            Some(PathBuf::from("/storage/emulated/10/QML/games"))
         );
-        assert_eq!(
-            resolve_public_game_dir(Some("   ")),
-            PathBuf::from("/storage/emulated/0/QML/games")
-        );
+        assert_eq!(resolve_public_game_dir(Some("   ")), None);
         assert!(private_game_dir().ends_with("game"));
     }
 
