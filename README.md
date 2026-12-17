@@ -143,7 +143,9 @@ Save data can be viewed without starting the game.
 |:---|:---|:---|:---|
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
-| **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`, `.deb`, `.rpm` |
+| **Linux** | `x64`, `ARM64` , `LoongArch64(experimental)` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`, `.deb`, `.rpm` |
+| **FreeBSD(experimental)** | `x64`, `ARM64` | FreeBSD 14 | `.tgz`, `.tbz` |
+| **Android(experimental)** | `x64`, `ARM64` | Android 12 | `.apk` |
 
 ---
 
