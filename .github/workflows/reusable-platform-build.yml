@@ -614,6 +614,7 @@ jobs:
           TAURI_ANDROID_TARGET: ${{ matrix.tauri_target }}
           BUILD_MODE: ${{ inputs.mode }}
         run: |
+          pnpm run sync:android-icons
           LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
           ARGS="--target=${CLANG_TARGET} --sysroot=$LLVM/sysroot -isystem $LLVM/sysroot/usr/include -isystem $LLVM/sysroot/usr/include/${CLANG_INCLUDE_DIR} -isystem $LLVM/lib/clang/18/include"
           SAFE_TARGET="${TARGET//-/_}"
