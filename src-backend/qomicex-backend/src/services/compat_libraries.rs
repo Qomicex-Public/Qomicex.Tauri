@@ -150,17 +150,9 @@ pub async fn adaptation(
         return Adaptation::default();
     };
 
-    let key = (os.to_string(), arch.to_string(), bucket.to_string());
-    let converted = if let Some(hit) = cache_get(&key) {
-        hit
-    } else {
-        match fetch(client, os, arch, bucket).await {
-            Some(value) => {
-                cache_put(key, value.clone());
-                value
-            }
-            None => return Adaptation::default(),
-        }
+    let converted = match cached_converted(client, os, arch, bucket).await {
+        Some(value) => value,
+        None => return Adaptation::default(),
     };
     let mut remove = converted.remove.coordinates;
     if let (Some(group), Some(classifier_keep)) = (
@@ -178,6 +170,33 @@ pub async fn adaptation(
         jvm: converted.jvm,
         env: converted.env,
     }
+}
+
+async fn cached_converted(
+    client: &reqwest::Client,
+    os: &str,
+    arch: &str,
+    bucket: &str,
+) -> Option<Converted> {
+    let key = (os.to_string(), arch.to_string(), bucket.to_string());
+    if let Some(hit) = cache_get(&key) {
+        return Some(hit);
+    }
+    let value = fetch(client, os, arch, bucket).await?;
+    cache_put(key, value.clone());
+    Some(value)
+}
+
+/// 供 LWJGL 初始化预下载复用的按桶清单库列表。
+pub(crate) async fn bucket_libraries(
+    client: &reqwest::Client,
+    os: &str,
+    arch: &str,
+    bucket: &str,
+) -> Option<Vec<Library>> {
+    cached_converted(client, os, arch, bucket)
+        .await
+        .map(|converted| converted.libraries)
 }
 
 async fn fetch(client: &reqwest::Client, os: &str, arch: &str, bucket: &str) -> Option<Converted> {
@@ -263,7 +282,7 @@ fn sanitize(library: &Library) -> Library {
 /// 当前平台是否需要兼容库；返回 `(os, arch)` 供接口查询。
 ///
 /// 默认平台用官方 LWJGL 即可，不发请求。Android 分支留给后端 lib 化后复用。
-fn target_platform() -> Option<(&'static str, &'static str)> {
+pub(crate) fn target_platform() -> Option<(&'static str, &'static str)> {
     let arch = std::env::consts::ARCH;
     if cfg!(target_os = "freebsd") {
         return match arch {

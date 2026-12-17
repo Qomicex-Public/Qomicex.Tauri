@@ -2562,6 +2562,11 @@ async fn ensure_adapted_artifacts(
     if adaptation.libraries.is_empty() {
         return Ok(());
     }
+    let _ = crate::services::lwjgl::materialize_into_game_dir(
+        &adaptation.libraries,
+        &instance.game_dir,
+    )
+    .await;
     let version_json = std::path::Path::new(&instance.game_dir)
         .join("versions")
         .join(&instance.name)
