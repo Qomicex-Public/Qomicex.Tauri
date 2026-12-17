@@ -500,13 +500,12 @@ jobs:
       - name: Build application (FreeBSD compile only)
         if: matrix.kind == 'freebsd'
         shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          BUILD_STD_ARGS=""
-          if [ "${{ matrix.id }}" = "freebsd-arm64" ]; then BUILD_STD_ARGS="-- -Z build-std=std"; fi
-          pnpm exec tauri build --no-bundle --target "${{ matrix.target }}" $BUILD_STD_ARGS
+          # Tauri CLI 用 rustup target list 校验目标，aarch64-unknown-freebsd 无预编译
+          # std 不在该列表里；这里直接 cargo build（--no-bundle 的等价编译阶段）。
+          BUILD_STD=""
+          if [ "${{ matrix.id }}" = "freebsd-arm64" ]; then BUILD_STD="-Z build-std=std"; fi
+          cargo build --release --manifest-path src-tauri/Cargo.toml --target "${{ matrix.target }}" $BUILD_STD
 
       - name: Package FreeBSD artifacts
         if: matrix.kind == 'freebsd'
