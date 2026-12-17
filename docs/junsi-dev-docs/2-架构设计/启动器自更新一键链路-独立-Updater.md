@@ -45,6 +45,20 @@ App.tsx (启动 5s 后台检查 / Settings 手动检查)
 
 mode 检测：linux 且 $APPIMAGE 未设置 → system；其余平台 mode 忽略。
 
+## Android 自更新（APK + 系统安装器）
+
+Android 不进入 Qomicex.Updater 链路（`src-tauri/src/updater.rs` 仅桌面编译）。上游
+`/api/update/plan` 对 `target=android` 返回 APK 的 `packageUrl`（`signature` 可缺省）：
+
+1. 后台检查命中后静默下载到 `{dataDir}/updates/qomicex-update-{v}.apk`，写入与桌面同格式的
+   `update-auto-install.json`，弹 Toast；下次启动只恢复 Toast，不自动拉起安装器。
+2. 用户点击 Toast / 「立即更新」调用 `install_android_update`（`src-tauri/src/android_updater.rs`
+   → `UpdateInstaller.kt`）。未授予「安装未知应用」时跳系统授权页，授权返回后经
+   `MainActivity.onResume` 自动重试。
+3. 安装器将 APK 复制到应用 cache `updates/`，经 `FileProvider` 授予读权限后以
+   `ACTION_VIEW` + `application/vnd.android.package-archive` 拉起系统包安装器；签名校验由
+   Android 系统按已安装应用的签名证书完成，不依赖 minisign。
+
 darwin 的提权链路见「2026-11-16 更新（issue #204）」小节：`osascript`
 （管理员授权弹窗）优先，`sudo -n` 只在该程序无法启动时兜底；取消与执行失败都不再退让。
 

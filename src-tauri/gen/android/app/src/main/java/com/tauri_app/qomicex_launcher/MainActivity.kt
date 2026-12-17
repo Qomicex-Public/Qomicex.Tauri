@@ -55,6 +55,7 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    UpdateInstaller.onResume()
     GameSurfaceOverlay.onActivityResume()
   }
 
