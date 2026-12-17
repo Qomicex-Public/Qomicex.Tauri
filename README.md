@@ -8,7 +8,7 @@
 
 **A Minecraft launcher with plugin support**
 
-Instance management, resource downloads, world previews and multiplayer. Available for Windows, macOS and Linux, licensed under GPLv3.
+Instance management, resource downloads, world previews and multiplayer. Available for Windows, macOS, Linux and Android, licensed under GPLv3.
 
 [![Stars](https://img.shields.io/github/stars/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=EAC54F)](https://github.com/Qomicex-Public/Qomicex.Tauri/)
 [![Release](https://img.shields.io/github/v/release/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=4CAF50)](https://github.com/Qomicex-Public/Qomicex.Tauri/releases)
@@ -29,7 +29,7 @@ Instance management, resource downloads, world previews and multiplayer. Availab
 
 | Item | Details |
 |:---|:---|
-| Platforms | Windows, macOS and Linux, with x64 and ARM64 builds |
+| Platforms | Windows, macOS and Linux (x64, ARM64) and Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`) |
 | Loaders | Vanilla, Forge, NeoForge, Fabric, Quilt, LiteLoader, OptiFine, Cleanroom |
 | Content platforms | Modrinth, CurseForge, FTB, Technic, MCMod |
 | Languages | Simplified Chinese, Traditional Chinese, English, Japanese, Russian |
@@ -68,6 +68,14 @@ Save data can be viewed without starting the game.
 - Instances can be grouped, given custom icons, imported and exported
 - Supports Microsoft accounts, LittleSkin and offline accounts
 - Checks the Java runtime before launch and offers to download a missing version
+
+### Android
+
+- APK builds for Android 7.0+ (`arm64-v8a`, `armeabi-v7a`, `x86_64`)
+- Built-in NG-GL4ES renderer, with global and per-instance renderer, resolution scale and frame rate cap settings
+- Detects an installed official MobileGlues plugin APK and exposes it as a selectable renderer
+- In-game touch overlay: virtual controller, floating menu, gamepad and gyroscope support, performance HUD and quick input
+- Private and public game directories, in-app file browser and APK self-update
 
 ### Resources and downloads
 
@@ -144,6 +152,7 @@ Save data can be viewed without starting the game.
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
 | **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`, `.deb`, `.rpm` |
+| **Android** | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
 
 ---
 
@@ -173,6 +182,8 @@ The backend can run separately; during development the frontend connects to `:50
 ```bash
 cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml
 ```
+
+Android builds use the same pnpm/Tauri workflow with the Android SDK and NDK installed; see `.github/workflows/android.yml` for the required environment variables.
 
 Development conventions and directory structure are described in [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 

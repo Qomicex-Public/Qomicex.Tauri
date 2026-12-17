@@ -8,7 +8,7 @@
 
 **支援外掛擴充的 Minecraft 啟動器**
 
-實例管理、資源下載、存檔預覽與多人連線。支援 Windows、macOS 與 Linux，GPLv3 開源。
+實例管理、資源下載、存檔預覽與多人連線。支援 Windows、macOS、Linux 與 Android，GPLv3 開源。
 
 [![Stars](https://img.shields.io/github/stars/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=EAC54F)](https://github.com/Qomicex-Public/Qomicex.Tauri/)
 [![Release](https://img.shields.io/github/v/release/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=4CAF50)](https://github.com/Qomicex-Public/Qomicex.Tauri/releases)
@@ -29,7 +29,7 @@
 
 | 項目 | 說明 |
 |:---|:---|
-| 平台 | Windows、macOS、Linux，提供 x64 與 ARM64 版本 |
+| 平台 | Windows、macOS、Linux（x64、ARM64）及 Android（`arm64-v8a`、`armeabi-v7a`、`x86_64`） |
 | 載入器 | 原版、Forge、NeoForge、Fabric、Quilt、LiteLoader、OptiFine、Cleanroom |
 | 資源平台 | Modrinth、CurseForge、FTB、Technic、MC百科 |
 | 語言 | 简体中文、繁體中文、English、日本語、Русский |
@@ -68,6 +68,14 @@
 - 支援實例分組、自訂圖示與匯入匯出
 - 支援 Microsoft 帳號、LittleSkin 與離線帳號
 - 啟動前檢查 Java 執行環境，缺少時可下載
+
+### Android
+
+- 支援 Android 7.0+（`arm64-v8a`、`armeabi-v7a`、`x86_64`）的 APK 建置
+- 內建 NG-GL4ES 渲染器，支援全域與實例級渲染器、解析度縮放與畫面更新率上限設定
+- 偵測已安裝的官方 MobileGlues 外掛 APK，並作為可選渲染器顯示
+- 遊戲內觸控覆蓋層：虛擬控制器、懸浮選單、手把與陀螺儀支援、效能浮層與快速輸入
+- 支援私有與公有遊戲目錄、應用內檔案瀏覽與 APK 自我更新
 
 ### 資源與下載
 
@@ -144,6 +152,7 @@
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
 | **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`、`.deb`、`.rpm` |
+| **Android** | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
 
 ---
 
@@ -173,6 +182,8 @@ pnpm exec tauri build  # 打包
 ```bash
 cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml
 ```
+
+Android 建置沿用同一套 pnpm/Tauri 流程，需要安裝 Android SDK 與 NDK；所需環境變數見 `.github/workflows/android.yml`。
 
 開發慣例與目錄結構見 [AGENTS.md](AGENTS.md) 與 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

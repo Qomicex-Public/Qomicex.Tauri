@@ -17,5 +17,5 @@
 
 ## 去哪里看
 
-- **活跃待办**（含 2026-10-09 全项目 Review 产生的 14 条 issue 清单）：[`docs/TODO.md`](../../TODO.md)
+- **活跃待办**（2026-12-18 核对的 Android / MobileGlues 待验证项、2026-10-09 Review 决策项与技术债）：[`docs/TODO.md`](../../TODO.md)
 - **Review 全文**：[`项目全景Review-2026-10.md`](../2-架构设计/项目全景Review-2026-10.md)

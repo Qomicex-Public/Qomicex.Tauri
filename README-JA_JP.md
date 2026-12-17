@@ -8,7 +8,7 @@
 
 **プラグインで拡張できる Minecraft ランチャー**
 
-インスタンス管理、リソースのダウンロード、ワールドプレビュー、マルチプレイに対応しています。Windows、macOS、Linux で利用でき、GPLv3 で公開されています。
+インスタンス管理、リソースのダウンロード、ワールドプレビュー、マルチプレイに対応しています。Windows、macOS、Linux、Android で利用でき、GPLv3 で公開されています。
 
 [![Stars](https://img.shields.io/github/stars/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=EAC54F)](https://github.com/Qomicex-Public/Qomicex.Tauri/)
 [![Release](https://img.shields.io/github/v/release/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=4CAF50)](https://github.com/Qomicex-Public/Qomicex.Tauri/releases)
@@ -29,7 +29,7 @@
 
 | 項目 | 内容 |
 |:---|:---|
-| 対応 OS | Windows、macOS、Linux（x64 と ARM64） |
+| 対応 OS | Windows、macOS、Linux（x64、ARM64）、Android（`arm64-v8a`、`armeabi-v7a`、`x86_64`） |
 | ローダー | Vanilla、Forge、NeoForge、Fabric、Quilt、LiteLoader、OptiFine、Cleanroom |
 | コンテンツ | Modrinth、CurseForge、FTB、Technic、MC百科 |
 | 言語 | 簡体字中国語、繁体字中国語、English、日本語、Русский |
@@ -68,6 +68,14 @@
 - インスタンスのグループ化、アイコンの変更、インポートとエクスポートに対応しています
 - Microsoft アカウント、LittleSkin、オフラインアカウントに対応しています
 - 起動前に Java の実行環境を確認し、見つからない場合はダウンロードできます
+
+### Android
+
+- Android 7.0+（`arm64-v8a`、`armeabi-v7a`、`x86_64`）向け APK ビルドに対応
+- NG-GL4ES レンダラーを内蔵し、グローバル／インスタンス単位のレンダラー、解像度スケール、FPS 上限を設定可能
+- インストール済みの公式 MobileGlues プラグイン APK を検出し、選択可能なレンダラーとして表示
+- ゲーム内オーバーレイ：仮想コントローラー、フローティングメニュー、ゲームパッド／ジャイロ、パフォーマンス HUD、クイック入力
+- プライベート／パブリックのゲームディレクトリ、アプリ内ファイルブラウザー、APK の自動更新
 
 ### リソースとダウンロード
 
@@ -144,6 +152,7 @@
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
 | **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`、`.deb`、`.rpm` |
+| **Android** | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
 
 ---
 
@@ -173,6 +182,8 @@ pnpm exec tauri build  # パッケージ
 ```bash
 cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml
 ```
+
+Android ビルドも同じ pnpm/Tauri の手順を使い、Android SDK と NDK が必要です。必要な環境変数は `.github/workflows/android.yml` を参照してください。
 
 開発規約とディレクトリ構成は [AGENTS.md](AGENTS.md) と [CONTRIBUTING.md](CONTRIBUTING.md) に記載しています。
 

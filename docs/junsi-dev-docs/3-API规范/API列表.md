@@ -1,8 +1,10 @@
 # API 端点参考
 
-> 更新日期：2026-10-10
+> 更新日期：2026-12-18
 
 后端基础地址：`http://localhost:5000`。前端 Vite 代理将 `/api/*` 转发到此地址。
+
+> **当前状态（2026-12-18 核对）**：Rust 后端已实现 Connector、Plugin（含 wasm/download/files/shell/proxy/cache）、实例启动、实例文件（servers/lan-games/options）与 CurseForge 异步版本拉取等端点。下方按时间追加的旧快照中残留的「未移植 / 501 stub」说明仅代表当时状态，已过时；Android 相关端点见 `/api/renderer` 与 `/api/pojavexec`。
 
 所有未捕获异常按统一错误格式返回（详见底部"错误格式"章节）。
 
@@ -3435,3 +3437,12 @@ SkinMC 请求失败时自动切换到 MineSkin：此时 `source` 为 `mineskin`�
 #### 光影包删除同步清理选项文件（#456）
 
 `DELETE /api/instance/{id}/files/shaderpacks?name=...` 除删包本体外，还删除同目录的同名选项文件 `{name}.txt`（`name` 含扩展名，即 `BSL.zip` → `BSL.zip.txt`，由 OptiFine/Iris 随加载写入）。`name` 指向目录等非普通条目、或 pack 已不存在时返回 204 且不动 `.txt`（同名的 `.txt` 可能是用户自己创建的文本，不冒误删风险）；连续删除两次均返回 204。pack 删除成功后才清理 sidecar，sidecar 名字因加 `.txt` 超出文件系统上限时视为不存在。pack 或 `.txt` 被占用返回 409 `SHADERPACK_FILE_IN_USE`，无权限返回 403，其它失败返回 500。`config/iris.properties` 等全局配置不随单个包删除；去扩展名的 `BSL.txt` 不删（可能是用户笔记或目录包配置）。
+
+
+### 2026-12-18 更新
+#### Android 渲染器与 POJAVEXEC
+
+- `GET /api/renderer`：Android 请求远程清单并追加（同名覆盖）已安装且官方签名校验通过的 MobileGlues 插件条目（`renderer: "mobileglues"`、`plugin: true`、`files: []`）；远程清单请求失败时仍返回插件条目；桌面平台返回空列表。
+- `POST /api/renderer/{id}/download`：`id=mobileglues` 时直接返回插件库路径与版本，不请求清单、不下载；未安装、签名不符或库缺失返回 400 `RENDERER_INSTALL_FAILED`。
+- `GET /api/pojavexec`、`GET /api/pojavexec/status`：Android POJAVEXEC 原生库清单与安装状态。
+- `GET/PUT /api/settings`：Android 相关字段 `androidRenderer`（默认 `ng-gl4es`，可选 `mobileglues`）、`androidResolutionScale`（25–100）、`androidMaxFrameRate`（0 或 10–260）；实例配置 `qomicex.json` 可在 `androidRenderer` / `androidResolutionScale` / `androidMaxFrameRate` 上覆盖全局，`null` 表示跟随全局。
