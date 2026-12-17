@@ -143,7 +143,9 @@
 |:---|:---|:---|:---|
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
-| **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`、`.deb`、`.rpm` |
+| **Linux** | `x64`, `ARM64` , `LoongArch64(实验性)` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`, `.deb`, `.rpm` |
+| **FreeBSD(实验性)** | `x64`, `ARM64` | FreeBSD 14 | `.tgz`, `.tbz` |
+| **Android(实验性)** | `x64`, `ARM64` | Android 12 | `.apk` |
 
 ---
 
