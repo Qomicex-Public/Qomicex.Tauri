@@ -89,6 +89,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @qomicex/plugin-ui build
+      - run: pnpm run sync:android-icons
 
       - name: Build debug APK (arm64)
         env:

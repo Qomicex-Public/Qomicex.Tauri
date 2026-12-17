@@ -9,6 +9,7 @@
     "build": "pnpm run build:plugin-ui && tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "sync:android-icons": "node scripts/sync-android-icons.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
