@@ -103,10 +103,18 @@ setup_trust() {
   ks_url="${LOONG64_KEYSERVER_URL:-https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x734FAB8ADC636909C6625883D81ED514A07B9DA8}"
   ks_file="$WORK/keyserver.asc"
   if curl -fsSL --retry 3 --retry-delay 2 --max-time 30 "$ks_url" -o "$ks_file" 2>/dev/null && [ -s "$ks_file" ]; then
-    gpg --homedir "$GPG_HOME" --batch --quiet --import "$ks_file" 2>/dev/null || true
+    local iso_home="$WORK/ks-gnupg" rotated="$WORK/rotated.asc"
+    mkdir -p "$iso_home"
+    chmod 700 "$iso_home"
+    gpg --homedir "$iso_home" --batch --quiet --import "$ks_file" 2>/dev/null \
+      || die "keyserver 公钥导入隔离 keyring 失败"
+    gpg --homedir "$iso_home" --batch --export --armor 734FAB8ADC636909C6625883D81ED514A07B9DA8 \
+      > "$rotated" 2>/dev/null || true
+    [ -s "$rotated" ] || die "keyserver 返回的签名密钥 fingerprint 不匹配"
+    gpg --homedir "$GPG_HOME" --batch --quiet --import "$rotated" 2>/dev/null || true
     gpg --homedir "$GPG_HOME" --batch --list-keys --with-colons \
       734FAB8ADC636909C6625883D81ED514A07B9DA8 2>/dev/null | grep -q '^pub:' \
-      || die "keyserver 返回的签名密钥 fingerprint 不匹配"
+      || die "轮换签名密钥导入 GPG_HOME 失败"
     log "已补充导入 Loong64 轮换签名密钥 734FAB8ADC636909C6625883D81ED514A07B9DA8"
   else
     log "警告: 未能从 keyserver 获取 Loong64 轮换签名密钥，将仅使用本地 keyring"

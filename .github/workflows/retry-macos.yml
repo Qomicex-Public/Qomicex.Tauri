@@ -64,12 +64,12 @@ jobs:
           verdict=$(jq -r '
             [ .jobs[]
               | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
-              | select(.name != "loongarch64") ] as $blockers
+              | select(.name | contains("linux-loongarch64") | not) ] as $blockers
             | [ .jobs[]
               | select(.conclusion == "cancelled")
               | select(((.steps // []) | length) == 0)
               | select(.runner_name == null or .runner_name == "")
-              | select(.name | startswith("macos-")) ] as $starved
+              | select(.name | test("darwin-(aarch64|x86_64)")) ] as $starved
             | [ ($blockers | map(.name) | sort), ($starved | map(.name) | sort),
                 (($blockers | length) > 0
                  and ($starved | length) > 0
@@ -83,7 +83,7 @@ jobs:
             job_id=$(jq -r '[[.jobs[] | select(.conclusion == "cancelled")
                         | select(((.steps // []) | length) == 0)
                         | select(.runner_name == null or .runner_name == "")
-                        | select(.name | startswith("macos-"))] | sort_by(.name) | .[0].id] | .[0]' <<<"$jobs")
+                        | select(.name | test("darwin-(aarch64|x86_64)"))] | sort_by(.name) | .[0].id] | .[0]' <<<"$jobs")
             echo "retry=true"   >> "$GITHUB_OUTPUT"
             echo "job_id=$job_id" >> "$GITHUB_OUTPUT"
           else

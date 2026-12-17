@@ -68,7 +68,6 @@ jobs:
       - run: pnpm --filter @qomicex/plugin-ui build
       - run: pnpm run build
       - run: pnpm audit --audit-level moderate || true
-      - run: pnpm --filter @qomicex/plugin-ui audit --audit-level moderate || true
 
   backend-check:
     needs: [changes]
@@ -172,6 +171,21 @@ jobs:
           kill $BACKEND_PID 2>/dev/null || true
           wait $BACKEND_PID 2>/dev/null || true
           exit $TEST_EXIT
+
+  plugin-ui-check:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @qomicex/plugin-ui build
+      - run: pnpm --filter @qomicex/plugin-ui audit --audit-level moderate || true
 
   frontend-lint:
     needs: [changes]

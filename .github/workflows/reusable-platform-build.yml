@@ -511,10 +511,12 @@ jobs:
         shell: bash
         run: |
           # Tauri CLI 用 rustup target list 校验目标，aarch64-unknown-freebsd 无预编译
-          # std 不在该列表里；这里直接 cargo build（--no-bundle 的等价编译阶段）。
+          # std 不在该列表里；这里直接 cargo build（--no-bundle 的等价编译阶段），
+          # 但必须手动补上 tauri build 会做的前端构建与 custom-protocol feature。
+          pnpm run build
           BUILD_STD=""
           if [ "${{ matrix.id }}" = "freebsd-arm64" ]; then BUILD_STD="-Z build-std=std"; fi
-          cargo build --release --manifest-path src-tauri/Cargo.toml --target "${{ matrix.target }}" $BUILD_STD
+          cargo build --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml --target "${{ matrix.target }}" $BUILD_STD
 
       - name: Package FreeBSD artifacts
         if: matrix.kind == 'freebsd'
@@ -912,7 +914,9 @@ jobs:
           rm -f "$PKG" "$PKG.sig"
           (cd "$APP" && zip -qry "$OLDPWD/$PKG" .)
           pnpm exec tauri signer sign "$PKG"
-          echo "{\"$PLATFORM\":{\"url\":\"$URL_BASE/$PKG\",\"signature\":\"$(tr -d '\n' < \"$PKG.sig\")\",\"strategy\":\"app\"}}" > "update-package-fragment-$PLATFORM.json"
+          SIGNATURE=$(tr -d '\n' < "$PKG.sig")
+          if [ -z "$SIGNATURE" ]; then echo "ERROR: $PKG.sig 为空，拒绝写空签名清单"; exit 1; fi
+          echo "{\"$PLATFORM\":{\"url\":\"$URL_BASE/$PKG\",\"signature\":\"$SIGNATURE\",\"strategy\":\"app\"}}" > "update-package-fragment-$PLATFORM.json"
           cat update-package-fragment-*.json
 
       - name: Generate self-update package (FreeBSD)
