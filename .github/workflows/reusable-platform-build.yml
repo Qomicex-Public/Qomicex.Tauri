@@ -379,6 +379,15 @@ jobs:
           cargo build --release --manifest-path Qomicex.Updater/Cargo.toml --target ${{ matrix.target }} $BUILD_STD
           cp "Qomicex.Updater/target/${{ matrix.target }}/release/qomicex-updater" src-tauri/binaries/updater
 
+      - uses: actions/cache@v4
+        if: matrix.kind == 'android'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ matrix.id }}-${{ hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
       - name: Install frontend dependencies (Windows)
         if: matrix.kind == 'windows'
         shell: pwsh
@@ -403,7 +412,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          $tauriArgs = @("build", "--bundles", "nsis")
+          $tauriArgs = @("--bundles", "nsis")
           if ("${{ matrix.tauri_target }}" -ne "") { $tauriArgs += @("--target", "${{ matrix.tauri_target }}") }
           & pnpm exec tauri build @tauriArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -681,7 +690,7 @@ jobs:
           PLATFORM: ${{ matrix.platform_key }}
         run: |
           BUNDLE_DIR="${{ matrix.app_release_dir }}/bundle"
-          find "$BUNDLE_DIR" -type f | head -30
+          find "$BUNDLE_DIR" -type f | head -30 || true
           SIG_FILE=$(find "$BUNDLE_DIR" -name "*.AppImage.sig" 2>/dev/null | head -1)
           if [ -n "$SIG_FILE" ]; then
             ASSET_NAME=$(basename "${SIG_FILE%.sig}")
@@ -712,7 +721,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           OUT_DIR="$PWD/dist-loong64"
-          find "$OUT_DIR" -type f | head -30
+          find "$OUT_DIR" -type f | head -30 || true
           ARCHIVE=$(find "$OUT_DIR" -name "*.AppImage.tar.gz" 2>/dev/null | head -1)
           if [ -n "$ARCHIVE" ]; then
             ASSET_NAME=$(basename "$ARCHIVE")
@@ -754,7 +763,7 @@ jobs:
           PLATFORM: ${{ matrix.platform_key }}
         run: |
           BUNDLE_DIR="${{ matrix.app_release_dir }}/bundle"
-          find "$BUNDLE_DIR" -type f | head -30
+          find "$BUNDLE_DIR" -type f | head -30 || true
           DMG=$(find "$BUNDLE_DIR" -name '*.dmg' | head -1)
           if [ -z "$DMG" ]; then echo "ERROR: No DMG found"; exit 1; fi
           ASSET_NAME=$(basename "$DMG")
