@@ -56,7 +56,7 @@ import { loadCustomRuntimes, scanRuntimes, getRuntimes, hasAnyRuntimes } from '.
 import { SplashScreen } from './components/SplashScreen.tsx'
 import { InitialSetupWizard } from './components/InitialSetupWizard.tsx'
 import { usePluginStore, collectInstalledPlugins, buildUpdatesMap } from './stores/pluginStore.ts'
-import { useUpdaterStore } from './stores/updaterStore.ts'
+import { useUpdaterStore, getUpdaterRecoveryGeneration } from './stores/updaterStore.ts'
 import { activatePlugin, deactivatePlugin, sortByDependencies } from './plugins/plugin-loader.tsx'
 import { checkStoreUpdates } from './api/pluginStore.ts'
 import './plugins/plugin-registry.ts'
@@ -365,8 +365,11 @@ function AppContent() {
       if (runningCountRef.current > 0) {
         // 推迟到下次启动；但要把已下好的包在本次会话里恢复成可点击的 Toast，
         // 否则它完全不可见，用户既不知道已就绪也无法现在装。
+        const generation = getUpdaterRecoveryGeneration()
         try {
           const state = await fetchAutoInstallState(dataDir)
+          if (generation !== getUpdaterRecoveryGeneration()) return
+          if (getSettings().updateAutoInstall === false) return
           if (state.pending) {
             // 跨列车守卫（ADR-081）：用户中途切了通道时，这份包已不属于当前列车，
             // 不能给它一个"点这里安装"的入口（否则等于绕过通道切换的显式前提）。

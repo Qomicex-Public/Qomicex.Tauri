@@ -15,6 +15,7 @@ export interface LwjglStatus {
   installed: boolean
   missing: number
   total: number
+  error?: string | null
 }
 
 const RESOURCE_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000

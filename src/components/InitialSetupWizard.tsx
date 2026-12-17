@@ -211,9 +211,9 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
     try {
       const status = await getLwjglStatus()
       setLwjglStatus(status)
-      setLwjglError('')
+      setLwjglError(status.error ?? '')
     } catch (e) {
-      setLwjglStatus({ supported: isAndroid, installed: false, missing: 0, total: 0 })
+      setLwjglStatus({ supported: isAndroid, installed: false, missing: 0, total: 0, error: errorMessage(e) })
       setLwjglError(errorMessage(e))
     } finally {
       setLwjglLoading(false)
@@ -355,6 +355,7 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
     try {
       const status = await downloadLwjgl()
       setLwjglStatus(status)
+      setLwjglError(status.error ?? '')
     } catch (e) {
       setLwjglError(errorMessage(e))
     } finally {
@@ -388,10 +389,10 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
     if (!selectedRendererInstalled && !rendererInstalling && rendererList.length > 0) {
       jobs.push(installRenderer())
     }
-    if (isAndroid && lwjglStatus?.supported && !lwjglStatus.installed && !lwjglInstalling) {
+    if (isAndroid && lwjglStatus?.supported !== false && !lwjglStatus?.installed && !lwjglInstalling) {
       jobs.push(installLwjgl())
     }
-    if (isAndroid && pojavexecStatus && !pojavexecStatus.installed && !pojavexecInstalling) {
+    if (isAndroid && !pojavexecStatus?.installed && !pojavexecInstalling) {
       jobs.push(installPojavexec())
     }
     try {
@@ -929,10 +930,12 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                         <span className="min-w-0 truncate text-xs text-muted-foreground">
                           {lwjglInstalled
                             ? `${lwjglStatus?.total ?? 0} ${t('wizard.lwjglReady')}`
-                            : t('wizard.lwjglMissing', {
-                                missing: String(lwjglStatus?.missing ?? 0),
-                                total: String(lwjglStatus?.total ?? 0),
-                              })}
+                            : lwjglError
+                              ? ''
+                              : t('wizard.lwjglMissing', {
+                                  missing: String(lwjglStatus?.missing ?? 0),
+                                  total: String(lwjglStatus?.total ?? 0),
+                                })}
                         </span>
                         {lwjglInstalled ? (
                           <span className="flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">

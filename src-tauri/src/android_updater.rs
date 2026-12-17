@@ -95,6 +95,117 @@ fn same_version(a: &str, b: &str) -> bool {
     !a.is_empty() && a == b
 }
 
+// 与 desktop updater.rs 的数值感知版本比较保持同口径：beta10 > beta9，跨列车不可比。
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Train {
+    Release,
+    Beta,
+    Alpha,
+    Dev,
+    Unknown,
+}
+
+struct TrainVersion {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    suffix1: u64,
+    suffix2: u64,
+    train: Train,
+}
+
+fn first_number_run(seg: &str) -> u64 {
+    let mut digits = String::new();
+    for c in seg.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else if !digits.is_empty() {
+            break;
+        }
+    }
+    digits.parse().unwrap_or(0)
+}
+
+fn parse_train_version(raw: &str) -> Option<TrainVersion> {
+    let v = raw.trim().trim_start_matches('v');
+    if v.is_empty() {
+        return None;
+    }
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    if !core
+        .split('.')
+        .all(|s| s.is_empty() || s.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let mut nums = core
+        .split('.')
+        .filter(|s| !s.is_empty())
+        .map(first_number_run);
+    let major = nums.next()?;
+    let minor = nums.next().unwrap_or(0);
+    let patch = nums.next().unwrap_or(0);
+    let Some(pre) = pre else {
+        return Some(TrainVersion {
+            major,
+            minor,
+            patch,
+            train: Train::Dev,
+            suffix1: 0,
+            suffix2: 0,
+        });
+    };
+    let mut segs = pre.split('.');
+    let lower = segs.next().unwrap_or("").to_ascii_lowercase();
+    let (train, suffix1) = [
+        ("release", Train::Release),
+        ("beta", Train::Beta),
+        ("alpha", Train::Alpha),
+    ]
+    .into_iter()
+    .find_map(|(name, train)| {
+        let rest = lower.strip_prefix(name)?;
+        (rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_digit()))
+            .then_some((train, first_number_run(rest)))
+    })
+    .unwrap_or((Train::Unknown, 0));
+    let suffix2 = segs.next().map(first_number_run).unwrap_or(0);
+    Some(TrainVersion {
+        major,
+        minor,
+        patch,
+        suffix1,
+        suffix2,
+        train,
+    })
+}
+
+fn is_older_than(staged: &str, current: &str) -> bool {
+    let (Some(staged), Some(current)) = (parse_train_version(staged), parse_train_version(current))
+    else {
+        return false;
+    };
+    if staged.train != current.train {
+        return false;
+    }
+    (
+        current.major,
+        current.minor,
+        current.patch,
+        current.suffix1,
+        current.suffix2,
+    ) > (
+        staged.major,
+        staged.minor,
+        staged.patch,
+        staged.suffix1,
+        staged.suffix2,
+    )
+}
+
 fn stage_auto_install(
     data_dir: &str,
     package_path: &str,
@@ -138,7 +249,9 @@ fn auto_install_state(data_dir: &str) -> AutoInstallStateView {
     let mut state = read_auto_install(&updates_dir);
     let current = env!("CARGO_PKG_VERSION");
     let stale = state.pending.as_ref().is_some_and(|pending| {
-        same_version(&pending.version, current) || !Path::new(&pending.package_path).is_file()
+        same_version(&pending.version, current)
+            || is_older_than(&pending.version, current)
+            || !Path::new(&pending.package_path).is_file()
     });
     if stale {
         state.pending = None;

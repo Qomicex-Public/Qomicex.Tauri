@@ -24,6 +24,10 @@
 -keep class com.tauri_app.qomicex_launcher.StorageAccess {
     public static *;
 }
+# UpdateInstaller.installApk 由 Rust 通过 JNI 按名称调用，release minify 必须保留类名与方法
+-keep class com.tauri_app.qomicex_launcher.UpdateInstaller {
+    public static boolean installApk(android.content.Context, java.lang.String);
+}
 -keepclasseswithmembernames class * {
     native <methods>;
 }

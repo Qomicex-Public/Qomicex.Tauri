@@ -23,6 +23,8 @@ pub struct LwjglStatus {
     pub installed: bool,
     pub missing: usize,
     pub total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +149,7 @@ pub async fn status(client: &reqwest::Client) -> LwjglStatus {
             installed: false,
             missing: 0,
             total: 0,
+            error: None,
         };
     }
     let files = match collect_platform_files(client).await {
@@ -158,6 +161,7 @@ pub async fn status(client: &reqwest::Client) -> LwjglStatus {
                 installed: false,
                 missing: 0,
                 total: 0,
+                error: Some(error),
             };
         }
     };
@@ -173,6 +177,7 @@ pub async fn status(client: &reqwest::Client) -> LwjglStatus {
         installed: missing == 0,
         missing,
         total: files.len(),
+        error: None,
     }
 }
 
@@ -191,22 +196,72 @@ pub async fn ensure_installed(client: &reqwest::Client) -> Result<LwjglStatus, S
         }
     }
     if !missing.is_empty() {
+        let temp_dir = root
+            .join(".tmp")
+            .join(format!("install-{}", uuid::Uuid::new_v4()));
         for file in &missing {
-            let target = root.join(&file.name);
+            let target = temp_dir.join(&file.name);
             if let Some(parent) = target.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|e| format!("创建 LWJGL 缓存目录失败（{}）：{e}", parent.display()))?;
+                if let Err(e) = tokio::fs::create_dir_all(parent).await {
+                    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+                    return Err(format!(
+                        "创建 LWJGL 临时目录失败（{}）：{e}",
+                        parent.display()
+                    ));
+                }
             }
         }
-        renderers::download_files(client, &root, &missing).await?;
+        let download_result = renderers::download_files(client, &temp_dir, &missing).await;
+        if let Err(e) = download_result {
+            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+            return Err(e);
+        }
+        let mut publish_error = None;
+        for file in &missing {
+            if let Err(e) = publish_file(&temp_dir, &root, file).await {
+                publish_error = Some(e);
+                break;
+            }
+        }
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        if let Some(e) = publish_error {
+            return Err(e);
+        }
     }
     Ok(LwjglStatus {
         supported: true,
         installed: true,
         missing: 0,
         total: files.len(),
+        error: None,
     })
+}
+
+async fn publish_file(temp_dir: &Path, root: &Path, file: &RendererFile) -> Result<(), String> {
+    let source = temp_dir.join(&file.name);
+    let target = root.join(&file.name);
+    let expected_size = file.size as i64;
+    if file_ready(&target, expected_size).await {
+        return Ok(());
+    }
+    if let Some(parent) = target.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("创建 LWJGL 缓存目录失败（{}）：{e}", parent.display()))?;
+    }
+    if tokio::fs::try_exists(&target).await.unwrap_or(false) {
+        let _ = tokio::fs::remove_file(&target).await;
+    }
+    if let Err(e) = tokio::fs::rename(&source, &target).await {
+        if file_ready(&target, expected_size).await {
+            return Ok(());
+        }
+        return Err(format!(
+            "发布 LWJGL 缓存文件失败（{}）：{e}",
+            target.display()
+        ));
+    }
+    Ok(())
 }
 
 pub async fn materialize_into_game_dir(libraries: &[Library], game_dir: &str) -> usize {
@@ -306,5 +361,30 @@ mod tests {
         let mut seen = HashSet::new();
         collect_library_files(&libraries, &mut files, &mut seen);
         assert!(files.is_empty());
+    }
+
+    #[tokio::test]
+    async fn publish_replaces_stale_cache_file() {
+        let root = std::env::temp_dir().join(format!("qmx-lwjgl-{}", uuid::Uuid::new_v4()));
+        let temp = root.join(".tmp").join("install-test");
+        let file = RendererFile {
+            name: "org/lwjgl/lwjgl/3.4.1/lwjgl-3.4.1.jar".into(),
+            url: "https://example.invalid/a.jar".into(),
+            sha1: "00".into(),
+            size: 3,
+        };
+        let source = temp.join(&file.name);
+        let target = root.join(&file.name);
+        tokio::fs::create_dir_all(source.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&source, b"new").await.unwrap();
+        tokio::fs::create_dir_all(target.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&target, b"x").await.unwrap();
+        publish_file(&temp, &root, &file).await.unwrap();
+        assert_eq!(tokio::fs::read(&target).await.unwrap(), b"new");
+        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 }

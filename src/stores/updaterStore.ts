@@ -114,6 +114,11 @@ let pollTimer: ReturnType<typeof setTimeout> | null = null
  */
 let downloadGeneration = 0
 
+/** 供前台恢复路径捕获当前代号，避免 discard/reset 后的迟到响应恢复 Toast。 */
+export function getUpdaterRecoveryGeneration(): number {
+  return downloadGeneration
+}
+
 /** 让所有在飞下载失效（配合各自的代号比对使用）。 */
 function invalidateDownloads() {
   downloadGeneration += 1
@@ -243,9 +248,22 @@ export const useUpdaterStore = create<UpdaterState>((set, getState) => ({
     try {
       const res = await downloadToUpdates(plan, (progress) => set({ phase: 'downloading', progress }))
       set({ phase: 'installing', progress: 100 })
+      if (IS_ANDROID_BUILD) {
+        set({
+          staged: {
+            version: plan.version,
+            packagePath: res.targetPath,
+            signature: plan.signature ?? '',
+            changelog: plan.changelog ?? '',
+            attempts: 0,
+            channel: plan.channel,
+          },
+          toastDismissed: false,
+        })
+      }
       await runUpdater(res.targetPath, plan.signature ?? '', plan.version, plan.changelog)
       if (IS_ANDROID_BUILD) {
-        set({ phase: 'idle', progress: 0, version: undefined, error: undefined })
+        set({ phase: 'ready', progress: 100 })
         return
       }
       // 成功路径应用已退出；若仍在运行说明 updater 未生效
@@ -334,8 +352,11 @@ export const useUpdaterStore = create<UpdaterState>((set, getState) => ({
     // 启动路径只处理 ready：安装失败后不应在同一次启动里反复重试。
     if (getState().phase !== 'idle') return
     if (IS_ANDROID_BUILD) {
+      const generation = downloadGeneration
       try {
         const state = await fetchAutoInstallState(dataDir)
+        if (generation !== downloadGeneration) return
+        if (getSettings().updateAutoInstall === false) return
         const pending = state.pending
         if (!pending) return
         const norm = (v: string) => (v || '').trim().replace(/^v+/i, '')
