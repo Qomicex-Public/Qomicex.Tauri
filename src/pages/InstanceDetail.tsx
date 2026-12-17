@@ -35,7 +35,7 @@ import { loadAccounts } from '../stores/accountsStore.ts'
 import { loadInstances, useInstancesStore } from '../stores/instancesStore.ts'
 import { isSavesSynced, loadSyncConfig, useSyncStore } from '../stores/syncStore.ts'
 import { getSystemInfo } from '../api/system.ts'
-import { listRenderers } from '../api/renderers.ts'
+import { listRenderers, rendererLabel } from '../api/renderers.ts'
 import { resolveIsAndroid } from '../lib/platform.ts'
 import type { GameInstance, CreateInstanceRequest, Account, SystemInfo, ServerEntry, ServerState, LanGameEntry, GameSettingDto, FileEntry, GcOption } from '../types/index.ts'
 import { getServers, addServer, deleteServer, pingServer, getLanGames, getModsMetadata, enrichMods, getModsCount, getModsProgress, batchEnableMods, batchDisableMods, batchDeleteMods, getResourcePacksMetadata, getShadersMetadata, getSavesMetadata, getScreenshotsMetadata, getDataPacksMetadata, getModUpdatesCache, checkModUpdates, getSchematics, deleteSchematic, renameSchematic, importSchematic } from '../api/instance-files.ts'
@@ -4388,7 +4388,7 @@ export default function InstanceDetailPage() {
                       >
                         <SelectOption value="global">{t('instanceDetail.settingsTab.followGlobal')}</SelectOption>
                         {androidRendererChoices.map((id) => (
-                          <SelectOption key={id} value={id}>{id}</SelectOption>
+                          <SelectOption key={id} value={id}>{rendererLabel(id)}</SelectOption>
                         ))}
                       </Select>
                     }

@@ -13,6 +13,11 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- Android 11+ 包可见性：只声明官方 MobileGlues 插件包名，用于发现已安装的渲染器 -->
+    <queries>
+        <package android:name="com.fcl.plugin.mobileglues" />
+    </queries>
+
     <application
         android:name=".QomicexApplication"
         android:extractNativeLibs="true"

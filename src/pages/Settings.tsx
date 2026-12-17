@@ -74,7 +74,7 @@ import { LegalDialog } from '../components/LegalDialog.tsx'
 import { PrivacyDialog } from '../components/PrivacyDialog.tsx'
 import { fetchSponsors, type Sponsor } from '../api/sponsors.ts'
 import { resolveIsAndroid, IS_ANDROID_BUILD } from '../lib/platform.ts'
-import { listRenderers, readInstalledRenderer, saveInstalledRenderer } from '../api/renderers.ts'
+import { listRenderers, readInstalledRenderer, rendererLabel, saveInstalledRenderer } from '../api/renderers.ts'
 import type { InstalledRenderer } from '../api/renderers.ts'
 
 const CATEGORIES = [
@@ -1756,7 +1756,7 @@ export default function Settings() {
                       className="w-48"
                     >
                       {androidRendererChoices.map((id) => (
-                        <SelectOption key={id} value={id}>{id}</SelectOption>
+                        <SelectOption key={id} value={id}>{rendererLabel(id)}</SelectOption>
                       ))}
                     </Select>
                   }

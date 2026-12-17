@@ -20,6 +20,7 @@ use crate::services::instance::GameInstance;
 
 /// 默认 Android 渲染器 id。
 pub const DEFAULT_RENDERER: &str = "ng-gl4es";
+pub const MOBILEGLUES_RENDERER: &str = "mobileglues";
 pub const MIN_RESOLUTION_SCALE_PERCENT: i32 = 25;
 pub const MAX_RESOLUTION_SCALE_PERCENT: i32 = 100;
 pub const DEFAULT_RESOLUTION_SCALE_PERCENT: i32 = 100;
@@ -180,6 +181,9 @@ pub struct RendererPackage {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub license: RendererLicense,
+    /// 由已安装插件 APK 提供，无需下载。
+    #[serde(default)]
+    pub plugin: bool,
 }
 
 #[derive(Deserialize)]
@@ -217,14 +221,91 @@ fn parse_manifest(body: &str) -> Result<Vec<RendererPackage>, String> {
 }
 
 /// 公开清单：仅 Android 请求接口，其他平台返回空列表。
+/// 已安装且签名校验通过的插件渲染器即使清单请求失败也会出现在列表里。
 pub async fn list(client: &reqwest::Client) -> Vec<RendererPackage> {
-    match fetch_packages(client).await {
+    let mut items = match fetch_packages(client).await {
         Ok(items) => items,
         Err(e) => {
             tracing::warn!(error = %e, "渲染器清单获取失败");
             Vec::new()
         }
+    };
+    let plugin = crate::services::renderer_plugin::detect().and_then(plugin_package_from);
+    merge_plugin_package(&mut items, plugin);
+    items
+}
+
+fn mobileglues_env() -> BTreeMap<String, String> {
+    [
+        ("LIBGL_ES", "3"),
+        ("POJAV_RENDERER", "opengles3"),
+        ("POJAVEXEC_EGL", "libmobileglues.so"),
+        ("LIBGL_EGL", "libmobileglues.so"),
+        ("MG_COUNT_LAUNCH", "1"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), value.to_string()))
+    .collect()
+}
+
+fn mobileglues_license() -> RendererLicense {
+    RendererLicense {
+        name: "LGPL-2.1".into(),
+        url: "https://github.com/MobileGL-Dev/MobileGlues".into(),
     }
+}
+
+fn plugin_package_from(
+    plugin: crate::services::renderer_plugin::DetectedPlugin,
+) -> Option<RendererPackage> {
+    let abi = target_arch()?.to_string();
+    plugin.dir()?;
+    Some(RendererPackage {
+        renderer: plugin.id,
+        version: plugin.version,
+        abi,
+        files: Vec::new(),
+        env: mobileglues_env(),
+        license: mobileglues_license(),
+        plugin: true,
+    })
+}
+
+fn merge_plugin_package(items: &mut Vec<RendererPackage>, plugin: Option<RendererPackage>) {
+    let Some(package) = plugin else { return };
+    if let Some(existing) = items
+        .iter_mut()
+        .find(|item| item.renderer == package.renderer)
+    {
+        *existing = package;
+    } else {
+        items.push(package);
+    }
+}
+
+fn plugin_installed(
+    plugin: crate::services::renderer_plugin::DetectedPlugin,
+) -> Result<Installed, String> {
+    if plugin.id != MOBILEGLUES_RENDERER {
+        return Err(format!("未知插件渲染器 id：{}", plugin.id));
+    }
+    let dir = plugin
+        .dir()
+        .ok_or_else(|| format!("渲染器插件库路径无效：{}", plugin.lib_path.display()))?
+        .to_path_buf();
+    if !plugin.lib_path.is_file() {
+        return Err(format!(
+            "MobileGlues 原生库缺失：{}；请重新安装官方 MobileGlues APK",
+            plugin.lib_path.display()
+        ));
+    }
+    Ok(Installed {
+        dir,
+        lib_path: plugin.lib_path,
+        env: mobileglues_env(),
+        license: mobileglues_license(),
+        version: plugin.version,
+    })
 }
 
 async fn fetch_packages(client: &reqwest::Client) -> Result<Vec<RendererPackage>, String> {
@@ -310,6 +391,15 @@ async fn existing_files_match(dir: &Path, files: &[RendererFile]) -> bool {
 
 /// 确保指定渲染器已安装到本地，返回安装目录与 `lib_path`。
 pub async fn ensure_installed(client: &reqwest::Client, id: &str) -> Result<Installed, String> {
+    if id == MOBILEGLUES_RENDERER {
+        let Some(plugin) = crate::services::renderer_plugin::detect() else {
+            return Err(
+                "MobileGlues 插件未安装或签名校验失败；请安装官方 MobileGlues APK（https://github.com/MobileGL-Dev/MobileGlues）后重试"
+                    .to_string(),
+            );
+        };
+        return plugin_installed(plugin);
+    }
     let base = crate::settings::resolve_base_dir();
     let packages = fetch_packages(client).await.map_err(|e| {
         format!(
@@ -648,6 +738,83 @@ mod tests {
         assert_eq!(resolution_scale_value(100), "1");
         assert_eq!(resolution_scale_value(50), "0.5");
         assert_eq!(resolution_scale_value(25), "0.25");
+    }
+
+    #[test]
+    fn plugin_package_marks_plugin_and_replaces_manifest_entry() {
+        let plugin = plugin_package_from(crate::services::renderer_plugin::DetectedPlugin {
+            id: MOBILEGLUES_RENDERER.into(),
+            version: "2.0.1.1".into(),
+            lib_path: PathBuf::from("/data/app/mg/lib/arm64/libmobileglues.so"),
+        })
+        .expect("插件包应可构造");
+        assert!(plugin.plugin);
+        assert!(plugin.files.is_empty());
+        assert_eq!(
+            plugin.env.get("POJAV_RENDERER").map(String::as_str),
+            Some("opengles3")
+        );
+        assert_eq!(plugin.license.name, "LGPL-2.1");
+
+        let mut items = parse_manifest(SAMPLE).unwrap();
+        items.push(RendererPackage {
+            version: "0.0.1".into(),
+            ..plugin.clone()
+        });
+        merge_plugin_package(&mut items, Some(plugin));
+        let merged = items
+            .iter()
+            .find(|item| item.renderer == MOBILEGLUES_RENDERER)
+            .expect("插件条目应保留");
+        assert_eq!(merged.version, "2.0.1.1");
+        assert!(merged.plugin);
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item.renderer == MOBILEGLUES_RENDERER)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn plugin_installed_requires_existing_library() {
+        let missing = crate::services::renderer_plugin::DetectedPlugin {
+            id: MOBILEGLUES_RENDERER.into(),
+            version: "2.0.1.1".into(),
+            lib_path: std::env::temp_dir()
+                .join(format!("qomicex-mg-missing-{}", uuid::Uuid::new_v4()))
+                .join("libmobileglues.so"),
+        };
+        assert!(plugin_installed(missing).is_err());
+
+        let dir = std::env::temp_dir().join(format!("qomicex-mg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = dir.join("libmobileglues.so");
+        std::fs::write(&lib, b"").unwrap();
+        let installed = plugin_installed(crate::services::renderer_plugin::DetectedPlugin {
+            id: MOBILEGLUES_RENDERER.into(),
+            version: "2.0.1.1".into(),
+            lib_path: lib.clone(),
+        })
+        .expect("库存在时应返回安装结果");
+        assert_eq!(installed.lib_path, lib);
+        assert_eq!(installed.dir, dir);
+        assert_eq!(installed.version, "2.0.1.1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mobileglues_without_plugin_reports_install_hint() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::new();
+        let err = rt
+            .block_on(ensure_installed(&client, MOBILEGLUES_RENDERER))
+            .unwrap_err();
+        assert!(err.contains("MobileGlues 插件未安装"), "{err}");
     }
 
     #[test]
