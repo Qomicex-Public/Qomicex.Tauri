@@ -8,7 +8,7 @@
 
 **プラグインで拡張できる Minecraft ランチャー**
 
-インスタンス管理、リソースのダウンロード、ワールドプレビュー、マルチプレイに対応しています。Windows、macOS、Linux、Android で利用でき、GPLv3 で公開されています。
+インスタンス管理、リソースのダウンロード、ワールドプレビュー、マルチプレイに対応しています。Windows、macOS、Linux（LoongArch64 を含む）、FreeBSD、Android で利用でき、GPLv3 で公開されています。
 
 [![Stars](https://img.shields.io/github/stars/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=EAC54F)](https://github.com/Qomicex-Public/Qomicex.Tauri/)
 [![Release](https://img.shields.io/github/v/release/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=4CAF50)](https://github.com/Qomicex-Public/Qomicex.Tauri/releases)
@@ -29,7 +29,7 @@
 
 | 項目 | 内容 |
 |:---|:---|
-| 対応 OS | Windows、macOS、Linux（x64、ARM64）、Android（`arm64-v8a`、`armeabi-v7a`、`x86_64`） |
+| 対応 OS | Windows、macOS、Linux（x64、ARM64、LoongArch64）、FreeBSD（x64、ARM64）、Android（`arm64-v8a`、`armeabi-v7a`、`x86_64`） |
 | ローダー | Vanilla、Forge、NeoForge、Fabric、Quilt、LiteLoader、OptiFine、Cleanroom |
 | コンテンツ | Modrinth、CurseForge、FTB、Technic、MC百科 |
 | 言語 | 簡体字中国語、繁体字中国語、English、日本語、Русский |
@@ -152,6 +152,8 @@
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
 | **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`、`.deb`、`.rpm` |
+| **Linux (LoongArch64)** | `loongarch64` | Linux (loong64) | `.deb`、`.rpm` |
+| **FreeBSD** | `x64`, `ARM64` | FreeBSD 15.2+ | `.tar.gz` |
 | **Android** | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
 
 ---
@@ -163,6 +165,7 @@
 - 安定版とベータ版は別のチャンネルで公開され、設定から切り替えられます
 - ランチャーは自動で更新されます
 - Windows では WebView2 ランタイムが必要です（Windows 11 には同梱されています）
+- FreeBSD（x64/ARM64）は system 自動更新を使用し `updates.json` に記載されます。LoongArch64 は `.deb`/`.rpm` と system 自動更新 zip を提供します
 
 ---
 
@@ -183,7 +186,7 @@ pnpm exec tauri build  # パッケージ
 cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml
 ```
 
-Android ビルドも同じ pnpm/Tauri の手順を使い、Android SDK と NDK が必要です。必要な環境変数は `.github/workflows/android.yml` を参照してください。
+Android ビルドも同じ pnpm/Tauri の手順を使い、Android SDK と NDK が必要です。必要な環境変数は `.github/workflows/android.yml` を参照してください。FreeBSD と LoongArch64 は `.github/workflows/reusable-platform-build.yml` でクロスコンパイルされ、詳細は `docs/junsi-dev-docs/8-部署运维/构建部署.md` にあります。
 
 開発規約とディレクトリ構成は [AGENTS.md](AGENTS.md) と [CONTRIBUTING.md](CONTRIBUTING.md) に記載しています。
 

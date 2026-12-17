@@ -8,7 +8,7 @@
 
 **A Minecraft launcher with plugin support**
 
-Instance management, resource downloads, world previews and multiplayer. Available for Windows, macOS, Linux and Android, licensed under GPLv3.
+Instance management, resource downloads, world previews and multiplayer. Available for Windows, macOS, Linux (including LoongArch64), FreeBSD and Android, licensed under GPLv3.
 
 [![Stars](https://img.shields.io/github/stars/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=EAC54F)](https://github.com/Qomicex-Public/Qomicex.Tauri/)
 [![Release](https://img.shields.io/github/v/release/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=4CAF50)](https://github.com/Qomicex-Public/Qomicex.Tauri/releases)
@@ -29,7 +29,7 @@ Instance management, resource downloads, world previews and multiplayer. Availab
 
 | Item | Details |
 |:---|:---|
-| Platforms | Windows, macOS and Linux (x64, ARM64) and Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`) |
+| Platforms | Windows, macOS, Linux (x64, ARM64, LoongArch64), FreeBSD (x64, ARM64) and Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`) |
 | Loaders | Vanilla, Forge, NeoForge, Fabric, Quilt, LiteLoader, OptiFine, Cleanroom |
 | Content platforms | Modrinth, CurseForge, FTB, Technic, MCMod |
 | Languages | Simplified Chinese, Traditional Chinese, English, Japanese, Russian |
@@ -152,6 +152,8 @@ Save data can be viewed without starting the game.
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
 | **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`, `.deb`, `.rpm` |
+| **Linux (LoongArch64)** | `loongarch64` | Linux (loong64) | `.deb`, `.rpm` |
+| **FreeBSD** | `x64`, `ARM64` | FreeBSD 15.2+ | `.tar.gz` |
 | **Android** | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
 
 ---
@@ -163,6 +165,7 @@ Get the installer for your platform from the [download page](https://www.qomicex
 - Stable and beta releases are published on separate channels, switchable in settings
 - The launcher updates itself
 - Windows requires the WebView2 runtime, which is included with Windows 11
+- FreeBSD (x64/ARM64) uses the system updater and is listed in `updates.json`; LoongArch64 ships `.deb`/`.rpm` with the system updater zip
 
 ---
 
@@ -183,7 +186,7 @@ The backend can run separately; during development the frontend connects to `:50
 cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml
 ```
 
-Android builds use the same pnpm/Tauri workflow with the Android SDK and NDK installed; see `.github/workflows/android.yml` for the required environment variables.
+Android builds use the same pnpm/Tauri workflow with the Android SDK and NDK installed; see `.github/workflows/android.yml` for the required environment variables. FreeBSD and LoongArch64 are cross-compiled through `.github/workflows/reusable-platform-build.yml`; details are in `docs/junsi-dev-docs/8-部署运维/构建部署.md`.
 
 Development conventions and directory structure are described in [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 

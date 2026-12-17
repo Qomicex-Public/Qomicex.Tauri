@@ -8,7 +8,7 @@
 
 **支持插件扩展的 Minecraft 启动器**
 
-实例管理、资源下载、存档预览与多人联机。支持 Windows、macOS、Linux 与 Android，GPLv3 开源。
+实例管理、资源下载、存档预览与多人联机。支持 Windows、macOS、Linux（含 LoongArch64）、FreeBSD 与 Android，GPLv3 开源。
 
 [![Stars](https://img.shields.io/github/stars/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=EAC54F)](https://github.com/Qomicex-Public/Qomicex.Tauri/)
 [![Release](https://img.shields.io/github/v/release/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=4CAF50)](https://github.com/Qomicex-Public/Qomicex.Tauri/releases)
@@ -29,7 +29,7 @@
 
 | 项目 | 说明 |
 |:---|:---|
-| 平台 | Windows、macOS、Linux（x64、ARM64）及 Android（`arm64-v8a`、`armeabi-v7a`、`x86_64`） |
+| 平台 | Windows、macOS、Linux（x64、ARM64、LoongArch64）、FreeBSD（x64、ARM64）及 Android（`arm64-v8a`、`armeabi-v7a`、`x86_64`） |
 | 加载器 | 原版、Forge、NeoForge、Fabric、Quilt、LiteLoader、OptiFine、Cleanroom |
 | 资源平台 | Modrinth、CurseForge、FTB、Technic、MC百科 |
 | 语言 | 简体中文、繁體中文、English、日本語、Русский |
@@ -152,6 +152,8 @@
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
 | **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`、`.deb`、`.rpm` |
+| **Linux（LoongArch64）** | `loongarch64` | Linux（loong64） | `.deb`、`.rpm` |
+| **FreeBSD** | `x64`, `ARM64` | FreeBSD 15.2+ | `.tar.gz` |
 | **Android** | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
 
 ---
@@ -163,6 +165,7 @@
 - 正式版与测试版分通道发布，可在设置中切换
 - 启动器支持自动更新
 - Windows 需要 WebView2 运行时，Windows 11 已内置
+- FreeBSD（x64/ARM64）使用 system 自更新并写入 `updates.json`；LoongArch64 提供 `.deb`/`.rpm` 与 system 自更新 zip
 
 ---
 
@@ -183,7 +186,7 @@ pnpm exec tauri build  # 打包
 cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml
 ```
 
-Android 构建沿用同一套 pnpm/Tauri 流程，需要安装 Android SDK 与 NDK；所需环境变量见 `.github/workflows/android.yml`。
+Android 构建沿用同一套 pnpm/Tauri 流程，需要安装 Android SDK 与 NDK；所需环境变量见 `.github/workflows/android.yml`。FreeBSD 与 LoongArch64 由 `.github/workflows/reusable-platform-build.yml` 交叉编译，细节见 `docs/junsi-dev-docs/8-部署运维/构建部署.md`。
 
 开发约定与目录结构见 [AGENTS.md](AGENTS.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
