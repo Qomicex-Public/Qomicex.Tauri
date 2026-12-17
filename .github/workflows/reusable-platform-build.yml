@@ -342,6 +342,18 @@ jobs:
           if ((Get-Item "src-tauri/binaries/updater.exe").Length -lt 100000) { throw "updater.exe 疑似占位文件" }
           Write-Output "staged backend bytes: $staged"
 
+      - name: Prepare and patch netdev (FreeBSD arm64)
+        if: matrix.id == 'freebsd-arm64'
+        shell: bash
+        env:
+          PROTOC: ${{ steps.connector.outputs.protoc-path }}
+          VC_LTL: ""
+          YY_THUNKS: ""
+        run: |
+          cargo fetch --manifest-path src-backend/qomicex-backend/Cargo.toml
+          cargo fetch --manifest-path src-tauri/Cargo.toml
+          bash scripts/ci/patch-netdev-freebsd-arm64.sh
+
       - name: Build Rust backend (Unix)
         if: matrix.kind != 'windows' && matrix.kind != 'android'
         shell: bash
