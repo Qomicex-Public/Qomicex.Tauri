@@ -326,7 +326,9 @@ fn install_hook(java_home: &str, exit_file: &str) -> Result<usize, String> {
     // 同步预加载 libjvm 并立即修补，避免 JVM 初始化/参数解析失败时退出码丢失。
     let jvm_path = format!("{java_home}/lib/server/libjvm.so");
     let jvm_c = CString::new(jvm_path.as_bytes()).map_err(|e| e.to_string())?;
-    let jvm_handle = unsafe { libc::dlopen(jvm_c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    // libjli 的 JLI_Launch 通过 dlsym(RTLD_DEFAULT, "JVM_FindClassFromBootLoader") 取 libjvm 符号，
+    // 必须以 RTLD_GLOBAL 预加载，RTLD_LOCAL 不会暴露到全局作用域。
+    let jvm_handle = unsafe { libc::dlopen(jvm_c.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
     if jvm_handle.is_null() {
         return fail(format!(
             "dlopen libjvm failed: {}",

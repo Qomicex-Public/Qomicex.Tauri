@@ -193,7 +193,7 @@ Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥�
 
 - Android `RendererPlugins.kt` 按包名白名单 `com.fcl.plugin.mobileglues` 查询已安装插件，校验 APK 签名证书 SHA-256 为官方摘要 `324f4efaff81632373dec9bc714a904b64740249410b551b61805340e42ff5d5` 后返回 `versionName` 与 `nativeLibraryDir/libmobileglues.so`；`AndroidManifest.xml` 增加对应 `<queries>` 包可见性声明。
 - 后端 `services/renderer_plugin.rs` 经 JNI 调用 Kotlin 检测；`services/renderers.rs` 的 `list` 追加（同名覆盖）`mobileglues` 条目并标记 `plugin: true`，`ensure_installed("mobileglues")` 直接返回插件库路径，不请求远程清单也不下载；未安装、签名不符或库缺失返回可读错误。
-- 平台层 `Qomicex.Platform` 的 `apply_renderer_env` 增加 `mobileglues` 分支写入官方插件 pojavEnv：`POJAV_RENDERER=opengles3`、`POJAVEXEC_EGL=libmobileglues.so`、`LIBGL_EGL=libmobileglues.so`、`LIBGL_ES=3`、`MG_COUNT_LAUNCH=1`；`LD_LIBRARY_PATH` 经 `libname` 父目录自动包含插件 `nativeLibraryDir`。
+- 平台层 `Qomicex.Platform` 的 `apply_renderer_env` 增加 `mobileglues` 分支写入官方插件 pojavEnv：`POJAV_RENDERER=opengles3`、`FORCE_VSYNC=false`、`POJAVEXEC_EGL=libmobileglues.so`、`LIBGL_EGL=libmobileglues.so`、`LIBGL_ES=3`、`MG_COUNT_LAUNCH=1`；`FORCE_VSYNC` 为 `libpojavexec` 的 `pojavInitOpenGL` 所必需（缺失会空指针崩溃）；`LD_LIBRARY_PATH` 经 `libname` 父目录自动包含插件 `nativeLibraryDir`。
 - 前端设置页、实例设置页与初始化向导的渲染器选项显示 `MobileGlues (MG)`，向导把 `plugin: true` 条目视为已安装，不再要求下载。
 - 已知边界：渲染器列表在页面挂载时拉取，安装或卸载 MobileGlues 后需重新打开页面或重启启动器；当前仅完成单测与浏览器 UI 验证，真机启动验证待补。
 

@@ -239,6 +239,7 @@ fn mobileglues_env() -> BTreeMap<String, String> {
     [
         ("LIBGL_ES", "3"),
         ("POJAV_RENDERER", "opengles3"),
+        ("FORCE_VSYNC", "false"),
         ("POJAVEXEC_EGL", "libmobileglues.so"),
         ("LIBGL_EGL", "libmobileglues.so"),
         ("MG_COUNT_LAUNCH", "1"),
