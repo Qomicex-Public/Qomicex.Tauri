@@ -26,7 +26,6 @@ tauri-plugin-process = "2"
 # single-instance 负责「已有实例在跑时把新进程的 argv 转交过去」——两者必须配合：
 # Windows/Linux 上深链是「新进程带 URL 参数启动」，没有单实例就只会多开一个窗口。
 tauri-plugin-deep-link = "2"
-tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # 原生文件/目录选择由平台层提供（桌面 rfd，Android SAF），主仓不再直接依赖 rfd。
 qomicex-platform = { git = "https://github.com/Qomicex-Public/Qomicex.Platform", rev = "6c60ca35173ed88b666ad50c30882ed814ea8c4b" }
 serde = { version = "1", features = ["derive"] }
@@ -37,6 +36,11 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 semver = "1"
 base64 = "0.22"
+
+# tauri-plugin-single-instance 仅支持 Windows/macOS/Linux；FreeBSD 暂无
+# platform_impl，跳过注册以保持可构建（FreeBSD 上单实例/热路径深链转发不可用）。
+[target.'cfg(all(not(target_os = "android"), not(target_os = "ios"), not(target_os = "freebsd")))'.dependencies]
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 # WASM 插件网关的运行时。移动端不编译插件网关（#479 才做），不引入 wasmtime；
 # loongarch64 上不可用，见下方 target 段的说明。

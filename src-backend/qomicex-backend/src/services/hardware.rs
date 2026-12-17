@@ -87,6 +87,10 @@ fn set_priority(pid: i32, level: &'static str) {
             return;
         }
         let nice = if level == "below_normal" { 10 } else { 0 };
+        // FreeBSD 的 setpriority 第二参数是 c_int；Linux/macOS 是 id_t。
+        #[cfg(target_os = "freebsd")]
+        let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::c_int, nice) };
+        #[cfg(not(target_os = "freebsd"))]
         let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, nice) };
         if rc != 0 {
             tracing::warn!(pid, level, "设置游戏进程优先级失败");

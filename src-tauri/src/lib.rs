@@ -376,7 +376,7 @@ pub fn run() {
     // CDP 端口暴露给 `qomicex debug` / Playwright（ADR-063）。CDP 端口在进程启动时
     // 由环境变量决定，无法转交给已在跑的实例——若被单实例吞掉，第二次调试会静默
     // 拿不到端口。故调试模式退化为「无单实例」，与本次改动之前的行为一致。
-    #[cfg(desktop)]
+    #[cfg(all(desktop, not(target_os = "freebsd")))]
     if debug_port.is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             deep_link::handle_second_instance(app, &argv)
