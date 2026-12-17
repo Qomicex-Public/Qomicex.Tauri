@@ -514,6 +514,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           ARCH: ${{ matrix.arch }}
           TARGET: ${{ matrix.target }}
+          BIN: ${{ github.workspace }}/src-tauri/target/${{ matrix.target }}/release/qomicex-launcher
           OUT_DIR: ${{ github.workspace }}/dist-freebsd-${{ matrix.arch }}
           SELF_UPDATE_OUT: ${{ github.workspace }}
         run: bash scripts/package-freebsd.sh

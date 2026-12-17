@@ -40,6 +40,14 @@ esac
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 log() { printf '>>> %s\n' "$*"; }
 
+if [ ! -f "$BIN" ]; then
+  # 直接 cargo build 的产物名是包名 qomicex-launcher；tauri build 会按
+  # mainBinaryName 产出 "Qomicex Launcher"，两种布局都接受。
+  ALT_BIN="$(dirname "$BIN")/qomicex-launcher"
+  if [ -f "$ALT_BIN" ]; then
+    BIN="$ALT_BIN"
+  fi
+fi
 [ -f "$BIN" ] || die "找不到可执行文件: $BIN"
 command -v readelf >/dev/null || die "缺少 readelf（binutils）"
 readelf -h "$BIN" | grep -q 'Machine:.*'"$EXPECT_MACHINE" \
