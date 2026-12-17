@@ -151,10 +151,11 @@
 |:---|:---|:---|:---|
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
-| **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`, `.deb`, `.rpm` |
-| **Linux (LoongArch64)** | `loongarch64` | Linux (loong64) | `.deb`, `.rpm` |
-| **FreeBSD** | `x64`, `ARM64` | FreeBSD 15.2+ | `.tar.gz` |
-| **Android** | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
+| **Linux** | `x64`, `ARM64`, `LoongArch64` (experimental) | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`, `.deb`, `.rpm` |
+| **FreeBSD** (experimental) | `x64`, `ARM64` | FreeBSD 15.2+ | `.tar.gz` |
+| **Android** (experimental) | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
+
+> **Экспериментальные платформы**: FreeBSD, Android и Linux LoongArch64 поддерживаются в экспериментальном режиме; они могут работать нестабильно, находятся в процессе тестирования и доработки, могут быть исключены, и одинаковый опыт и стабильность с официально поддерживаемыми платформами не гарантируются.
 
 ---
 
