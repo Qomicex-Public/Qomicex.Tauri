@@ -8,7 +8,7 @@
 
 **Minecraft-лаунчер с поддержкой плагинов**
 
-Управление инстансами, загрузка ресурсов, просмотр миров и мультиплеер. Работает на Windows, macOS и Linux, распространяется под GPLv3.
+Управление инстансами, загрузка ресурсов, просмотр миров и мультиплеер. Работает на Windows, macOS, Linux (включая LoongArch64), FreeBSD и Android, распространяется под GPLv3.
 
 [![Stars](https://img.shields.io/github/stars/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=EAC54F)](https://github.com/Qomicex-Public/Qomicex.Tauri/)
 [![Release](https://img.shields.io/github/v/release/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=4CAF50)](https://github.com/Qomicex-Public/Qomicex.Tauri/releases)
@@ -29,7 +29,7 @@
 
 | Параметр | Описание |
 |:---|:---|
-| Платформы | Windows, macOS, Linux, сборки для x64 и ARM64 |
+| Платформы | Windows, macOS, Linux (x64, ARM64, LoongArch64), FreeBSD (x64, ARM64) и Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`) |
 | Загрузчики | Vanilla, Forge, NeoForge, Fabric, Quilt, LiteLoader, OptiFine, Cleanroom |
 | Источники контента | Modrinth, CurseForge, FTB, Technic, MC百科 |
 | Языки | упрощённый и традиционный китайский, English, 日本語, русский |
@@ -68,6 +68,14 @@
 - Поддерживаются группы инстансов, свои иконки, импорт и экспорт
 - Поддерживаются аккаунты Microsoft, LittleSkin и офлайн-аккаунты
 - Перед запуском проверяется наличие Java, при отсутствии предлагается загрузка
+
+### Android
+
+- APK для Android 7.0+ (`arm64-v8a`, `armeabi-v7a`, `x86_64`)
+- Встроенный рендерер NG-GL4ES; глобальные и инстансные настройки рендерера, масштаба разрешения и ограничения FPS
+- Обнаружение установленного официального плагина MobileGlues APK и выбор его в качестве рендерера
+- Сенсорный оверлей в игре: виртуальный контроллер, плавающее меню, геймпад и гироскоп, HUD производительности и быстрый ввод
+- Приватные и публичные игровые каталоги, встроенный файловый менеджер и APK-самообновление
 
 ### Ресурсы и загрузки
 
@@ -143,7 +151,11 @@
 |:---|:---|:---|:---|
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
-| **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`, `.deb`, `.rpm` |
+| **Linux** | `x64`, `ARM64`, `LoongArch64` (experimental) | Ubuntu 20.04+ / glibc 2.28+ | `x64`/`ARM64`: `.AppImage`, `.deb`, `.rpm`; `LoongArch64`: `.deb`, `.rpm` |
+| **FreeBSD** (experimental) | `x64`, `ARM64` | FreeBSD 15.2+ | `.tar.gz` |
+| **Android** (experimental) | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
+
+> **Экспериментальные платформы**: FreeBSD, Android и Linux LoongArch64 поддерживаются в экспериментальном режиме; они могут работать нестабильно, находятся в процессе тестирования и доработки, могут быть исключены, и одинаковый опыт и стабильность с официально поддерживаемыми платформами не гарантируются.
 
 ---
 
@@ -154,6 +166,7 @@
 - Стабильные и тестовые версии публикуются в разных каналах, переключение в настройках
 - Лаунчер обновляется автоматически
 - В Windows требуется среда WebView2, в Windows 11 она уже есть
+- Для FreeBSD (x64/ARM64) используется system-обновление и запись в `updates.json`; для LoongArch64 доступны `.deb`/`.rpm` и system-архив обновления
 
 ---
 
@@ -173,6 +186,8 @@ pnpm exec tauri build  # сборка пакета
 ```bash
 cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml
 ```
+
+Сборка для Android использует тот же процесс pnpm/Tauri и требует Android SDK и NDK; необходимые переменные окружения см. в `.github/workflows/android.yml`. FreeBSD и LoongArch64 кросс-компилируются через `.github/workflows/reusable-platform-build.yml`; подробности — в `docs/junsi-dev-docs/8-部署运维/构建部署.md`.
 
 Соглашения разработки и структура каталогов описаны в [AGENTS.md](AGENTS.md) и [CONTRIBUTING.md](CONTRIBUTING.md).
 

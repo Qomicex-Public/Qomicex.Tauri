@@ -74,7 +74,7 @@ import { LegalDialog } from '../components/LegalDialog.tsx'
 import { PrivacyDialog } from '../components/PrivacyDialog.tsx'
 import { fetchSponsors, type Sponsor } from '../api/sponsors.ts'
 import { resolveIsAndroid, IS_ANDROID_BUILD } from '../lib/platform.ts'
-import { listRenderers, readInstalledRenderer, saveInstalledRenderer } from '../api/renderers.ts'
+import { listRenderers, readInstalledRenderer, rendererLabel, saveInstalledRenderer } from '../api/renderers.ts'
 import type { InstalledRenderer } from '../api/renderers.ts'
 
 const CATEGORIES = [
@@ -391,23 +391,31 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
       .then((list) => {
         if (cancelled) return
         const local = readInstalledRenderer()
-        if (!local) {
-          setInstalledRenderer(null)
-          return
+        const selectedId = getSettings().androidRenderer || 'ng-gl4es'
+        const plugin = list.find((p) => p.plugin && p.renderer === selectedId)
+        let next: InstalledRenderer | null = null
+        if (plugin) {
+          next = {
+            renderer: plugin.renderer,
+            version: plugin.version,
+            abi: plugin.abi,
+            license: plugin.license,
+          }
+        } else if (local) {
+          const pkg = list.find((p) => p.renderer === local.renderer)
+          if (pkg) {
+            next = {
+              ...local,
+              version: pkg.version,
+              abi: pkg.abi,
+              license: pkg.license,
+            }
+          } else if (local.renderer !== 'mobileglues') {
+            next = local
+          }
         }
-        const pkg = list.find((p) => p.renderer === local.renderer)
-        if (!pkg) {
-          setInstalledRenderer(local)
-          return
-        }
-        const updated: InstalledRenderer = {
-          ...local,
-          version: pkg.version,
-          abi: pkg.abi,
-          license: pkg.license,
-        }
-        saveInstalledRenderer(updated)
-        setInstalledRenderer(updated)
+        if (next) saveInstalledRenderer(next)
+        setInstalledRenderer(next)
       })
       .catch(() => {})
       .finally(() => {
@@ -1756,7 +1764,7 @@ export default function Settings() {
                       className="w-48"
                     >
                       {androidRendererChoices.map((id) => (
-                        <SelectOption key={id} value={id}>{id}</SelectOption>
+                        <SelectOption key={id} value={id}>{rendererLabel(id)}</SelectOption>
                       ))}
                     </Select>
                   }

@@ -8,7 +8,7 @@
 
 **支持插件扩展的 Minecraft 启动器**
 
-实例管理、资源下载、存档预览与多人联机。支持 Windows、macOS 与 Linux，GPLv3 开源。
+实例管理、资源下载、存档预览与多人联机。支持 Windows、macOS、Linux（含 LoongArch64）、FreeBSD 与 Android，GPLv3 开源。
 
 [![Stars](https://img.shields.io/github/stars/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=EAC54F)](https://github.com/Qomicex-Public/Qomicex.Tauri/)
 [![Release](https://img.shields.io/github/v/release/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=4CAF50)](https://github.com/Qomicex-Public/Qomicex.Tauri/releases)
@@ -29,7 +29,7 @@
 
 | 项目 | 说明 |
 |:---|:---|
-| 平台 | Windows、macOS、Linux，提供 x64 与 ARM64 版本 |
+| 平台 | Windows、macOS、Linux（x64、ARM64、LoongArch64）、FreeBSD（x64、ARM64）及 Android（`arm64-v8a`、`armeabi-v7a`、`x86_64`） |
 | 加载器 | 原版、Forge、NeoForge、Fabric、Quilt、LiteLoader、OptiFine、Cleanroom |
 | 资源平台 | Modrinth、CurseForge、FTB、Technic、MC百科 |
 | 语言 | 简体中文、繁體中文、English、日本語、Русский |
@@ -68,6 +68,14 @@
 - 支持实例分组、自定义图标与导入导出
 - 支持 Microsoft 账户、LittleSkin 与离线账户
 - 启动前检查 Java 运行环境，缺失时可下载
+
+### Android
+
+- 支持 Android 7.0+（`arm64-v8a`、`armeabi-v7a`、`x86_64`）的 APK 构建
+- 内置 NG-GL4ES 渲染器，支持全局与实例级渲染器、分辨率缩放与帧率上限设置
+- 检测已安装的官方 MobileGlues 插件 APK，并作为可选渲染器显示
+- 游戏内触摸覆盖层：虚拟控制器、悬浮菜单、手柄与陀螺仪支持、性能浮层与快捷输入
+- 支持私有与公有游戏目录、应用内文件浏览与 APK 自更新
 
 ### 资源与下载
 
@@ -143,7 +151,11 @@
 |:---|:---|:---|:---|
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
-| **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`、`.deb`、`.rpm` |
+| **Linux** | `x64`, `ARM64`, `LoongArch64`（experimental） | Ubuntu 20.04+ / glibc 2.28+ | `x64`/`ARM64`：`.AppImage`、`.deb`、`.rpm`；`LoongArch64`：`.deb`、`.rpm` |
+| **FreeBSD**（experimental） | `x64`, `ARM64` | FreeBSD 15.2+ | `.tar.gz` |
+| **Android**（experimental） | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
+
+> **实验性平台说明**：FreeBSD、Android 与 Linux LoongArch64 属于实验性支持，可能不稳定、仍在测试迭代中且可能被废弃，不保证提供与正式支持平台相同的体验与稳定性。
 
 ---
 
@@ -154,6 +166,7 @@
 - 正式版与测试版分通道发布，可在设置中切换
 - 启动器支持自动更新
 - Windows 需要 WebView2 运行时，Windows 11 已内置
+- FreeBSD（x64/ARM64）使用 system 自更新并写入 `updates.json`；LoongArch64 提供 `.deb`/`.rpm` 与 system 自更新 zip
 
 ---
 
@@ -173,6 +186,8 @@ pnpm exec tauri build  # 打包
 ```bash
 cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml
 ```
+
+Android 构建沿用同一套 pnpm/Tauri 流程，需要安装 Android SDK 与 NDK；所需环境变量见 `.github/workflows/android.yml`。FreeBSD 与 LoongArch64 由 `.github/workflows/reusable-platform-build.yml` 交叉编译，细节见 `docs/junsi-dev-docs/8-部署运维/构建部署.md`。
 
 开发约定与目录结构见 [AGENTS.md](AGENTS.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

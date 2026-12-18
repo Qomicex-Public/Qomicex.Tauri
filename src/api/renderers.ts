@@ -22,6 +22,11 @@ export interface RendererPackage {
   files: RendererFile[]
   env: Record<string, string>
   license: RendererLicense
+  plugin?: boolean
+}
+
+export function rendererLabel(id: string): string {
+  return id === 'mobileglues' ? 'MobileGlues (MG)' : id
 }
 
 export interface RendererInstallResult {

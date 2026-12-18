@@ -8,7 +8,7 @@
 
 **A Minecraft launcher with plugin support**
 
-Instance management, resource downloads, world previews and multiplayer. Available for Windows, macOS and Linux, licensed under GPLv3.
+Instance management, resource downloads, world previews and multiplayer. Available for Windows, macOS, Linux (including LoongArch64), FreeBSD and Android, licensed under GPLv3.
 
 [![Stars](https://img.shields.io/github/stars/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=EAC54F)](https://github.com/Qomicex-Public/Qomicex.Tauri/)
 [![Release](https://img.shields.io/github/v/release/Qomicex-Public/Qomicex.Tauri?style=for-the-badge&logo=github&labelColor=282C34&color=4CAF50)](https://github.com/Qomicex-Public/Qomicex.Tauri/releases)
@@ -29,7 +29,7 @@ Instance management, resource downloads, world previews and multiplayer. Availab
 
 | Item | Details |
 |:---|:---|
-| Platforms | Windows, macOS and Linux, with x64 and ARM64 builds |
+| Platforms | Windows, macOS, Linux (x64, ARM64, LoongArch64), FreeBSD (x64, ARM64) and Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`) |
 | Loaders | Vanilla, Forge, NeoForge, Fabric, Quilt, LiteLoader, OptiFine, Cleanroom |
 | Content platforms | Modrinth, CurseForge, FTB, Technic, MCMod |
 | Languages | Simplified Chinese, Traditional Chinese, English, Japanese, Russian |
@@ -68,6 +68,14 @@ Save data can be viewed without starting the game.
 - Instances can be grouped, given custom icons, imported and exported
 - Supports Microsoft accounts, LittleSkin and offline accounts
 - Checks the Java runtime before launch and offers to download a missing version
+
+### Android
+
+- APK builds for Android 7.0+ (`arm64-v8a`, `armeabi-v7a`, `x86_64`)
+- Built-in NG-GL4ES renderer, with global and per-instance renderer, resolution scale and frame rate cap settings
+- Detects an installed official MobileGlues plugin APK and exposes it as a selectable renderer
+- In-game touch overlay: virtual controller, floating menu, gamepad and gyroscope support, performance HUD and quick input
+- Private and public game directories, in-app file browser and APK self-update
 
 ### Resources and downloads
 
@@ -143,7 +151,11 @@ Save data can be viewed without starting the game.
 |:---|:---|:---|:---|
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
-| **Linux** | `x64`, `ARM64` | Ubuntu 20.04+ / glibc 2.28+ | `.AppImage`, `.deb`, `.rpm` |
+| **Linux** | `x64`, `ARM64`, `LoongArch64` (experimental) | Ubuntu 20.04+ / glibc 2.28+ | `x64`/`ARM64`: `.AppImage`, `.deb`, `.rpm`; `LoongArch64`: `.deb`, `.rpm` |
+| **FreeBSD** (experimental) | `x64`, `ARM64` | FreeBSD 15.2+ | `.tar.gz` |
+| **Android** (experimental) | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
+
+> **Experimental platforms**: FreeBSD, Android and Linux LoongArch64 are experimental; they may be unstable, are still under testing and iteration, may be deprecated, and are not guaranteed to provide the same experience or stability as officially supported platforms.
 
 ---
 
@@ -154,6 +166,7 @@ Get the installer for your platform from the [download page](https://www.qomicex
 - Stable and beta releases are published on separate channels, switchable in settings
 - The launcher updates itself
 - Windows requires the WebView2 runtime, which is included with Windows 11
+- FreeBSD (x64/ARM64) uses the system updater and is listed in `updates.json`; LoongArch64 ships `.deb`/`.rpm` with the system updater zip
 
 ---
 
@@ -173,6 +186,8 @@ The backend can run separately; during development the frontend connects to `:50
 ```bash
 cargo run --manifest-path src-backend/qomicex-backend/Cargo.toml
 ```
+
+Android builds use the same pnpm/Tauri workflow with the Android SDK and NDK installed; see `.github/workflows/android.yml` for the required environment variables. FreeBSD and LoongArch64 are cross-compiled through `.github/workflows/reusable-platform-build.yml`; details are in `docs/junsi-dev-docs/8-部署运维/构建部署.md`.
 
 Development conventions and directory structure are described in [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 

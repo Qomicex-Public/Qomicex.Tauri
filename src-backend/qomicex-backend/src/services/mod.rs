@@ -44,6 +44,7 @@ pub mod plugin_signature;
 pub mod plugin_store;
 pub mod pojavexec;
 pub mod region;
+pub mod renderer_plugin;
 pub mod renderers;
 pub mod resource_favorite;
 pub mod resource_favorite_folder;
