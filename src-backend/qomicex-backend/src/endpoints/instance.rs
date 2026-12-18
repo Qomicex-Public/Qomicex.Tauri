@@ -444,6 +444,7 @@ const SYNC_SCAN_MAX_BYTES: usize = 64 * 1024 * 1024;
 pub fn router() -> Router<SharedState> {
     Router::new()
         .route("/instance", get(list_instances).post(create_instance))
+        .route("/instance/running", get(list_running_instances))
         .route("/instance/default", get(get_default))
         .route("/instance/loaders", get(list_loaders))
         .route(
@@ -507,6 +508,40 @@ fn enrich_instance_icon(inst: &mut GameInstance) {
             inst.icon_data = Some(data);
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunningInstanceDto {
+    instance_id: String,
+    name: String,
+    started_at: i64,
+    process_id: i32,
+}
+
+/// GET /instance/running: 当前运行中的实例（供前端退出警告/恢复后接管与计时使用）。
+async fn list_running_instances(
+    State(state): State<SharedState>,
+) -> ApiResult<Json<Vec<RunningInstanceDto>>> {
+    let items = state
+        .launch_tracker
+        .running_states()
+        .into_iter()
+        .map(|(id, ps)| {
+            let name = state
+                .instance
+                .get_by_id(&id)
+                .map(|i| i.name)
+                .unwrap_or_else(|| id.clone());
+            RunningInstanceDto {
+                instance_id: id,
+                name,
+                started_at: ps.started_at.timestamp_millis(),
+                process_id: ps.process_id,
+            }
+        })
+        .collect();
+    Ok(Json(items))
 }
 
 /// GET /instance: list all instances.

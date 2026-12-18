@@ -18,6 +18,7 @@ import { useI18n } from '../i18n/index.tsx'
 import { hookable } from '../plugins/hookable.ts'
 import { useRunningStore } from '../stores/runningStore.ts'
 import type { LaunchResult, LaunchProgress, CrashDialogState, JavaRuntime } from '../types/index.ts'
+import { getRunningInstances } from '../api/instance.ts'
 
 export interface JavaCheckInfo {
   path?: string | null
@@ -38,6 +39,7 @@ interface RunningStateValue {
 interface RunningActionsValue {
   launchInstance: (id: string, name: string, javaInfo?: JavaCheckInfo, quickJoin?: LaunchInstanceOptions) => Promise<LaunchResult>
   watchInstance: (id: string, name: string) => void
+  resumeRunningInstances: () => Promise<boolean>
   cancelLaunch: (id?: string) => Promise<void>
   killInstance: (id: string) => Promise<void>
   setNotifyImpl: (fn: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void) => void
@@ -142,7 +144,8 @@ export function RunningProvider({ children }: { children: ReactNode }) {
 
   /** 轮询启动进度直到终态（running 注册进运行列表 / failed/crashed 弹窗 / completed 移除）。
    * 供 launchInstance（启动后）与 watchInstance（联机房主由后端代启，仅监听）复用。 */
-  const startPoll = useCallback((id: string, name: string) => {
+  const startPoll = useCallback((id: string, name: string, startedAt?: number) => {
+    if (activePolls.current.has(id) || pollRefs.current.has(id)) return
     activePolls.current.add(id)
     const poll = async () => {
       if (!activePolls.current.has(id)) return
@@ -188,7 +191,7 @@ export function RunningProvider({ children }: { children: ReactNode }) {
           if (!useRunningStore.getState().instances.some(r => r.instanceId === id)) {
             notifyRef.current?.(tRef.current('running.gameStarted'), 'success')
           }
-          upsertRunning({ instanceId: id, name, startedAt: Date.now(), stage: 'running', processId: p.processId })
+          upsertRunning({ instanceId: id, name, startedAt: startedAt ?? Date.now(), stage: 'running', processId: p.processId })
           // 资源监控链只能有一条：每 5s 无条件重启会累积无人回收的计时器
           if (p.processId && !resourcePollRefs.current.has(id)) {
             startResourcePoll(id, p.processId)
@@ -210,9 +213,48 @@ export function RunningProvider({ children }: { children: ReactNode }) {
   }, [clearInstancePoll, removeRunning, startResourcePoll, upsertRunning])
 
   /** 监听一个由后端代启（联机 host/instance）的实例，进入运行列表并跟踪终态。 */
-  const watchInstance = useCallback((id: string, name: string) => {
-    startPoll(id, name)
+  const watchInstance = useCallback((id: string, name: string, startedAt?: number) => {
+    startPoll(id, name, startedAt)
   }, [startPoll])
+
+  /**
+   * 恢复仍在运行的实例（轻量模式重建窗口后）：从后端 launch_tracker 取回启动时间与 PID，
+   * 重新接回运行轮询/资源监控；返回 false 表示查询失败（调用方不应视为「无运行实例」）。
+   */
+  const resumeRunningInstances = useCallback(async (): Promise<boolean> => {
+    // 有界重试：列表请求偶发失败不应让本次会话永久丢失运行卡片（重试耗尽返回 false 由调用方推迟自动安装）。
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const live = await getRunningInstances()
+        for (const inst of live) {
+          const existing = useRunningStore.getState().instances.find(r => r.instanceId === inst.instanceId)
+          if (!existing) {
+            useRunningStore.getState().upsert({
+              instanceId: inst.instanceId,
+              name: inst.name || inst.instanceId,
+              startedAt: inst.startedAt || Date.now(),
+              stage: 'running',
+              processId: inst.processId ?? null,
+            })
+          }
+          if (!activePolls.current.has(inst.instanceId)) {
+            startPoll(inst.instanceId, inst.name || inst.instanceId, inst.startedAt || undefined)
+          }
+          if (inst.processId && !resourcePollRefs.current.has(inst.instanceId)) {
+            startResourcePoll(inst.instanceId, inst.processId)
+          }
+        }
+        return true
+      } catch (e) {
+        if (attempt === 2) {
+          logWarn('running.resume.failed', e)
+          return false
+        }
+        await new Promise(r => setTimeout(r, 1000))
+      }
+    }
+    return false
+  }, [startPoll, startResourcePoll])
 
   function detectPlatform(): string {
     const ua = navigator.userAgent
@@ -481,12 +523,13 @@ export function RunningProvider({ children }: { children: ReactNode }) {
   const actionsValue = useMemo<RunningActionsValue>(() => ({
     launchInstance,
     watchInstance,
+    resumeRunningInstances,
     cancelLaunch,
     killInstance,
     setNotifyImpl,
     clearCrashDialog,
     showLaunchError,
-  }), [launchInstance, watchInstance, cancelLaunch, killInstance, setNotifyImpl, clearCrashDialog, showLaunchError])
+  }), [launchInstance, watchInstance, resumeRunningInstances, cancelLaunch, killInstance, setNotifyImpl, clearCrashDialog, showLaunchError])
 
   return (
     <RunningActionsCtx.Provider value={actionsValue}>
