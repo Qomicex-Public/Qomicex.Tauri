@@ -71,6 +71,8 @@ tar = "0.4"
 flate2 = "1"
 # Android JRE（Libraries 分发）是 .tar.xz；纯 Rust 避免 liblzma 交叉编译。
 lzma-rs = "0.3"
+# FreeBSD pkg 仓库元数据与 .pkg 包为 zstd tar（Cargo.lock 已有该 crate）。
+zstd = "0.14"
 lz4_flex = "0.14"
 
 md-5 = "0.10"

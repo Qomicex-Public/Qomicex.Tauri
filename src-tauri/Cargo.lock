@@ -6146,6 +6146,7 @@ dependencies = [
  "windows-sys 0.52.0",
  "winreg 0.52.0",
  "zip",
+ "zstd 0.14.5",
 ]
 
 [[package]]
