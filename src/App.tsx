@@ -141,8 +141,10 @@ function AppContent() {
   const { closeWithGuard, dialog: closeDialog, Provider } = useCloseGuard()
   const { alert, notify } = useMessageBox()
   const { t, lang } = useI18n()
-  const { crashDialogState } = useRunningState()
+  const { crashDialogState, launchingCount } = useRunningState()
   const { clearCrashDialog, resumeRunningInstances } = useRunningActions()
+  const launchingCountRef = useRef(0)
+  launchingCountRef.current = launchingCount
   /** 正在运行的实例：自动安装前据此推迟，避免把用户正在玩的游戏连启动器一起关掉 */
   const runningInstances = useRunningInstances()
   const javaChecked = useRef(false)
@@ -377,7 +379,8 @@ function AppContent() {
       // 等待运行实例恢复完成后再判定，避免慢查询/失败被当成「没有运行实例」而重启关掉游戏。
       const resumed = runningResumePromiseRef.current ? await runningResumePromiseRef.current : true
       const runningNow = useRunningStore.getState().instances.length
-      if (runningNow > 0 || !resumed) {
+      const launchingNow = launchingCountRef.current
+      if (runningNow > 0 || launchingNow > 0 || !resumed) {
         // 推迟到下次启动；但要把已下好的包在本次会话里恢复成可点击的 Toast，
         // 否则它完全不可见，用户既不知道已就绪也无法现在装。
         const generation = getUpdaterRecoveryGeneration()

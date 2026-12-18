@@ -525,6 +525,7 @@ struct RunningInstanceDto {
 async fn list_running_instances(
     State(state): State<SharedState>,
 ) -> ApiResult<Json<Vec<RunningInstanceDto>>> {
+    let snapshot = state.launch_tracker.resume_snapshot();
     let name_of = |id: &str| {
         state
             .instance
@@ -532,9 +533,8 @@ async fn list_running_instances(
             .map(|i| i.name)
             .unwrap_or_else(|| id.to_string())
     };
-    let mut items: Vec<RunningInstanceDto> = state
-        .launch_tracker
-        .running_states()
+    let mut items: Vec<RunningInstanceDto> = snapshot
+        .running
         .into_iter()
         .map(|(id, ps)| RunningInstanceDto {
             name: name_of(&id),
@@ -544,10 +544,7 @@ async fn list_running_instances(
             stage: "running".to_string(),
         })
         .collect();
-    for (id, p) in state.launch_tracker.pending_progress() {
-        if items.iter().any(|i| i.instance_id == id) {
-            continue;
-        }
+    for (id, p) in snapshot.pending {
         items.push(RunningInstanceDto {
             name: name_of(&id),
             instance_id: id,
@@ -1101,6 +1098,9 @@ async fn launch_instance(
             "该实例的存档正在被同步恢复，请稍后再启动",
         ));
     }
+    // spawn 之前任何提前返回（账户查询/令牌刷新等）都要清掉 `starting` 进度，
+    // 否则恢复窗口后的运行列表会把它当作仍在启动。
+    let start_guard = state.launch_tracker.begin_starting_guard(&instance_id);
 
     let req = request
         .map(|Json(r)| r)
@@ -1276,6 +1276,7 @@ async fn launch_instance(
 
     // `starting` 进度已由入口的 `try_begin_launch` 登记（它同时挡住了同步设门），
     // 这里不再重复写。
+    start_guard.disarm();
 
     tokio::spawn(async move {
         let mut progress = LaunchProgress {

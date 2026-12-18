@@ -21,6 +21,9 @@ static EXITING: AtomicBool = AtomicBool::new(false);
 static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 /// 进入/退出代次：旧的后台重建任务发现代次变了就放弃。
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// 轻量模式状态转换锁：进入轻量模式与重建失败回写在同一临界区内判定+提交，
+/// 避免「检查代次通过 → 用户进入轻量模式 → 旧任务再写 false」的竞态。
+static TRANSITION_LOCK: Mutex<()> = Mutex::new(());
 /// 前端监听器尚未就绪时到达的关闭/托盘退出请求（Tauri 事件不排队）。
 static CLOSE_PENDING: AtomicBool = AtomicBool::new(false);
 static TRAY_QUIT_PENDING: AtomicBool = AtomicBool::new(false);
@@ -106,6 +109,7 @@ pub fn enter_lightweight(app: &AppHandle, write_state: bool) {
         crate::tauri_log!("lightweight", "tray unavailable, refusing to hide windows");
         return;
     }
+    let _guard = TRANSITION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if LIGHTWEIGHT.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -164,7 +168,11 @@ fn rebuild_main_window(app: &AppHandle, generation: u64) {
                 crate::tauri_log!("lightweight", "main window rebuilt");
             }
             Err(e) => {
-                // 过期任务不得覆盖用户最新的轻量模式选择（进入后失败分支曾无条件回写 false）。
+                // 与进入轻量模式共用转换锁：仅当本任务仍是最新代次且未进入轻量模式时回写，
+                // 否则旧任务不得撤销用户最新的轻量模式选择。
+                let _guard = TRANSITION_LOCK
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
                 if GENERATION.load(Ordering::Acquire) == generation && !is_lightweight() {
                     crate::tauri_log!("lightweight", "rebuild main window failed: {e}");
                     LIGHTWEIGHT.store(false, Ordering::Release);

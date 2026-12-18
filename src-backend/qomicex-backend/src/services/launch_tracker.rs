@@ -212,14 +212,50 @@ impl LaunchTracker {
         self.lock()
             .progress
             .iter()
-            .filter(|(_, p)| {
-                !matches!(
-                    p.stage.as_str(),
-                    "running" | "completed" | "failed" | "crashed"
-                )
-            })
+            .filter(|(_, p)| !is_terminal_stage(&p.stage))
             .map(|(id, p)| (id.clone(), p.clone()))
             .collect()
+    }
+
+    /// 同一把锁内取运行状态与未终结启动进度（避免两次快照之间实例转态导致两边都漏掉）。
+    pub fn resume_snapshot(&self) -> ResumeSnapshot {
+        let inner = self.lock();
+        let running = inner
+            .states
+            .iter()
+            .map(|(id, s)| (id.clone(), s.clone()))
+            .collect();
+        let pending = inner
+            .progress
+            .iter()
+            .filter(|(id, p)| {
+                !is_terminal_stage(&p.stage) && !inner.states.contains_key(id.as_str())
+            })
+            .map(|(id, p)| (id.clone(), p.clone()))
+            .collect();
+        ResumeSnapshot { running, pending }
+    }
+
+    /// 清理启动前失败的 `starting` 进度（不碰已进入后续阶段的记录）。
+    pub fn clear_starting(&self, instance_id: &str) {
+        let mut guard = self.lock();
+        if guard
+            .progress
+            .get(instance_id)
+            .is_some_and(|p| p.stage == "starting")
+        {
+            guard.progress.remove(instance_id);
+        }
+    }
+
+    /// 启动守卫：`launch_instance` 在 `try_begin_launch` 之后、spawn 之前若因错误提前返回，
+    /// 自动清掉残留的 `starting` 进度（否则恢复窗口后会把它当作进行中的启动）。
+    pub fn begin_starting_guard(self: &Arc<Self>, instance_id: &str) -> StartingGuard {
+        StartingGuard {
+            tracker: Arc::clone(self),
+            instance_id: instance_id.to_string(),
+            armed: true,
+        }
     }
 
     /// 停止：取消信号 + 杀进程 + 清进度（对应源 `Stop`）。
@@ -277,6 +313,37 @@ impl LaunchTracker {
             flag.store(true, Ordering::SeqCst);
         }
         self.lock().progress.remove(instance_id);
+    }
+}
+
+/// `resume_snapshot` 的结果：运行中的进程状态 + 未终结的启动进度。
+pub struct ResumeSnapshot {
+    pub running: Vec<(String, ProcessState)>,
+    pub pending: Vec<(String, LaunchProgress)>,
+}
+
+fn is_terminal_stage(stage: &str) -> bool {
+    matches!(stage, "running" | "completed" | "failed" | "crashed")
+}
+
+/// 启动前失败时清理残留 `starting` 进度的守卫；spawn 前调用 [`Self::disarm`]。
+pub struct StartingGuard {
+    tracker: Arc<LaunchTracker>,
+    instance_id: String,
+    armed: bool,
+}
+
+impl StartingGuard {
+    pub fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StartingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.tracker.clear_starting(&self.instance_id);
+        }
     }
 }
 

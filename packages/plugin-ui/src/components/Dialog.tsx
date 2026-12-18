@@ -12,6 +12,8 @@ import { DRAG_REGION_ATTR, isDragRegionsInstalled } from "../lib/dragRegions.js"
 // 打开中的 Dialog 栈：Escape 只关闭最上层，避免嵌套弹窗一起关。
 const dialogStack: symbol[] = []
 
+const DialogTitleIdContext = React.createContext<string | undefined>(undefined)
+
 interface DialogProps {
   open: boolean
   onClose: () => void
@@ -40,6 +42,7 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
 
   const stackIdRef = React.useRef<symbol | null>(null)
   if (!stackIdRef.current) stackIdRef.current = Symbol("dialog")
+  const titleId = React.useId()
 
   React.useEffect(() => {
     if (!open || !closeOnEsc) return
@@ -97,12 +100,19 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
     }
   }, [open, mounted])
 
+  // 关闭或直接卸载（如 LaunchProgressDialog 在 launchProgress 清空后整体卸载）时恢复焦点。
   React.useEffect(() => {
     if (open) return
     const prev = previousFocusRef.current
     previousFocusRef.current = null
     prev?.focus?.()
   }, [open])
+
+  React.useEffect(() => () => {
+    const prev = previousFocusRef.current
+    previousFocusRef.current = null
+    prev?.focus?.()
+  }, [])
 
   // 挂载/卸载编排：open 翻 true → 挂载；open 翻 false → 先播退出动画再卸载
   React.useEffect(() => {
@@ -192,6 +202,7 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
   if (!mounted) return null
 
   return createPortal(
+    <DialogTitleIdContext.Provider value={titleId}>
     <div className={cn("fixed inset-0 z-50 flex", side === "right" ? "items-stretch justify-end" : "items-center justify-center", overlayClassName)}>
       <div
         ref={backdropRef}
@@ -203,6 +214,7 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
+        aria-labelledby={ariaLabel ? undefined : titleId}
         tabIndex={-1}
         className={cn(
           "relative z-10 w-full border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface focus:outline-none",
@@ -217,7 +229,8 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
       >
         {children}
       </div>
-    </div>,
+    </div>
+    </DialogTitleIdContext.Provider>,
     document.body
   )
 }
@@ -272,7 +285,8 @@ function DialogHeader({ children, className, onClose, closeLabel = "Close" }: Di
 }
 
 function DialogTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
-  return <h2 className={cn("text-base font-semibold leading-none tracking-tight", className)} {...props} />
+  const titleId = React.useContext(DialogTitleIdContext)
+  return <h2 id={props.id ?? titleId} className={cn("text-base font-semibold leading-none tracking-tight", className)} {...props} />
 }
 
 function DialogDescription({ className, ...props }: React.HTMLAttributes<HTMLParagraphElement>) {

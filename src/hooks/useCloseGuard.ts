@@ -140,8 +140,26 @@ export default function useCloseGuard() {
     setOpen(true)
   }, [doTray, doExit])
 
-  // 系统关闭事件（Alt+F4 / 任务栏关闭）由 Rust 拦截并 emit main-close-requested；
-  // 监听器就绪前到达的请求 Rust 侧有标志位，挂载后取走。
+  /** 当前交互结束且空闲时处理等待中的关闭/托盘退出请求（已合并的已在处理开始时清除）。 */
+  const flushPending = useCallback(() => {
+    if (busyRef.current || openRef.current) return
+    if (pendingMainClose) {
+      pendingMainClose = false
+      void closeWithGuard()
+      return
+    }
+    if (pendingTrayQuit) {
+      pendingTrayQuit = false
+      busyRef.current = true
+      void doExit().finally(() => {
+        busyRef.current = false
+        flushPending()
+      })
+    }
+  }, [closeWithGuard, doExit])
+
+  /** 系统关闭事件（Alt+F4 / 任务栏关闭）由 Rust 拦截并 emit main-close-requested；
+   * 监听器就绪前到达的请求 Rust 侧有标志位，挂载后取走。 */
   useEffect(() => {
     let unlisten: (() => void) | undefined
     let mounted = true
@@ -151,6 +169,10 @@ export default function useCloseGuard() {
           if (!mounted) return
           // 实时事件与挂载补取共用同一标志：消费时清除，避免恢复窗口后重放旧请求。
           void invoke('take_main_close_request').catch(() => {})
+          if (busyRef.current || openRef.current) {
+            pendingMainClose = true
+            return
+          }
           void closeWithGuard()
         })
         const pending = (await invoke<boolean>('take_main_close_request').catch(() => false)) || pendingMainClose
@@ -185,18 +207,28 @@ export default function useCloseGuard() {
     ;(async () => {
       try {
         unlisten = await listen('tray-quit-requested', () => {
-          if (!mounted || busyRef.current) return
+          if (!mounted) return
           // 消费标志，避免下一次窗口恢复重放退出请求。
           void invoke('take_tray_quit_request').catch(() => {})
+          if (busyRef.current) {
+            pendingTrayQuit = true
+            return
+          }
           busyRef.current = true
-          void doExit().finally(() => { busyRef.current = false })
+          void doExit().finally(() => {
+            busyRef.current = false
+            flushPending()
+          })
         })
         const pending = (await invoke<boolean>('take_tray_quit_request').catch(() => false)) || pendingTrayQuit
         pendingTrayQuit = false
         if (pending) {
           if (mounted && !busyRef.current) {
             busyRef.current = true
-            void doExit().finally(() => { busyRef.current = false })
+            void doExit().finally(() => {
+              busyRef.current = false
+              flushPending()
+            })
           } else {
             pendingTrayQuit = true
           }
@@ -209,7 +241,7 @@ export default function useCloseGuard() {
       mounted = false
       unlisten?.()
     }
-  }, [doExit])
+  }, [doExit, flushPending])
 
   const onPickTray = useCallback(async () => {
     if (busyRef.current) return
@@ -220,8 +252,9 @@ export default function useCloseGuard() {
       await doTray()
     } finally {
       busyRef.current = false
+      flushPending()
     }
-  }, [closeDialog, remember, persistChoice, doTray])
+  }, [closeDialog, remember, persistChoice, doTray, flushPending])
 
   const onPickExit = useCallback(async () => {
     if (busyRef.current) return
@@ -232,8 +265,9 @@ export default function useCloseGuard() {
       await doExit()
     } finally {
       busyRef.current = false
+      flushPending()
     }
-  }, [closeDialog, remember, persistChoice, doExit])
+  }, [closeDialog, remember, persistChoice, doExit, flushPending])
 
   const dialog = createElement(
     Dialog,
