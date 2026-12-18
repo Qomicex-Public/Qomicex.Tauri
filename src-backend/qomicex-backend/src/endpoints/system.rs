@@ -283,6 +283,13 @@ async fn put_settings(
     // 就钳住，否则一个手改的 settings.json 或一次直连 API 调用就能让后续请求 panic。
     body.clamp_numeric_ranges();
     settings::normalize_game_window(&mut body);
+    // 写入路径同样收敛脏值：否则未知 closeAction 会落盘，读回时才变回 ask。
+    if !matches!(
+        body.close_action.as_deref(),
+        Some("ask") | Some("tray") | Some("exit")
+    ) {
+        body.close_action = Some("ask".to_string());
+    }
 
     // 自定义联机节点（issue #112）在落盘前强制校验并规范化：非法条目拒绝保存。
     // 放在这里而非仅在前端校验 —— settings.json 可手改、本地 API 也能被插件直接调用，

@@ -447,6 +447,10 @@ pub struct SettingsResponse {
     /// Android 游戏帧率上限（0 = 不限，10–260）；默认 0。
     #[serde(default)]
     pub android_max_frame_rate: i32,
+    /// 关闭主窗口行为：`"ask"` 每次询问（默认）/ `"tray"` 最小化到托盘（轻量模式）/
+    /// `"exit"` 直接退出启动器。`None` 视为 `"ask"`。
+    #[serde(default)]
+    pub close_action: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -535,6 +539,7 @@ impl Default for SettingsResponse {
             android_renderer: default_android_renderer(),
             android_resolution_scale: default_android_resolution_scale(),
             android_max_frame_rate: 0,
+            close_action: Some("ask".to_string()),
         }
     }
 }
@@ -607,6 +612,13 @@ fn normalize_loaded_settings(s: &mut SettingsResponse) {
     s.android_renderer =
         crate::services::renderers::normalize_renderer_id(Some(&s.android_renderer))
             .unwrap_or_else(default_android_renderer);
+    // 关闭行为脏值收敛到「每次询问」。
+    if !matches!(
+        s.close_action.as_deref(),
+        Some("ask") | Some("tray") | Some("exit")
+    ) {
+        s.close_action = Some("ask".to_string());
+    }
     // `gameDir` 落盘后必须是绝对路径：相对值只可能来自旧配置/手改，交给
     // [`normalize_game_dir`] 一次解析干净，避免每个消费点各自按 cwd 猜。
     s.game_dir = normalize_game_dir(&s.game_dir);
