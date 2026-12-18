@@ -206,6 +206,22 @@ impl LaunchTracker {
             .collect()
     }
 
+    /// 尚未终结的启动进度（进程创建前的 checking/repairing/natives/params/launching 等）。
+    /// 窗口重建后据此接回启动轮询，避免启动中的实例在恢复后丢失。
+    pub fn pending_progress(&self) -> Vec<(String, LaunchProgress)> {
+        self.lock()
+            .progress
+            .iter()
+            .filter(|(_, p)| {
+                !matches!(
+                    p.stage.as_str(),
+                    "running" | "completed" | "failed" | "crashed"
+                )
+            })
+            .map(|(id, p)| (id.clone(), p.clone()))
+            .collect()
+    }
+
     /// 停止：取消信号 + 杀进程 + 清进度（对应源 `Stop`）。
     pub fn stop(&self, instance_id: &str) -> Option<ProcessState> {
         self.cancel_and_remove(instance_id);

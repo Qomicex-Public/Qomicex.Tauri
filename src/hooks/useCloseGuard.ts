@@ -34,15 +34,23 @@ function clearActiveTasks() {
   }
 }
 
-/** 运行中实例以「前端缓存 ∪ 后端 tracker」为准：恢复窗口后前端 store 可能是空的。 */
+/** 运行中实例以「前端缓存 ∪ 后端 tracker」为准：恢复窗口后前端 store 可能是空的。
+ * 查询失败时按「有运行实例」保守处理，不能跳过游戏退出确认。 */
 async function hasRunningInstances(): Promise<boolean> {
   if (useRunningStore.getState().instances.length > 0) return true
-  try {
-    return (await getRunningInstances()).length > 0
-  } catch {
-    return false
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return (await getRunningInstances()).length > 0
+    } catch {
+      if (attempt === 0) await new Promise(r => setTimeout(r, 300))
+    }
   }
+  return true
 }
+
+// 挂载补取到但 effect 已卸载/忙碌时暂存，由下一次挂载消费（Rust 侧标志已被 take 清除）。
+let pendingMainClose = false
+let pendingTrayQuit = false
 
 export default function useCloseGuard() {
   const { confirm } = useMessageBox()
@@ -145,8 +153,12 @@ export default function useCloseGuard() {
           void invoke('take_main_close_request').catch(() => {})
           void closeWithGuard()
         })
-        const pending = await invoke<boolean>('take_main_close_request').catch(() => false)
-        if (mounted && pending) void closeWithGuard()
+        const pending = (await invoke<boolean>('take_main_close_request').catch(() => false)) || pendingMainClose
+        pendingMainClose = false
+        if (pending) {
+          if (mounted && !openRef.current && !busyRef.current) void closeWithGuard()
+          else pendingMainClose = true
+        }
       } catch {
         // 非 Tauri 环境忽略
       }
@@ -179,10 +191,15 @@ export default function useCloseGuard() {
           busyRef.current = true
           void doExit().finally(() => { busyRef.current = false })
         })
-        const pending = await invoke<boolean>('take_tray_quit_request').catch(() => false)
-        if (mounted && pending && !busyRef.current) {
-          busyRef.current = true
-          void doExit().finally(() => { busyRef.current = false })
+        const pending = (await invoke<boolean>('take_tray_quit_request').catch(() => false)) || pendingTrayQuit
+        pendingTrayQuit = false
+        if (pending) {
+          if (mounted && !busyRef.current) {
+            busyRef.current = true
+            void doExit().finally(() => { busyRef.current = false })
+          } else {
+            pendingTrayQuit = true
+          }
         }
       } catch {
         // 非 Tauri 环境忽略
@@ -227,6 +244,7 @@ export default function useCloseGuard() {
       closeOnEsc: true,
       children: null,
       overlayClassName: 'z-[10000]',
+      ariaLabel: t('common.closeDialogTitle'),
     },
     createElement(DialogHeader, {
       onClose: closeDialog,

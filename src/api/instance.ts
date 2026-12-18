@@ -18,6 +18,8 @@ export interface RunningInstanceInfo {
   name: string
   startedAt: number
   processId: number
+  /** `running` 或启动中的阶段（checking/repairing/natives/params/launching 等）。 */
+  stage?: string
 }
 
 /** 当前运行中的实例（看后端 launch_tracker，不依赖前端缓存）。 */

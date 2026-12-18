@@ -517,30 +517,45 @@ struct RunningInstanceDto {
     name: String,
     started_at: i64,
     process_id: i32,
+    stage: String,
 }
 
-/// GET /instance/running: 当前运行中的实例（供前端退出警告/恢复后接管与计时使用）。
+/// GET /instance/running: 当前运行中的实例与未终结的启动任务
+/// （供前端退出警告/恢复后接管与计时使用）。
 async fn list_running_instances(
     State(state): State<SharedState>,
 ) -> ApiResult<Json<Vec<RunningInstanceDto>>> {
-    let items = state
+    let name_of = |id: &str| {
+        state
+            .instance
+            .get_by_id(id)
+            .map(|i| i.name)
+            .unwrap_or_else(|| id.to_string())
+    };
+    let mut items: Vec<RunningInstanceDto> = state
         .launch_tracker
         .running_states()
         .into_iter()
-        .map(|(id, ps)| {
-            let name = state
-                .instance
-                .get_by_id(&id)
-                .map(|i| i.name)
-                .unwrap_or_else(|| id.clone());
-            RunningInstanceDto {
-                instance_id: id,
-                name,
-                started_at: ps.started_at.timestamp_millis(),
-                process_id: ps.process_id,
-            }
+        .map(|(id, ps)| RunningInstanceDto {
+            name: name_of(&id),
+            instance_id: id,
+            started_at: ps.started_at.timestamp_millis(),
+            process_id: ps.process_id,
+            stage: "running".to_string(),
         })
         .collect();
+    for (id, p) in state.launch_tracker.pending_progress() {
+        if items.iter().any(|i| i.instance_id == id) {
+            continue;
+        }
+        items.push(RunningInstanceDto {
+            name: name_of(&id),
+            instance_id: id,
+            started_at: 0,
+            process_id: 0,
+            stage: p.stage,
+        });
+    }
     Ok(Json(items))
 }
 

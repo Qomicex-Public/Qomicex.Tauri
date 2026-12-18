@@ -19,13 +19,15 @@ interface DialogProps {
   className?: string
   /** 覆盖最外层（fixed inset-0 z-50）的类，用于需要压在启屏层之上的对话框。 */
   overlayClassName?: string
+  /** 对话框可访问名称（无标题关联时使用，如关闭选择框）。 */
+  ariaLabel?: string
   closeOnBackdrop?: boolean
   closeOnEsc?: boolean
   /** `right` 渲染为右侧全高抽屉（皮肤库等），默认居中弹窗。 */
   side?: "center" | "right"
 }
 
-function Dialog({ open, onClose, children, className, overlayClassName, closeOnBackdrop = true, closeOnEsc = true, side = "center" }: DialogProps) {
+function Dialog({ open, onClose, children, className, overlayClassName, ariaLabel, closeOnBackdrop = true, closeOnEsc = true, side = "center" }: DialogProps) {
   const backdropRef = React.useRef<HTMLDivElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   // 是否正处于"open=false 但还在播退出动画"状态；动画结束才真正卸载
@@ -56,6 +58,51 @@ function Dialog({ open, onClose, children, className, overlayClassName, closeOnB
       if (index >= 0) dialogStack.splice(index, 1)
     }
   }, [open, closeOnEsc])
+
+  const previousFocusRef = React.useRef<HTMLElement | null>(null)
+  React.useEffect(() => {
+    if (!open || !mounted) return
+    if (previousFocusRef.current === null) {
+      previousFocusRef.current = (document.activeElement as HTMLElement | null) ?? null
+    }
+    const content = contentRef.current
+    const focusables = () =>
+      content
+        ? Array.from(
+            content.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            )
+          ).filter((el) => el.offsetParent !== null || el === document.activeElement)
+        : []
+    // 焦点进入对话框，避免 Tab 访问背景控件。
+    const first = focusables()[0]
+    if (first && !content?.contains(document.activeElement)) first.focus()
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Tab" || !content) return
+      const list = focusables()
+      if (list.length === 0) return
+      const firstEl = list[0]
+      const lastEl = list[list.length - 1]
+      if (e.shiftKey && document.activeElement === firstEl) {
+        e.preventDefault()
+        lastEl.focus()
+      } else if (!e.shiftKey && document.activeElement === lastEl) {
+        e.preventDefault()
+        firstEl.focus()
+      }
+    }
+    content?.addEventListener("keydown", onKeyDown)
+    return () => {
+      content?.removeEventListener("keydown", onKeyDown)
+    }
+  }, [open, mounted])
+
+  React.useEffect(() => {
+    if (open) return
+    const prev = previousFocusRef.current
+    previousFocusRef.current = null
+    prev?.focus?.()
+  }, [open])
 
   // 挂载/卸载编排：open 翻 true → 挂载；open 翻 false → 先播退出动画再卸载
   React.useEffect(() => {
@@ -153,8 +200,12 @@ function Dialog({ open, onClose, children, className, overlayClassName, closeOnB
       />
       <div
         ref={contentRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={ariaLabel}
+        tabIndex={-1}
         className={cn(
-          "relative z-10 w-full border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface",
+          "relative z-10 w-full border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface focus:outline-none",
           side === "right"
             ? "flex h-full max-h-none max-w-none w-[min(30rem,100vw)] flex-col overflow-hidden rounded-none rounded-l-xl"
             : "max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl [@media(max-height:560px)]:max-h-[85vh]",

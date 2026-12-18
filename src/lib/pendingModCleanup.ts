@@ -5,8 +5,9 @@
 // `toDelete`；若此时窗口被轻量模式销毁，清理会丢失，旧文件与新文件同时留在 mods。
 // 因此进入下载前落盘意图与下载任务关联，恢复时核对结果后再删除，删除成功后移除。
 
-import { deleteMod, getMods } from '../api/instance-files.ts'
+import { deleteMod, getDataPacks, getMods, getResourcePacks, getShaderPacks } from '../api/instance-files.ts'
 import { getResourceDownloadProgress } from '../api/resource-download.ts'
+import type { FileEntry } from '../types/index.ts'
 
 const STORAGE_KEY = 'qomicex.pending-mod-cleanup'
 
@@ -96,8 +97,40 @@ export function removePendingModCleanup(instanceId: string, fileNames: string[])
   save(next)
 }
 
-/** 恢复时核对下载结果：全部 completed 才算可清理；失败/取消/拒绝旧文件直接丢弃记录。 */
-async function reconcileNotReady(records: PendingModCleanup[]): Promise<void> {
+function bumpRetries(instanceId: string, fileName: string): number {
+  const list = load()
+  let retries = 0
+  for (const item of list) {
+    if (item.instanceId === instanceId && item.fileName === fileName) {
+      item.retries = (item.retries ?? 0) + 1
+      retries = item.retries
+    }
+  }
+  save(list)
+  return retries
+}
+
+function listCategory(instanceId: string, category: string): Promise<FileEntry[]> {
+  const c = category.toLowerCase()
+  if (c.startsWith('shader')) return getShaderPacks(instanceId)
+  if (c.startsWith('resourcepack')) return getResourcePacks(instanceId)
+  if (c.startsWith('datapack')) return getDataPacks(instanceId)
+  return getMods(instanceId)
+}
+
+/** 后端终态快照只保留 300 秒，过期后进度查询返回 not_found；用新文件是否落盘判断下载是否成功。 */
+async function newFilesPresent(e: PendingModCleanup): Promise<boolean> {
+  const keep = e.keepNames ?? []
+  if (keep.length === 0) return false
+  const entries = await listCategory(e.instanceId, e.category).catch(() => null)
+  if (!entries) return false
+  const names = new Set(entries.map(f => f.name))
+  return keep.every(n => names.has(n))
+}
+
+/** 恢复时核对下载结果：全部 completed（或新文件已落盘）才算可清理；失败/取消丢弃记录。 */
+async function reconcileNotReady(records: PendingModCleanup[]): Promise<boolean> {
+  let unresolved = false
   for (const e of records) {
     if (!e.tasks || e.tasks.length === 0) {
       // 任务从未启动成功：旧文件未被触碰，丢弃记录。
@@ -110,68 +143,101 @@ async function reconcileNotReady(records: PendingModCleanup[]): Promise<void> {
       removePendingModCleanup(e.instanceId, [e.fileName])
       continue
     }
+    let statuses: string[]
     try {
-      const statuses = await Promise.all(
+      statuses = await Promise.all(
         e.tasks.map(async (id) => (await getResourceDownloadProgress(id)).status),
       )
-      if (statuses.every(s => s === 'completed')) {
-        markPendingModCleanupReady(e.instanceId, [e.fileName])
-      } else if (statuses.some(s => s === 'failed' || s === 'cancelled' || s === 'not_found')) {
-        removePendingModCleanup(e.instanceId, [e.fileName])
-      }
-      // 仍在进行中：保留，等下次恢复再核对
     } catch {
-      const retries = (e.retries ?? 0) + 1
-      if (retries >= 3) removePendingModCleanup(e.instanceId, [e.fileName])
-      else {
-        const list = load()
-        for (const item of list) {
-          if (item.instanceId === e.instanceId && item.fileName === e.fileName) item.retries = retries
-        }
-        save(list)
-      }
+      unresolved = true
+      if (bumpRetries(e.instanceId, e.fileName) >= 3) removePendingModCleanup(e.instanceId, [e.fileName])
+      continue
     }
+    if (statuses.every(s => s === 'completed')) {
+      markPendingModCleanupReady(e.instanceId, [e.fileName])
+      continue
+    }
+    if (statuses.some(s => s === 'failed' || s === 'cancelled')) {
+      // 确认失败/取消：保留原文件，丢弃清理意图。
+      removePendingModCleanup(e.instanceId, [e.fileName])
+      continue
+    }
+    // downloading/queued/paused 或 not_found（快照已回收）：继续等或按落盘结果判断。
+    if (await newFilesPresent(e)) {
+      markPendingModCleanupReady(e.instanceId, [e.fileName])
+      continue
+    }
+    if (statuses.every(s => s === 'not_found')) {
+      // 快照回收且新文件未落盘：无法确认结果，重试若干次后放弃清理（不动旧文件）。
+      unresolved = true
+      if (bumpRetries(e.instanceId, e.fileName) >= 3) removePendingModCleanup(e.instanceId, [e.fileName])
+      continue
+    }
+    unresolved = true
   }
+  return unresolved
 }
 
 let resuming = false
+let followUpTimer: ReturnType<typeof setTimeout> | null = null
+let followUpAttempts = 0
+const FOLLOW_UP_INTERVAL_MS = 2000
+const MAX_FOLLOW_UP_ATTEMPTS = 300
+
+async function runResume(): Promise<boolean> {
+  const pending = load().filter(e => !e.ready)
+  let unresolved = false
+  if (pending.length > 0) unresolved = await reconcileNotReady(pending)
+  const ready = load().filter(e => e.ready)
+  const listCache = new Map<string, FileEntry[] | null>()
+  for (const e of ready) {
+    try {
+      if (e.category === 'mods' || e.category === 'mod') {
+        const key = `${e.instanceId}:${e.category}`
+        if (!listCache.has(key)) {
+          listCache.set(key, await listCategory(e.instanceId, e.category).catch(() => null))
+        }
+        const entries = listCache.get(key)
+        if (!entries) continue
+        const hit = entries.find(f => f.name === e.fileName)
+        if (!hit) {
+          removePendingModCleanup(e.instanceId, [e.fileName])
+          continue
+        }
+        // 文件在 readyAt 之后被替换/重装 → 不再是待删的旧文件。
+        const modified = Date.parse(hit.lastModified)
+        if (e.readyAt && Number.isFinite(modified) && modified > e.readyAt + 2000) {
+          removePendingModCleanup(e.instanceId, [e.fileName])
+          continue
+        }
+      }
+      await deleteMod(e.instanceId, e.fileName)
+      removePendingModCleanup(e.instanceId, [e.fileName])
+    } catch {
+      // 实例可能已删/文件被占用：保留记录，下次再试
+    }
+  }
+  return unresolved
+}
 
 /** 补做旧文件清理：先核对未就绪记录，再删除已就绪且身份未变的旧文件。 */
 export async function resumePendingModCleanup(): Promise<void> {
   if (resuming) return
   resuming = true
+  let unresolved: boolean
   try {
-    const pending = load().filter(e => !e.ready)
-    if (pending.length > 0) await reconcileNotReady(pending)
-    const ready = load().filter(e => e.ready)
-    const modsCache = new Map<string, Awaited<ReturnType<typeof getMods>> | null>()
-    for (const e of ready) {
-      try {
-        if (e.category === 'mods') {
-          if (!modsCache.has(e.instanceId)) {
-            modsCache.set(e.instanceId, await getMods(e.instanceId).catch(() => null))
-          }
-          const entries = modsCache.get(e.instanceId)
-          if (!entries) continue
-          const hit = entries.find(f => f.name === e.fileName)
-          if (!hit) {
-            removePendingModCleanup(e.instanceId, [e.fileName])
-            continue
-          }
-          // 文件在 readyAt 之后被替换/重装 → 不再是待删的旧文件。
-          const modified = Date.parse(hit.lastModified)
-          if (e.readyAt && Number.isFinite(modified) && modified > e.readyAt + 2000) {
-            removePendingModCleanup(e.instanceId, [e.fileName])
-            continue
-          }
-        }
-        await deleteMod(e.instanceId, e.fileName)
-        removePendingModCleanup(e.instanceId, [e.fileName])
-      } catch {
-        // 实例可能已删/文件被占用：保留记录，下次再试
-      }
-    }
+    unresolved = await runResume()
   } finally {
     resuming = false
+  }
+  if (unresolved && !followUpTimer && followUpAttempts < MAX_FOLLOW_UP_ATTEMPTS) {
+    // 后台下载仍在进行：持续轮询直到终态（有界，避免窗口长期开着时无限定时）。
+    followUpAttempts += 1
+    followUpTimer = setTimeout(() => {
+      followUpTimer = null
+      void resumePendingModCleanup()
+    }, FOLLOW_UP_INTERVAL_MS)
+  } else if (!unresolved) {
+    followUpAttempts = 0
   }
 }

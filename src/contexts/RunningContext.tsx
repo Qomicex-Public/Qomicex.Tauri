@@ -227,21 +227,25 @@ export function RunningProvider({ children }: { children: ReactNode }) {
       try {
         const live = await getRunningInstances()
         for (const inst of live) {
-          const existing = useRunningStore.getState().instances.find(r => r.instanceId === inst.instanceId)
-          if (!existing) {
-            useRunningStore.getState().upsert({
-              instanceId: inst.instanceId,
-              name: inst.name || inst.instanceId,
-              startedAt: inst.startedAt || Date.now(),
-              stage: 'running',
-              processId: inst.processId ?? null,
-            })
+          const launching = !!inst.stage && inst.stage !== 'running'
+          if (!launching) {
+            const existing = useRunningStore.getState().instances.find(r => r.instanceId === inst.instanceId)
+            if (!existing) {
+              useRunningStore.getState().upsert({
+                instanceId: inst.instanceId,
+                name: inst.name || inst.instanceId,
+                startedAt: inst.startedAt || Date.now(),
+                stage: 'running',
+                processId: inst.processId ?? null,
+              })
+            }
+            if (inst.processId && !resourcePollRefs.current.has(inst.instanceId)) {
+              startResourcePoll(inst.instanceId, inst.processId)
+            }
           }
+          // 运行中实例接回运行轮询；未终结的启动任务也接回进度轮询（达到 running 后再登记卡片）。
           if (!activePolls.current.has(inst.instanceId)) {
-            startPoll(inst.instanceId, inst.name || inst.instanceId, inst.startedAt || undefined)
-          }
-          if (inst.processId && !resourcePollRefs.current.has(inst.instanceId)) {
-            startResourcePoll(inst.instanceId, inst.processId)
+            startPoll(inst.instanceId, inst.name || inst.instanceId, launching ? undefined : (inst.startedAt || undefined))
           }
         }
         return true

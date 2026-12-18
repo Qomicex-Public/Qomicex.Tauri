@@ -164,10 +164,13 @@ fn rebuild_main_window(app: &AppHandle, generation: u64) {
                 crate::tauri_log!("lightweight", "main window rebuilt");
             }
             Err(e) => {
-                crate::tauri_log!("lightweight", "rebuild main window failed: {e}");
-                LIGHTWEIGHT.store(false, Ordering::Release);
-                persist(&handle, false);
-                set_tray_lightweight_checked(&handle, false);
+                // 过期任务不得覆盖用户最新的轻量模式选择（进入后失败分支曾无条件回写 false）。
+                if GENERATION.load(Ordering::Acquire) == generation && !is_lightweight() {
+                    crate::tauri_log!("lightweight", "rebuild main window failed: {e}");
+                    LIGHTWEIGHT.store(false, Ordering::Release);
+                    persist(&handle, false);
+                    set_tray_lightweight_checked(&handle, false);
+                }
             }
         }
     });
@@ -303,10 +306,12 @@ pub fn handle_tray_action(app: &AppHandle, id: &str) {
     }
 }
 
-/// 托盘退出必须走前端同一套确认与广播：主窗口在就发事件，轻量模式先重建再等前端挂载取走。
+/// 托盘退出必须走前端同一套确认与广播：主窗口在就恢复并聚焦后发事件，
+/// 轻量模式先重建再等前端挂载取走。
 fn request_tray_quit(app: &AppHandle) {
     TRAY_QUIT_PENDING.store(true, Ordering::Release);
     if app.get_webview_window(MAIN_LABEL).is_some() {
+        focus_main(app);
         let _ = app.emit("tray-quit-requested", ());
     } else {
         show_main_window(app);
