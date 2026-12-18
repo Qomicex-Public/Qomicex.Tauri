@@ -1244,6 +1244,12 @@ async fn launch_instance(
                 &name,
             )
             .await;
+            let copied =
+                crate::services::lwjgl::materialize_into_game_dir(&adaptation.libraries, &game_dir)
+                    .await;
+            if copied > 0 {
+                tracing::info!(copied, "已从启动器缓存复制 LWJGL 兼容库到游戏目录");
+            }
             // Integrity check: enumerate missing files from the version JSON and
             // download them (unless skipped).
             if !skip_integrity_check {

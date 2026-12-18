@@ -173,6 +173,13 @@ Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥�
 - APK 体积：渲染器 `.so`（NG-GL4ES 约 10MB，按 abi 分别计）与 `libpojavexec.so` 均不随 APK 分发，改为按 ABI 在线下载并校验
 - 桌面：无行为变化，`renderer_library` 仍为 `None`，构建产物不新增 `.so`
 
+### 初始化资源预下载（2026-12-17）
+
+- 新增 `services/lwjgl.rs` 与 `/api/lwjgl/status`、`/api/lwjgl/download`：按当前平台（Android / Linux arm64·loongarch64 / FreeBSD 等）预下载 `legacy`、`3.3.3`、`3.4.1`、`3.4.3` 四桶 LWJGL 兼容库到启动器数据目录 `{BaseDir}/QML/Runtime/lwjgl`，与 Java 下载的 `QML/Runtime/Java` 同级。
+- 普通启动与联机建房前，`materialize_into_game_dir` 按当前实例 `adaptation.libraries` 把缓存复制到 `{gameDir}/libraries`；缓存缺失时继续走既有缺失检查与网络补全，不改变启动兜底。
+- 新增 `POST /api/pojavexec/download`；`libpojavexec.so` 仍固定落盘 `{BaseDir}/exec/libpojavexec.so`，启动时由既有 `link_into_natives` 软链到实例 natives。
+- Android 初始化向导新增 LWJGL 与 POJAVEXEC 项及一键下载；FreeBSD 等桌面平台初始化页按 `/api/lwjgl/status.supported` 展示可选 LWJGL 下载，不阻断跳过。
+
 ## 风险与未决
 
 - **窗口层改动集中在一处**：`MainActivity` 负责显示 Surface 覆盖层，`IGameService` 增加三个 Surface 方法和输入转发方法；ADR-147 的启动链路（Service 内启动 JVM、AIDL 回传日志与退出）保持不变
@@ -212,4 +219,5 @@ Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥�
 | 2026-12-16 | v1.8 | 按 PR 评审校正文档：区分游戏画面可见与 Activity 生命周期、说明挂载失败时 Surface/触摸输入不转发、明确虚拟控制器 UI 已实现而手势映射未完成 | AI Agent |
 | 2026-12-16 | v1.9 | 补充 #553 Android 渲染器设置：全局/实例字段与合并规则、启动参数（libname/renderer/resolutionScale/maxFrameRate）、`maxFps` 写入策略与分辨率缩放消费边界 | AI Agent |
 | 2026-12-16 | v1.10 | 按 PR #565 评审修正：渲染器安装按目标目录串行化、建房渲染器准备移入后台任务、独立配置读写规范化与显式清空标记、`maxFps` 原子替换写入 | AI Agent |
-| 2026-12-17 | v1.11 | 补充 MobileGlues 插件渲染器发现（包名白名单 + 官方签名 SHA-256）与启动 env/UI 接入 | AI Agent |
+| 2026-12-17 | v1.11 | 补充初始化资源预下载：LWJGL 四桶缓存到 `QML/Runtime/lwjgl`、启动复制到 gameDir/libraries，POJAVEXEC 下载端点与 Android/桌面向导行为 | AI Agent |
+| 2026-12-17 | v1.12 | 补充 MobileGlues 插件渲染器发现（包名白名单 + 官方签名 SHA-256）与启动 env/UI 接入 | AI Agent |

@@ -17,6 +17,7 @@ pub mod loader;
 pub mod local_yggdrasil;
 pub mod log;
 pub mod loganalysis;
+pub mod lwjgl;
 pub mod mcmod;
 pub mod modpack;
 pub mod modpack_update;

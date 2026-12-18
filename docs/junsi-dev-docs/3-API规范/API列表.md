@@ -830,6 +830,16 @@ Yggdrasil.MinecraftToken.Create Yggdrasil.Server.Join`。
 | POST | `/download/{taskId}/resume` | 恢复下载 |
 | GET | `/download/active` | 获取所有活跃下载状态 |
 
+### 初始化资源（Android / LWJGL 兼容平台）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/lwjgl/status` | 返回 `{ "supported", "installed", "missing", "total" }`；检查启动器缓存 `{BaseDir}/QML/Runtime/lwjgl` 中四桶（legacy/3.3.3/3.4.1/3.4.3）当前平台 LWJGL 兼容库 |
+| POST | `/api/lwjgl/download` | 下载当前平台四桶缺失文件并校验 SHA1；启动时按实例适配清单复制到 `{gameDir}/libraries` |
+| GET | `/api/renderer` / POST `/api/renderer/{id}/download` | Android 渲染器清单与安装 |
+| GET | `/api/pojavexec/status` | Android `libpojavexec.so` 安装状态（固定路径 `{BaseDir}/exec/libpojavexec.so`） |
+| POST | `/api/pojavexec/download` | 下载并校验 Android `libpojavexec.so` |
+
 ---
 
 ## 8. 启动 Launch

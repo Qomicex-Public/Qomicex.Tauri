@@ -33,6 +33,7 @@ class QomicexApplication : Application() {
         ExecBridge.setApplicationContext(this)
         ExecBridge.install(applicationInfo.dataDir)
         if (currentProcessName() == packageName) {
+            UpdateInstaller.init(this)
             GameServiceClient.install(this)
             if (BuildConfig.DEBUG) {
                 OverlayModuleRegistry.register(DebugOverlayModule(getString(R.string.overlay_debug_title)))

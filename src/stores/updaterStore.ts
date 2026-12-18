@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import { get, post } from '../api/client.ts'
 import {
   clearPendingInstall,
+  fetchAutoInstallState,
   stagePendingInstall,
   takePendingInstall,
   type AutoInstallTake,
@@ -13,6 +14,7 @@ import {
 } from '../api/update.ts'
 import { getSettings } from '../api/settings.ts'
 import { APP_INFO } from '../constants/credits.ts'
+import { IS_ANDROID_BUILD } from '../lib/platform.ts'
 import { stagedChannelMatchesCurrent } from '../lib/updateChannel.ts'
 import { logError, logWarn } from '../lib/frontendLog.ts'
 
@@ -112,6 +114,11 @@ let pollTimer: ReturnType<typeof setTimeout> | null = null
  */
 let downloadGeneration = 0
 
+/** 供前台恢复路径捕获当前代号，避免 discard/reset 后的迟到响应恢复 Toast。 */
+export function getUpdaterRecoveryGeneration(): number {
+  return downloadGeneration
+}
+
 /** 让所有在飞下载失效（配合各自的代号比对使用）。 */
 function invalidateDownloads() {
   downloadGeneration += 1
@@ -130,6 +137,10 @@ const DOWNLOAD_ABORTED = 'UPDATE_DOWNLOAD_ABORTED'
 
 async function runUpdater(packagePath: string, signature: string, version: string, changelog: string | undefined) {
   const { invoke } = await import('@tauri-apps/api/core')
+  if (IS_ANDROID_BUILD) {
+    await invoke('install_android_update', { packagePath })
+    return
+  }
   await invoke('run_updater', { packagePath, signature, version, changelog })
 }
 
@@ -152,7 +163,7 @@ async function downloadToUpdates(
   onProgress: (progress: number) => void,
 ): Promise<{ taskId: string; targetPath: string }> {
   const dataDir = currentDataDir()
-  const fileName = `qomicex-update-${plan.version}.zip`
+  const fileName = `qomicex-update-${plan.version}.${IS_ANDROID_BUILD ? 'apk' : 'zip'}`
   const res = await post<{ taskId: string; targetPath: string }>('/plugins/download/start', {
     url: plan.packageUrl,
     targetPath: `${dataDir}/updates/${fileName}`,
@@ -222,7 +233,7 @@ export const useUpdaterStore = create<UpdaterState>((set, getState) => ({
       return
     }
     if (getState().phase !== 'idle' && getState().phase !== 'error' && getState().phase !== 'ready') return
-    if (!plan.packageUrl || !plan.signature || !plan.version) {
+    if (!plan.packageUrl || !plan.version || (!IS_ANDROID_BUILD && !plan.signature)) {
       set({ phase: 'error', error: 'UPDATE_PLAN_INCOMPLETE' })
       return
     }
@@ -237,7 +248,24 @@ export const useUpdaterStore = create<UpdaterState>((set, getState) => ({
     try {
       const res = await downloadToUpdates(plan, (progress) => set({ phase: 'downloading', progress }))
       set({ phase: 'installing', progress: 100 })
-      await runUpdater(res.targetPath, plan.signature, plan.version, plan.changelog)
+      if (IS_ANDROID_BUILD) {
+        set({
+          staged: {
+            version: plan.version,
+            packagePath: res.targetPath,
+            signature: plan.signature ?? '',
+            changelog: plan.changelog ?? '',
+            attempts: 0,
+            channel: plan.channel,
+          },
+          toastDismissed: false,
+        })
+      }
+      await runUpdater(res.targetPath, plan.signature ?? '', plan.version, plan.changelog)
+      if (IS_ANDROID_BUILD) {
+        set({ phase: 'ready', progress: 100 })
+        return
+      }
       // 成功路径应用已退出；若仍在运行说明 updater 未生效
       set({ phase: 'error', error: 'UPDATER_NOT_CONFIRMED' })
     } catch (e) {
@@ -251,7 +279,7 @@ export const useUpdaterStore = create<UpdaterState>((set, getState) => ({
     // 只从 idle 进入：已在下载/待安装/安装中时不重复发起（后台检查每次启动只跑一次，
     // 但用户可能在设置页手动触发，需幂等）。
     if (getState().phase !== 'idle') return
-    if (!plan.packageUrl || !plan.signature || !plan.version) return
+    if (!plan.packageUrl || !plan.version || (!IS_ANDROID_BUILD && !plan.signature)) return
     set({ phase: 'starting', progress: 0, version: plan.version, error: undefined })
     try {
       const res = await downloadToUpdates(plan, (progress) => set({ phase: 'downloading', progress }))
@@ -269,7 +297,7 @@ export const useUpdaterStore = create<UpdaterState>((set, getState) => ({
       const staged: PendingUpdateInstall = {
         version: plan.version,
         packagePath: res.targetPath,
-        signature: plan.signature,
+        signature: plan.signature ?? '',
         changelog: plan.changelog ?? '',
         attempts: 0,
         // 记下落盘时的列车：启动自动安装前据此比对当前有效通道，跨列车则不装
@@ -306,6 +334,10 @@ export const useUpdaterStore = create<UpdaterState>((set, getState) => ({
     set({ phase: 'installing', progress: 100 })
     try {
       await runUpdater(staged.packagePath, staged.signature, staged.version, staged.changelog)
+      if (IS_ANDROID_BUILD) {
+        set({ phase: 'ready', progress: 100 })
+        return
+      }
       // 成功路径应用已退出；若仍在运行说明 updater 未生效
       set({ phase: 'error', error: 'UPDATER_NOT_CONFIRMED' })
     } catch (e) {
@@ -319,6 +351,32 @@ export const useUpdaterStore = create<UpdaterState>((set, getState) => ({
     if (!dataDir) return
     // 启动路径只处理 ready：安装失败后不应在同一次启动里反复重试。
     if (getState().phase !== 'idle') return
+    if (IS_ANDROID_BUILD) {
+      const generation = downloadGeneration
+      try {
+        const state = await fetchAutoInstallState(dataDir)
+        if (generation !== downloadGeneration) return
+        if (getSettings().updateAutoInstall === false) return
+        const pending = state.pending
+        if (!pending) return
+        const norm = (v: string) => (v || '').trim().replace(/^v+/i, '')
+        if (norm(pending.version) === norm(APP_INFO.version)) {
+          await clearPendingInstall(dataDir)
+          return
+        }
+        if (!stagedChannelMatchesCurrent(pending.channel, APP_INFO.version)) {
+          logWarn('updater.autoInstall.channelMismatch', pending.channel, {
+            current: APP_INFO.version,
+          })
+          await clearPendingInstall(dataDir)
+          return
+        }
+        getState().restoreStaged(pending)
+      } catch (e) {
+        logWarn('updater.restoreStaged', e)
+      }
+      return
+    }
     let taken: AutoInstallTake
     try {
       taken = await takePendingInstall(dataDir)
