@@ -76,6 +76,7 @@ fn routes() -> Router<SharedState> {
         .merge(endpoints::instance_logs::router())
         .merge(endpoints::renderers::router())
         .merge(endpoints::pojavexec::router())
+        .merge(endpoints::lwjgl::router())
         .merge(endpoints::resource::router())
         .merge(endpoints::resource_center::router())
         .merge(endpoints::resource_download::router())

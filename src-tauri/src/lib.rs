@@ -18,6 +18,8 @@ mod curseforge_dl;
 #[cfg(target_os = "android")]
 mod android_exit_hook;
 #[cfg(target_os = "android")]
+mod android_updater;
+#[cfg(target_os = "android")]
 mod backend_host;
 mod deep_link;
 mod dialog_cmd;
@@ -471,6 +473,20 @@ pub fn run() {
             backend_host::request_public_storage_access,
             #[cfg(all(target_os = "android", debug_assertions))]
             backend_host::android_jvm_probe,
+            #[cfg(target_os = "android")]
+            android_updater::install_android_update,
+            #[cfg(target_os = "android")]
+            android_updater::update_auto_install_state,
+            #[cfg(target_os = "android")]
+            android_updater::stage_pending_update_install,
+            #[cfg(target_os = "android")]
+            android_updater::take_pending_update_install,
+            #[cfg(target_os = "android")]
+            android_updater::clear_pending_update_install,
+            #[cfg(target_os = "android")]
+            android_updater::take_pending_update_notice,
+            #[cfg(target_os = "android")]
+            android_updater::take_pending_update_error,
             #[cfg(desktop)]
             curseforge_dl::open_blocked_download_window,
             #[cfg(desktop)]

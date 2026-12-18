@@ -22,9 +22,56 @@ import { resolveIsAndroid } from '../lib/platform.ts'
 import { ApiError } from '../api/client.ts'
 import { listRenderers, downloadRenderer, saveInstalledRenderer } from '../api/renderers.ts'
 import type { RendererPackage, InstalledRenderer } from '../api/renderers.ts'
+import {
+  downloadLwjgl,
+  downloadPojavexec,
+  getLwjglStatus,
+  getPojavexecStatus,
+} from '../api/androidResources.ts'
+import type { LwjglStatus, PojavexecStatus } from '../api/androidResources.ts'
 
 /** 向导必需的四档 Java 主版本（Minecraft 26.1+ 需要 Java 25） */
 const REQUIRED_JAVA_VERSIONS = [8, 17, 21, 25]
+
+const JAVA_DOWNLOAD_ACTIVE_STATUSES = new Set([
+  'queued',
+  'resolving',
+  'downloading',
+  'extracting',
+  'registering',
+  'paused',
+])
+
+function isJavaDownloadActive(status: string | undefined): boolean {
+  return !!status && JAVA_DOWNLOAD_ACTIVE_STATUSES.has(status)
+}
+
+function javaDownloadStatusKey(status: string): string {
+  switch (status) {
+    case 'queued':
+      return 'wizard.javaDownloadQueued'
+    case 'resolving':
+      return 'wizard.javaDownloadResolving'
+    case 'downloading':
+      return 'wizard.javaDownloading'
+    case 'extracting':
+      return 'wizard.javaDownloadExtracting'
+    case 'registering':
+      return 'wizard.javaDownloadRegistering'
+    case 'paused':
+      return 'wizard.javaDownloadPaused'
+    case 'failed':
+      return 'wizard.javaDownloadFailed'
+    case 'cancelled':
+      return 'wizard.javaDownloadCancelled'
+    default:
+      return 'wizard.javaDownloadQueued'
+  }
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof ApiError ? e.displayMessage : e instanceof Error ? e.message : String(e)
+}
 
 function detectPlatform(): string {
   const ua = navigator.userAgent
@@ -86,6 +133,15 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
   const [rendererInstalled, setRendererInstalled] = useState<InstalledRenderer | null>(null)
   const [rendererInstalling, setRendererInstalling] = useState(false)
   const [rendererInstallError, setRendererInstallError] = useState('')
+  const [lwjglStatus, setLwjglStatus] = useState<LwjglStatus | null>(null)
+  const [lwjglLoading, setLwjglLoading] = useState(false)
+  const [lwjglInstalling, setLwjglInstalling] = useState(false)
+  const [lwjglError, setLwjglError] = useState('')
+  const [pojavexecStatus, setPojavexecStatus] = useState<PojavexecStatus | null>(null)
+  const [pojavexecLoading, setPojavexecLoading] = useState(false)
+  const [pojavexecInstalling, setPojavexecInstalling] = useState(false)
+  const [pojavexecError, setPojavexecError] = useState('')
+  const [batchDownloading, setBatchDownloading] = useState(false)
 
   // 步骤序列：quick 6 步（模式/语言/主题/Java/内存/完成），custom 9 步
   const stepCount = mode === 'custom' ? 9 : 6
@@ -150,6 +206,39 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
     void loadRendererList()
   }, [open, isJavaStep, isAndroid, loadRendererList])
 
+  const loadLwjglStatus = useCallback(async () => {
+    setLwjglLoading(true)
+    try {
+      const status = await getLwjglStatus()
+      setLwjglStatus(status)
+      setLwjglError(status.error ?? '')
+    } catch (e) {
+      setLwjglStatus({ supported: isAndroid, installed: false, missing: 0, total: 0, error: errorMessage(e) })
+      setLwjglError(errorMessage(e))
+    } finally {
+      setLwjglLoading(false)
+    }
+  }, [isAndroid])
+
+  const loadPojavexecStatus = useCallback(async () => {
+    setPojavexecLoading(true)
+    try {
+      const status = await getPojavexecStatus()
+      setPojavexecStatus(status)
+      setPojavexecError('')
+    } catch (e) {
+      setPojavexecError(errorMessage(e))
+    } finally {
+      setPojavexecLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open || !isJavaStep) return
+    void loadLwjglStatus()
+    if (isAndroid) void loadPojavexecStatus()
+  }, [open, isJavaStep, isAndroid, loadLwjglStatus, loadPojavexecStatus])
+
   // 下载源步骤：测速
 
   // 系统信息：内存步骤的滑块上界与占用条
@@ -180,7 +269,12 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
     [byVersion]
   )
   const selectedRendererInstalled = !!rendererInstalled && rendererInstalled.renderer === rendererId
-  const resourcesReady = javaReady && selectedRendererInstalled
+  const lwjglInstalled = !!lwjglStatus?.installed
+  const pojavexecInstalled = !!pojavexecStatus?.installed
+  const resourcesReady = javaReady && selectedRendererInstalled && lwjglInstalled && pojavexecInstalled
+  const javaAnyActive = REQUIRED_JAVA_VERSIONS.some((v) => isJavaDownloadActive(javaDownloads[v]?.status))
+  const resourceStatusLoading = rendererLoading || lwjglLoading || pojavexecLoading
+  const anyResourceBusy = javaAnyActive || rendererInstalling || lwjglInstalling || pojavexecInstalling || batchDownloading
 
   const applyTheme = useCallback((next: 'dark' | 'light') => {
     setTheme(next)
@@ -208,12 +302,12 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
 
   function canNext(): boolean {
     if (step === 1) return !!mode
-    if (isJavaStep) return javaReady && !javaScanning && (!isAndroid || selectedRendererInstalled)
+    if (isJavaStep) return !javaScanning && (isAndroid ? resourcesReady : javaReady)
     return true
   }
 
   function handleNext() {
-    if (isJavaStep && (!javaReady || (isAndroid && !selectedRendererInstalled))) return
+    if (isJavaStep && (isAndroid ? !resourcesReady : !javaReady)) return
     setSaveError('')
     setStep((s) => Math.min(stepCount - 1, s + 1))
   }
@@ -248,16 +342,68 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
       saveInstalledRenderer(installed)
       setRendererInstalled(installed)
     } catch (e) {
-      setRendererInstallError(
-        e instanceof ApiError ? e.displayMessage : e instanceof Error ? e.message : String(e),
-      )
+      setRendererInstallError(errorMessage(e))
     } finally {
       setRendererInstalling(false)
     }
   }
 
+  async function installLwjgl() {
+    if (lwjglInstalling) return
+    setLwjglInstalling(true)
+    setLwjglError('')
+    try {
+      const status = await downloadLwjgl()
+      setLwjglStatus(status)
+      setLwjglError(status.error ?? '')
+    } catch (e) {
+      setLwjglError(errorMessage(e))
+    } finally {
+      setLwjglInstalling(false)
+    }
+  }
+
+  async function installPojavexec() {
+    if (pojavexecInstalling) return
+    setPojavexecInstalling(true)
+    setPojavexecError('')
+    try {
+      const status = await downloadPojavexec()
+      setPojavexecStatus(status)
+    } catch (e) {
+      setPojavexecError(errorMessage(e))
+    } finally {
+      setPojavexecInstalling(false)
+    }
+  }
+
+  async function downloadAllResources() {
+    if (batchDownloading || resourceStatusLoading) return
+    setBatchDownloading(true)
+    const jobs: Promise<void>[] = []
+    for (const v of REQUIRED_JAVA_VERSIONS) {
+      if (!byVersion(v) && !isJavaDownloadActive(javaDownloads[v]?.status)) {
+        jobs.push(downloadJava(v))
+      }
+    }
+    if (!selectedRendererInstalled && !rendererInstalling && rendererList.length > 0) {
+      jobs.push(installRenderer())
+    }
+    if (isAndroid && lwjglStatus?.supported !== false && !lwjglStatus?.installed && !lwjglInstalling) {
+      jobs.push(installLwjgl())
+    }
+    if (isAndroid && !pojavexecStatus?.installed && !pojavexecInstalling) {
+      jobs.push(installPojavexec())
+    }
+    try {
+      await Promise.allSettled(jobs)
+    } finally {
+      setBatchDownloading(false)
+    }
+  }
+
   async function downloadJava(version: number) {
-    if (javaDownloads[version]?.status === 'downloading' || javaDownloads[version]?.status === 'queued') return
+    if (isJavaDownloadActive(javaDownloads[version]?.status)) return
     try {
       const catalog = await getJavaDownloadCatalog()
       const vendor = catalog.vendors.find((v) => v.versions.includes(version)) ?? catalog.vendors[0]
@@ -269,8 +415,10 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
         architecture: vendor.architectures[0] ?? detectArch(),
       })
       setJavaDownloads((d) => ({ ...d, [version]: { taskId: res.taskId, status: 'queued', progress: 0 } }))
-      void pollJavaDownload(res.taskId, version)
-    } catch { /* 下载启动失败，保持未下载状态 */ }
+      await pollJavaDownload(res.taskId, version)
+    } catch {
+      setJavaDownloads((d) => ({ ...d, [version]: { taskId: '', status: 'failed', progress: 0 } }))
+    }
   }
 
   async function pollJavaDownload(taskId: string, version: number) {
@@ -600,12 +748,17 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                     {REQUIRED_JAVA_VERSIONS.map((v) => {
                       const found = byVersion(v)
                       const dl = javaDownloads[v]
+                      const active = isJavaDownloadActive(dl?.status)
+                      const statusLabel = dl
+                        ? t(javaDownloadStatusKey(dl.status), { progress: String(Math.round(dl.progress)) })
+                        : t('wizard.javaMissing')
+                      const failed = dl?.status === 'failed' || dl?.status === 'cancelled'
                       return (
                         <div key={v} className="flex items-center gap-3 rounded-lg border px-4 py-3">
                           <div className="flex-1 min-w-0">
                             <div className="text-sm font-medium">{t(`wizard.javaVersion${v}`)}</div>
                             <div className="truncate text-xs text-muted-foreground font-mono">
-                              {found ? found.path : dl ? dl.status : t('wizard.javaMissing')}
+                              {found ? found.path : statusLabel}
                             </div>
                           </div>
                           {found ? (
@@ -613,12 +766,12 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                               <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5"/></svg>
                               {t('wizard.javaFound')}
                             </span>
-                          ) : dl && (dl.status === 'downloading' || dl.status === 'queued') ? (
+                          ) : active ? (
                             <div className="flex items-center gap-2">
                               <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
                                 <div className="h-full w-full origin-left rounded-full bg-primary transition-transform" style={{ transform: `scaleX(${Math.max(0, Math.min(100, dl.progress)) / 100})` }} />
                               </div>
-                              <span className="text-xs text-muted-foreground">{t('wizard.javaDownloading', { progress: String(Math.round(dl.progress)) })}</span>
+                              <span className="whitespace-nowrap text-xs text-muted-foreground">{statusLabel}</span>
                             </div>
                           ) : dl && dl.status === 'completed' ? (
                             <span className="flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
@@ -626,10 +779,21 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                               {t('wizard.javaDownloaded')}
                             </span>
                           ) : (
-                            <Button size="sm" variant="outline" onClick={() => downloadJava(v)} className="gap-1">
-                              <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-                              {t('wizard.javaDownload')}
-                            </Button>
+                            <div className="flex shrink-0 items-center gap-2">
+                              {failed && (
+                                <span className="text-xs text-destructive">{statusLabel}</span>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void downloadJava(v)}
+                                disabled={batchDownloading}
+                                className="gap-1"
+                              >
+                                <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+                                {failed ? t('common.retry') : t('wizard.javaDownload')}
+                              </Button>
+                            </div>
                           )}
                         </div>
                       )
@@ -637,7 +801,7 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                   </div>
                 )}
                 {!javaScanning && (
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className={cn('text-xs', (isAndroid ? resourcesReady : javaReady) ? 'text-primary' : 'text-muted-foreground')}>
                       {isAndroid
                         ? resourcesReady
@@ -647,9 +811,25 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                           ? t('wizard.javaReady')
                           : t('wizard.javaRequired')}
                     </span>
-                    <Button size="sm" variant="ghost" onClick={rescanJava}>
-                      {t('wizard.javaScanAgain')}
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      {isAndroid && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void downloadAllResources()}
+                          disabled={resourcesReady || anyResourceBusy || resourceStatusLoading}
+                          className="gap-1"
+                        >
+                          {batchDownloading && (
+                            <svg className="h-3 w-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                          )}
+                          {batchDownloading ? t('wizard.resourcesDownloadingAll') : t('wizard.resourcesOneClick')}
+                        </Button>
+                      )}
+                      <Button size="sm" variant="ghost" onClick={rescanJava}>
+                        {t('wizard.javaScanAgain')}
+                      </Button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -722,6 +902,107 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                           </Button>
                         </div>
                       )}
+                    </div>
+                  )}
+                </div>
+              )}
+              {(isAndroid || lwjglStatus?.supported) && (
+                <div className="space-y-2">
+                  <div className="text-sm font-medium">{t('wizard.lwjglItemTitle')}</div>
+                  {lwjglLoading || (!lwjglStatus && !lwjglError) ? (
+                    <div className="flex items-center gap-3 rounded-lg border px-4 py-3 text-sm text-muted-foreground">
+                      <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                      {t('wizard.lwjglLoading')}
+                    </div>
+                  ) : lwjglInstalling ? (
+                    <div className="flex items-center gap-3 rounded-lg border px-4 py-3 text-sm text-muted-foreground">
+                      <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                      {t('wizard.lwjglInstalling')}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {lwjglError && (
+                        <p className="text-xs text-destructive">
+                          {t('wizard.lwjglInstallFailed')}：{lwjglError}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
+                        <span className="min-w-0 truncate text-xs text-muted-foreground">
+                          {lwjglInstalled
+                            ? `${lwjglStatus?.total ?? 0} ${t('wizard.lwjglReady')}`
+                            : lwjglError
+                              ? ''
+                              : t('wizard.lwjglMissing', {
+                                  missing: String(lwjglStatus?.missing ?? 0),
+                                  total: String(lwjglStatus?.total ?? 0),
+                                })}
+                        </span>
+                        {lwjglInstalled ? (
+                          <span className="flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
+                            <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5"/></svg>
+                            {t('wizard.rendererInstalled')}
+                          </span>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void installLwjgl()}
+                            disabled={batchDownloading}
+                            className="shrink-0 gap-1"
+                          >
+                            <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+                            {lwjglError ? t('common.retry') : t('wizard.lwjglInstall')}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {isAndroid && (
+                <div className="space-y-2">
+                  <div className="text-sm font-medium">{t('wizard.pojavexecItemTitle')}</div>
+                  {pojavexecLoading || (!pojavexecStatus && !pojavexecError) ? (
+                    <div className="flex items-center gap-3 rounded-lg border px-4 py-3 text-sm text-muted-foreground">
+                      <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                      {t('wizard.pojavexecLoading')}
+                    </div>
+                  ) : pojavexecInstalling ? (
+                    <div className="flex items-center gap-3 rounded-lg border px-4 py-3 text-sm text-muted-foreground">
+                      <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                      {t('wizard.pojavexecInstalling')}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {pojavexecError && (
+                        <p className="text-xs text-destructive">
+                          {t('wizard.pojavexecInstallFailed')}：{pojavexecError}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
+                        <span className="min-w-0 truncate text-xs text-muted-foreground">
+                          {pojavexecInstalled
+                            ? `libpojavexec.so${pojavexecStatus?.version ? ` ${pojavexecStatus.version}` : ''}`
+                            : t('wizard.pojavexecMissing')}
+                        </span>
+                        {pojavexecInstalled ? (
+                          <span className="flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
+                            <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5"/></svg>
+                            {t('wizard.rendererInstalled')}
+                          </span>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void installPojavexec()}
+                            disabled={batchDownloading}
+                            className="shrink-0 gap-1"
+                          >
+                            <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+                            {pojavexecError ? t('common.retry') : t('wizard.pojavexecInstall')}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
