@@ -28,6 +28,10 @@
 -keep class com.tauri_app.qomicex_launcher.UpdateInstaller {
     public static boolean installApk(android.content.Context, java.lang.String);
 }
+# RendererPlugins.queryJson 由 Rust 通过 JNI 反射调用，release minify 必须保留类名与方法
+-keep class com.tauri_app.qomicex_launcher.RendererPlugins {
+    public static java.lang.String queryJson(android.content.Context);
+}
 -keepclasseswithmembernames class * {
     native <methods>;
 }

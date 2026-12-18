@@ -256,10 +256,11 @@ fn mobileglues_license() -> RendererLicense {
     }
 }
 
-fn plugin_package_from(
+fn plugin_package_with_abi(
     plugin: crate::services::renderer_plugin::DetectedPlugin,
+    abi: Option<&str>,
 ) -> Option<RendererPackage> {
-    let abi = target_arch()?.to_string();
+    let abi = abi?.to_string();
     plugin.dir()?;
     Some(RendererPackage {
         renderer: plugin.id,
@@ -270,6 +271,12 @@ fn plugin_package_from(
         license: mobileglues_license(),
         plugin: true,
     })
+}
+
+fn plugin_package_from(
+    plugin: crate::services::renderer_plugin::DetectedPlugin,
+) -> Option<RendererPackage> {
+    plugin_package_with_abi(plugin, target_arch())
 }
 
 fn merge_plugin_package(items: &mut Vec<RendererPackage>, plugin: Option<RendererPackage>) {
@@ -743,12 +750,18 @@ mod tests {
 
     #[test]
     fn plugin_package_marks_plugin_and_replaces_manifest_entry() {
-        let plugin = plugin_package_from(crate::services::renderer_plugin::DetectedPlugin {
+        let detected = crate::services::renderer_plugin::DetectedPlugin {
             id: MOBILEGLUES_RENDERER.into(),
             version: "2.0.1.1".into(),
             lib_path: PathBuf::from("/data/app/mg/lib/arm64/libmobileglues.so"),
-        })
-        .expect("插件包应可构造");
+        };
+        assert!(
+            plugin_package_with_abi(detected.clone(), None).is_none(),
+            "不支持 ABI 的架构应返回 None"
+        );
+        let plugin = plugin_package_with_abi(detected.clone(), Some("arm64"))
+            .expect("受支持 ABI 的插件包应可构造");
+        assert_eq!(plugin.abi, "arm64");
         assert!(plugin.plugin);
         assert!(plugin.files.is_empty());
         assert_eq!(

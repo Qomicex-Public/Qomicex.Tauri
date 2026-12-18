@@ -269,6 +269,7 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
     [byVersion]
   )
   const selectedRenderer = rendererList.find((p) => p.renderer === rendererId)
+  const activeRenderer = rendererInstalled?.renderer === rendererId ? rendererInstalled : selectedRenderer
   const selectedRendererInstalled =
     (!!rendererInstalled && rendererInstalled.renderer === rendererId) || !!selectedRenderer?.plugin
   const lwjglInstalled = !!lwjglStatus?.installed
@@ -874,8 +875,8 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                       {selectedRendererInstalled ? (
                         <div className="flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
                           <div className="truncate text-xs text-muted-foreground font-mono">
-                            {rendererLabel(rendererInstalled?.renderer ?? selectedRenderer?.renderer ?? rendererId)}{' '}
-                            {rendererInstalled?.version ?? selectedRenderer?.version}
+                            {rendererLabel(activeRenderer?.renderer ?? rendererId)}{' '}
+                            {activeRenderer?.version}
                           </div>
                           <span className="flex items-center gap-1 shrink-0 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
                             <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5"/></svg>

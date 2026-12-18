@@ -391,23 +391,31 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
       .then((list) => {
         if (cancelled) return
         const local = readInstalledRenderer()
-        if (!local) {
-          setInstalledRenderer(null)
-          return
+        const selectedId = getSettings().androidRenderer || 'ng-gl4es'
+        const plugin = list.find((p) => p.plugin && p.renderer === selectedId)
+        let next: InstalledRenderer | null = null
+        if (plugin) {
+          next = {
+            renderer: plugin.renderer,
+            version: plugin.version,
+            abi: plugin.abi,
+            license: plugin.license,
+          }
+        } else if (local) {
+          const pkg = list.find((p) => p.renderer === local.renderer)
+          if (pkg) {
+            next = {
+              ...local,
+              version: pkg.version,
+              abi: pkg.abi,
+              license: pkg.license,
+            }
+          } else if (local.renderer !== 'mobileglues') {
+            next = local
+          }
         }
-        const pkg = list.find((p) => p.renderer === local.renderer)
-        if (!pkg) {
-          setInstalledRenderer(local)
-          return
-        }
-        const updated: InstalledRenderer = {
-          ...local,
-          version: pkg.version,
-          abi: pkg.abi,
-          license: pkg.license,
-        }
-        saveInstalledRenderer(updated)
-        setInstalledRenderer(updated)
+        if (next) saveInstalledRenderer(next)
+        setInstalledRenderer(next)
       })
       .catch(() => {})
       .finally(() => {
