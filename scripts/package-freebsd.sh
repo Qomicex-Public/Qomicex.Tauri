@@ -19,6 +19,7 @@ VERSION="${VERSION:?VERSION 必须设置}"
 ARCH="${ARCH:?ARCH 必须设置}"
 TARGET="${TARGET:?TARGET 必须设置}"
 FREEBSD_MAJOR="${FREEBSD_MAJOR:-15}"
+FREEBSD_MINOR="${FREEBSD_MINOR:-1}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="${BIN:-$REPO_ROOT/src-tauri/target/$TARGET/release/Qomicex Launcher}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist-freebsd-$ARCH}"
@@ -106,6 +107,7 @@ python3 "$REPO_ROOT/scripts/ci/make-freebsd-pkg.py" \
   --version "$VER" \
   --arch "$PKG_FREEBSD_ARCH" \
   --abi-major "$FREEBSD_MAJOR" \
+  --osversion-code "$((FREEBSD_MAJOR * 100000 + FREEBSD_MINOR * 1000))" \
   --comment "Minecraft Launcher" \
   --desc "Minecraft Launcher" \
   --maintainer "qomicex@qomicex.top" \

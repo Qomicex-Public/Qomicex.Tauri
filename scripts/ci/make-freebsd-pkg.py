@@ -67,6 +67,7 @@ def main() -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--arch", required=True, choices=["amd64", "aarch64"])
     parser.add_argument("--abi-major", required=True)
+    parser.add_argument("--osversion-code", required=True)
     parser.add_argument("--comment", default="Minecraft Launcher")
     parser.add_argument("--desc", default="Minecraft Launcher")
     parser.add_argument("--maintainer", default="qomicex@qomicex.top")
@@ -129,6 +130,7 @@ def main() -> int:
         "annotations": {
             "build_timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
             "built_by": "qomicex-cicd",
+            "FreeBSD_version": args.osversion_code,
         },
         "files": files,
     }
