@@ -175,7 +175,7 @@ jobs:
               ;;
             freebsd)
               sudo apt-get install -y clang lld llvm pkg-config protobuf-compiler \
-                libssl-dev libclang-dev zip
+                libssl-dev libclang-dev zip zstd
               ;;
           esac
 

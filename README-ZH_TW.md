@@ -152,7 +152,7 @@
 | **Windows** | `x64`, `ARM64` | Windows 10 (1809+) | `.exe` |
 | **macOS** | `x64`, `ARM64` | macOS 10.15+ | `.dmg` |
 | **Linux** | `x64`, `ARM64`, `LoongArch64`（experimental） | Ubuntu 20.04+ / glibc 2.28+ | `x64`/`ARM64`：`.AppImage`、`.deb`、`.rpm`；`LoongArch64`：`.deb`、`.rpm` |
-| **FreeBSD**（experimental） | `x64`, `ARM64` | FreeBSD 15.2+ | `.tar.gz` |
+| **FreeBSD**（experimental） | `x64`, `ARM64` | FreeBSD 15.1+ | `.pkg` |
 | **Android**（experimental） | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Android 7.0+ | `.apk` |
 
 > **實驗性平台說明**：FreeBSD、Android 與 Linux LoongArch64 屬於實驗性支援，可能不穩定、仍在測試迭代中且可能被廢棄，不保證提供與正式支援平台相同的體驗與穩定性。

@@ -58,7 +58,7 @@
 | 项 | 结果 |
 |----|------|
 | Android 移动端基础能力（进程内后端、JVM Service、渲染器与窗口层、精确退出码、双默认目录） | **已实现**：ADR-146 / 147 / 148 / 149 / 150，含 x86_64 模拟器主菜单冒烟 |
-| FreeBSD x64/ARM64、Linux LoongArch64 与 Android 三 ABI 的 CI 交叉编译及发布产物 | **已实现**：ADR-151，`.github/workflows/reusable-platform-build.yml`；FreeBSD 走 `/usr/local` 布局 tar.gz + system 自更新 zip，LoongArch64 产出 deb/rpm + system 自更新 zip |
+| FreeBSD x64/ARM64、Linux LoongArch64 与 Android 三 ABI 的 CI 交叉编译及发布产物 | **已实现**：ADR-151，`.github/workflows/reusable-platform-build.yml`；FreeBSD 走 `/usr/local` 布局 modern pkgng `.pkg` + system 自更新 zip，LoongArch64 产出 deb/rpm + system 自更新 zip |
 | Android 渲染器设置（全局/实例、分辨率缩放、帧率上限） | **已实现**：PR #565（a0b82ebb），清单来自 `/api/renderer` |
 | Android 自更新改用 APK 并拉起系统安装器、初始化资源向导补齐 | **已实现（待合并）**：提交 a1a57ebe / bb68bde9 及后续提交，位于 `feat/android-update-and-init-resources` 分支 |
 | Android 通知栏停止、目录/卡片触屏适配 | **已实现**：PR #566（38d2c63e） |
