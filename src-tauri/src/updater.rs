@@ -127,6 +127,9 @@ pub(crate) fn take_pending_notice(data_dir: &str) -> Option<PendingUpdateNotice>
         return None;
     }
     let updates_dir = Path::new(dir).join("updates");
+    // 每次启动的扫尾（#564）：本函数由前端启动路径无条件调用，正好做兜底
+    // 清理点——新鲜度窗口内跳过的文件最迟在下次启动被清，不依赖后续更新收敛。
+    cleanup_stale_update_packages(&updates_dir);
     if !claim(&updates_dir, CLAIM_FILE) {
         // 没抢到占用：别的实例正在（或刚刚）消费同一份交接
         return None;
@@ -690,6 +693,7 @@ pub(crate) fn take_auto_install(data_dir: &str, current_version: &str) -> AutoIn
         if let Err(e) = write_auto_install(&updates_dir, &state) {
             tauri_log!("updater", "auto install clear failed: {e}");
         }
+        cleanup_stale_update_packages(&updates_dir);
         return AutoInstallTake {
             status: "installed".into(),
             version: Some(version),
@@ -709,6 +713,7 @@ pub(crate) fn take_auto_install(data_dir: &str, current_version: &str) -> AutoIn
         if let Err(e) = write_auto_install(&updates_dir, &state) {
             tauri_log!("updater", "auto install clear failed: {e}");
         }
+        cleanup_stale_update_packages(&updates_dir);
         return AutoInstallTake {
             status: "installed".into(),
             version: Some(version),
@@ -789,6 +794,93 @@ pub(crate) fn clear_auto_install(data_dir: &str) {
     };
     if let Err(e) = write_auto_install(&updates_dir, &AutoInstallFile::default()) {
         tauri_log!("updater", "auto install clear failed: {e}");
+    }
+    cleanup_stale_update_packages(&updates_dir);
+}
+
+/// 清理时跳过的「刚落盘」窗口（秒）：正在下载/刚暂存的包 mtime 就在当下，
+/// 60s 足以避开活动写入与刚登记的待安装包，又不让确认作废的残留长期堆积。
+const CLEANUP_MIN_AGE_SECS: u64 = 60;
+
+/// 清掉 updates 目录里已无人引用的更新包与签名（issue #564）。
+///
+/// 此前包只写不删：每次更新在 `updates/` 落一份 `qomicex-update-<ver>.zip`
+/// 与一份 `.sig`，多次更新后各历史版本堆积在目录里。在版本已确认收敛的
+/// 点调用（待安装记录已装成或已作废清除），并由 `take_pending_notice`
+/// 在每次启动时扫尾兜底；仍被磁盘上待安装记录引用的那个包保留。
+/// 尽力而为：读不到目录或删不掉（被占用）只跳过，绝不影响启动与更新。
+///
+/// 只删文件名形如 `qomicex-update-<semver>.zip|.apk|.sig` 的文件，以及超过
+/// 新鲜度窗口的同命名 `.qdtmp` 半截文件；mtime 在 `CLEANUP_MIN_AGE_SECS`
+/// 内的文件同样跳过（正在写入的下载会不断刷新 mtime，正被保护在内）。
+/// 当前运行版本的包保留——它就是 issue 期望留下的「当前版本相关内容」，
+/// 下个版本更新收敛时它自然变成历史包被清。
+fn cleanup_stale_update_packages(updates_dir: &Path) {
+    let pending_name = |name: &str| -> bool {
+        read_auto_install(updates_dir)
+            .pending
+            .and_then(|p| {
+                Path::new(&p.package_path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            })
+            .as_deref()
+            == Some(name)
+    };
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok();
+    let Ok(entries) = std::fs::read_dir(updates_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(rest) = name.strip_prefix("qomicex-update-") else {
+            continue;
+        };
+        fn stem_of<'a>(s: &'a str) -> Option<&'a str> {
+            s.strip_suffix(".zip")
+                .or_else(|| s.strip_suffix(".apk"))
+                .or_else(|| s.strip_suffix(".sig"))
+        }
+        let Some(stem) = stem_of(rest).or_else(|| rest.strip_suffix(".qdtmp").and_then(stem_of))
+        else {
+            continue;
+        };
+        // 只认本更新链路写出的命名：版本段必须是可解析的 semver。
+        let Ok(parsed) = semver::Version::parse(stem.trim_start_matches('v')) else {
+            continue;
+        };
+        if current.as_ref() == Some(&parsed) {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        // 刚落盘的可能在下载收尾/刚暂存，跳过本轮，下个收敛点再清。
+        let fresh = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .map(|t| {
+                t.elapsed()
+                    .map(|d| d.as_secs() < CLEANUP_MIN_AGE_SECS)
+                    .unwrap_or(true)
+            })
+            .unwrap_or(true);
+        if fresh {
+            continue;
+        }
+        // 删除前复查待安装记录：登记与清理并发时，已被引用的包不删。
+        if pending_name(&name.to_ascii_lowercase()) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            tauri_log!(
+                "updater",
+                "cleaned stale update package: {}",
+                path.display()
+            );
+        }
     }
 }
 
@@ -1066,6 +1158,9 @@ pub fn run_updater(
 /// `data_dir` 即后端 settings 的 dataDir（前端 `getSettings().dataDir`）——
 /// 与 `run_updater` 写入时使用的 `{dataDir}/updates/` 同一目录。前端在版本
 /// 守卫通过（notice.version === 当前运行版本）后才展示，防误报。
+/// 历史包清理（#564）在 `take_pending_notice` 内每次启动扫尾，与是否
+/// 恰好有更新完成交接无关；逐文件的守卫（当前版本/待安装引用/新鲜度）
+/// 在清理函数内保证不会误删。
 #[tauri::command]
 pub fn take_pending_update_notice(data_dir: String) -> Option<PendingUpdateNotice> {
     take_pending_notice(&data_dir)
@@ -1304,6 +1399,15 @@ mod tests {
         pkg
     }
 
+    /// 把 mtime 回拨到 1 小时前：模拟上个会话落下的包，越过清理的
+    /// 「刚落盘」窗口（`CLEANUP_MIN_AGE_SECS`）。
+    fn backdate(path: &Path) {
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let times = std::fs::FileTimes::new()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(3600));
+        f.set_times(times).unwrap();
+    }
+
     /// stage → take 正常路径：记录里带包路径/签名/changelog，attempts 从 0 增到 1。
     #[test]
     fn auto_install_stage_then_take_is_ready_and_counts_attempt() {
@@ -1344,15 +1448,18 @@ mod tests {
         let pkg = fake_package(&updates_dir);
         let dir = data_dir.to_string_lossy().to_string();
         stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "9.9.9", None, None).unwrap();
+        backdate(&pkg);
 
         let taken = take_auto_install(&dir, "9.9.9");
         assert_eq!(taken.status, "installed");
         assert!(taken.install.is_none(), "已装成不得再触发一次安装");
         assert!(!auto_install_state(&dir).has_pending, "记录必须被清掉");
+        assert!(!pkg.exists(), "已装成的更新包必须一并清理（#564）");
         // 再取一次已是 none，不会在后续启动重复触发
         assert_eq!(take_auto_install(&dir, "9.9.9").status, "none");
 
         // 归一化比较：带 v 前缀 / 空白同样识别为已装成
+        std::fs::write(&pkg, b"zip").unwrap();
         stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "v9.9.9", None, None).unwrap();
         assert_eq!(take_auto_install(&dir, " 9.9.9 ").status, "installed");
 
@@ -1418,6 +1525,7 @@ mod tests {
         let pkg = fake_package(&updates_dir);
         let dir = data_dir.to_string_lossy().to_string();
         stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "9.9.9", None, None).unwrap();
+        backdate(&pkg);
 
         clear_auto_install(&dir);
         let state = auto_install_state(&dir);
@@ -1432,10 +1540,9 @@ mod tests {
             .filter_map(|e| e.ok())
             .map(|e| e.file_name())
             .collect();
-        assert_eq!(
-            leftovers,
-            vec![std::ffi::OsString::from("qomicex-update-9.9.9.zip")],
-            "只应剩更新包本体"
+        assert!(
+            leftovers.is_empty(),
+            "记录清掉后更新包本体也应一并清理（#564），got {leftovers:?}"
         );
 
         let _ = std::fs::remove_dir_all(&data_dir);
@@ -1523,18 +1630,110 @@ mod tests {
         let pkg = fake_package(&updates_dir);
         let dir = data_dir.to_string_lossy().to_string();
         stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "1.0.0", None, None).unwrap();
+        backdate(&pkg);
 
         // 当前跑的是 2.0.0（比记录里的 1.0.0 新）→ 跳过并清记录
         let taken = take_auto_install(&dir, "2.0.0");
         assert_eq!(taken.status, "installed");
         assert!(taken.install.is_none(), "旧记录不得触发一次降级安装");
         assert!(!auto_install_state(&dir).has_pending);
+        assert!(!pkg.exists(), "被取代的旧包必须清理（#564）");
 
         // 记录仍比当前新（1.0.0 → 当前 0.9.0）时照常放行
+        std::fs::write(&pkg, b"zip").unwrap();
         stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "1.0.0", None, None).unwrap();
         assert_eq!(take_auto_install(&dir, "0.9.0").status, "ready");
 
         // 版本号无法解析时保守放行（不因解析失败吞掉已下载好的更新）
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    /// 清理（#564）：够旧的历史版本 zip/.sig 与半截 .qdtmp 全删；仍被待安装
+    /// 记录引用的包、当前运行版本的包、刚落盘的包、下载中的 .qdtmp、非 semver
+    /// 命名的同前缀文件保留；同目录的 updater 本体与其它文件不动。
+    #[test]
+    fn cleanup_removes_stale_packages_but_keeps_pending() {
+        let data_dir = temp_data_dir("cleanup");
+        let updates_dir = data_dir.join("updates");
+        let pkg = fake_package(&updates_dir);
+        let current_pkg = format!("qomicex-update-{}.zip", env!("CARGO_PKG_VERSION"));
+        for name in [
+            "qomicex-update-0.1.0-alpha1.0.zip",
+            "qomicex-update-0.1.0-alpha1.0.sig",
+            "qomicex-update-0.1.0-release1.0.zip",
+            "qomicex-update-0.1.0-release1.0.sig",
+            "qomicex-update-notaversion.zip",
+            "qomicex-update-9.9.9.zip.qdtmp",
+            "qomicex-update-8.8.8.zip",
+            "qomicex-update-8.8.8.zip.qdtmp",
+            "unrelated.txt",
+        ] {
+            std::fs::write(updates_dir.join(name), b"x").unwrap();
+        }
+        std::fs::write(updates_dir.join(&current_pkg), b"x").unwrap();
+        // 除「刚落盘」的 8.8.8 外都回拨到上个会话，越过刚落盘窗口
+        for name in [
+            "qomicex-update-0.1.0-alpha1.0.zip",
+            "qomicex-update-0.1.0-alpha1.0.sig",
+            "qomicex-update-0.1.0-release1.0.zip",
+            "qomicex-update-0.1.0-release1.0.sig",
+            "qomicex-update-notaversion.zip",
+            "qomicex-update-9.9.9.zip.qdtmp",
+        ] {
+            backdate(&updates_dir.join(name));
+        }
+        backdate(&updates_dir.join(&current_pkg));
+        std::fs::write(updates_dir.join(UPDATER_EXE), b"exe").unwrap();
+        let dir = data_dir.to_string_lossy().to_string();
+        stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "9.9.9", None, None).unwrap();
+        backdate(&pkg);
+
+        cleanup_stale_update_packages(&updates_dir);
+
+        assert!(pkg.exists(), "待安装记录引用的包必须保留");
+        for name in [
+            "qomicex-update-0.1.0-alpha1.0.zip",
+            "qomicex-update-0.1.0-alpha1.0.sig",
+            "qomicex-update-0.1.0-release1.0.zip",
+            "qomicex-update-0.1.0-release1.0.sig",
+            "qomicex-update-9.9.9.zip.qdtmp",
+        ] {
+            assert!(!updates_dir.join(name).exists(), "历史残留必须清掉: {name}");
+        }
+        for name in [
+            "qomicex-update-notaversion.zip",
+            "qomicex-update-8.8.8.zip",
+            "qomicex-update-8.8.8.zip.qdtmp",
+            "unrelated.txt",
+        ] {
+            assert!(updates_dir.join(name).exists(), "必须保留: {name}");
+        }
+        assert!(
+            updates_dir.join(&current_pkg).exists(),
+            "当前运行版本的包必须保留: {current_pkg}"
+        );
+        assert!(updates_dir.join(UPDATER_EXE).exists());
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    /// 启动扫尾（#564）：没有任何更新完成交接时，每次启动经
+    /// `take_pending_notice` 也会清掉够旧的历史包——不依赖后续更新收敛点。
+    #[test]
+    fn startup_sweep_cleans_stale_packages_without_notice() {
+        let data_dir = temp_data_dir("sweep");
+        let updates_dir = data_dir.join("updates");
+        let stale = fake_package(&updates_dir);
+        // 另一个近期落盘的历史包：本轮扫尾跳过（新鲜度窗口），下次启动再清
+        let fresh = updates_dir.join("qomicex-update-8.8.8.zip");
+        std::fs::write(&fresh, b"zip").unwrap();
+        backdate(&stale);
+        let dir = data_dir.to_string_lossy().to_string();
+
+        assert!(take_pending_notice(&dir).is_none(), "无交接文件时返回 None");
+        assert!(!stale.exists(), "历史包已在本次启动扫尾中清除");
+        assert!(fresh.exists(), "窗口内的新包本轮保留，下次启动再清");
+
         let _ = std::fs::remove_dir_all(&data_dir);
     }
 
@@ -1722,6 +1921,7 @@ mod tests {
         assert!(pkg.exists(), "安装前包不得被删");
 
         // 会话 C：updater 装成，beta32 进程启动 → 收敛并清记录
+        backdate(&pkg);
         let c = take_auto_install(&dir, "0.1.0-beta32.0");
         assert_eq!(c.status, "installed");
         assert!(c.install.is_none(), "已装成不得再安装一次");
@@ -1730,6 +1930,7 @@ mod tests {
             !auto_install_path(&updates_dir).exists(),
             "收敛后 updates 目录不留记录文件"
         );
+        assert!(!pkg.exists(), "收敛后更新包本体也清理掉（#564）");
         // 再启动一次仍是 none：不会每次启动都触发 updater
         assert_eq!(take_auto_install(&dir, "0.1.0-beta32.0").status, "none");
 
