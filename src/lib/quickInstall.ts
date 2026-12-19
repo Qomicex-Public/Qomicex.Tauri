@@ -13,6 +13,7 @@ import { acquireNamePool, releaseNamePool, makeNaming } from './downloadNamePool
 import { normalizeResourceKind } from './downloadGroups.ts'
 import { normalizeSpeed } from './download-format.ts'
 import { addPendingModCleanup, attachPendingModCleanupTasks, markPendingModCleanupReady, removePendingModCleanup } from './pendingModCleanup.ts'
+import { batchCancelSignal, clearBatchCancel, type BatchCancelSignal } from './batchCancel.ts'
 import type { InstallStepInfo } from '../types/index.ts'
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string
@@ -71,6 +72,8 @@ export interface FolderQuickInstallOptions {
   icon?: string
   t: TFunc
   lang?: string
+  /** 可选的取消信号：批次启动中置位后停止继续启动并取消已受理的子任务。 */
+  signal?: BatchCancelSignal
 }
 
 /**
@@ -186,6 +189,8 @@ export async function quickInstallViaDownloadCenterForFolder(
   }
 
   const batchId = `quick-install-folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  // 取消信号按 batchId 登记：下载中心在子任务尚未全部登记时点取消也能让启动循环停下。
+  const signal = opts.signal ?? batchCancelSignal(batchId)
   const hasDeps = deps.length > 0
   const steps: InstallStepInfo[] = hasDeps
     ? [
@@ -193,6 +198,16 @@ export async function quickInstallViaDownloadCenterForFolder(
         { id: MAIN_STEP, status: 'active', percent: 0 },
       ]
     : [{ id: MAIN_STEP, status: 'active', percent: 0 }]
+  const started: string[] = []
+  // 子任务 ID 逐个登记：下载中心在批次启动过程中就能按真实子任务取消，不落到实例安装跟踪器。
+  const registerBatchTaskId = (taskId: string) => {
+    started.push(taskId)
+    updateTask(batchId, { batchTaskIds: [...started] })
+    // 取消信号在 startOne 返回前置位：迟到的 taskId 立即取消，不再加入待跟踪列表。
+    if (signal?.cancelled) {
+      void cancelBatch([taskId]).catch(() => {})
+    }
+  }
   addTask({
     id: batchId,
     name: taskName,
@@ -211,27 +226,28 @@ export async function quickInstallViaDownloadCenterForFolder(
     batchTaskIds: [],
   })
 
-  const started: string[] = []
   const startOne = async (item: QuickInstallItem): Promise<string> => {
     const named = applyNaming(item)
     const { taskId } = await startResourceDownload(instanceId, named.url, named.fileName, named.category)
     return taskId
   }
-  const cancelStarted = async () => {
+  const cancelStarted = async (status: 'failed' | 'cancelled') => {
     if (started.length > 0) await cancelBatch(started).catch(() => {})
-    updateTask(batchId, { status: 'failed' })
+    updateTask(batchId, { status })
+    clearBatchCancel(batchId)
+    releasePoolOnce()
   }
   const failStart = async (e: unknown): Promise<never> => {
-    await cancelStarted()
+    await cancelStarted('failed')
     // 启动失败不会有 aggregate 跑，池必须在这里释放，否则引用计数永不归零。
-    releasePoolOnce()
     throw new Error(startErrorMessage(e))
   }
 
   const depResults = await Promise.allSettled(deps.map(startOne))
   for (const r of depResults) {
-    if (r.status === 'fulfilled') started.push(r.value)
+    if (r.status === 'fulfilled') registerBatchTaskId(r.value)
   }
+  if (signal?.cancelled) { await cancelStarted('cancelled'); throw new Error('cancelled') }
   const failedDeps = depResults.filter(r => r.status === 'rejected') as PromiseRejectedResult[]
   if (failedDeps.length > 0) {
     return failStart(failedDeps[0].reason)
@@ -242,15 +258,19 @@ export async function quickInstallViaDownloadCenterForFolder(
     // 归因到具体资源，也避免瞬时打出大量并发请求。
     const mainTaskIds: string[] = []
     for (const item of mains) {
+      // 批次启动期间被取消：停止启动后续本体，取消已受理子任务，避免删除卡片后仍继续下载。
+      if (signal?.cancelled) { await cancelStarted('cancelled'); throw new Error('cancelled') }
       const id = await startOne(item)
       mainTaskIds.push(id)
-      started.push(id)
+      registerBatchTaskId(id)
+      if (signal?.cancelled) { await cancelStarted('cancelled'); throw new Error('cancelled') }
     }
-    updateTask(batchId, { batchTaskIds: [...started] })
     // 批量安装不做删除：toDelete 恒为空（只新增，不清除用户已有文件）。
+    clearBatchCancel(batchId)
     void aggregate(batchId, instanceId, started.slice(0, depResults.length), mainTaskIds, steps, t, [], new Set(), releasePoolOnce)
     return batchId
   } catch (e) {
+    if (e instanceof Error && e.message === 'cancelled') throw e
     return failStart(e)
   }
 }
@@ -350,6 +370,9 @@ async function aggregate(
       updateTask(batchId, { status: 'completed', progress: 100, completedAt: new Date().toISOString() })
     }
   } else {
+    // 部分子任务可能已落盘：失败也要让模组索引失效，避免页面继续显示安装前状态。
+    cacheInvalidate(`api-instance-${instanceId}-mods`)
+    invalidateInstalledMods(instanceId)
     updateTask(batchId, { status: 'failed', error: t('dialogs.common.downloadFailed') })
   }
   // 释放该实例的命名预留池：下载已全部结束，后续批次应重新以「已安装文件名」为基线。

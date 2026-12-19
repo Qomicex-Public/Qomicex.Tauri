@@ -17,6 +17,7 @@ import {
   type FavoriteRootLike,
   type FavoriteRootResolution,
 } from './favoriteFolderInstallPlan.ts'
+import { supportedModLoaders } from './supportedLoaders.ts'
 import {
   claimFavoriteInstall,
   dropFavoriteInstall,
@@ -112,6 +113,7 @@ async function resolveOne(
   gameVersion: string,
   loader: string,
   connector: boolean,
+  supportedLoaders: readonly string[],
 ): Promise<FavoriteRootResolution> {
   const root: FavoriteRootLike = {
     source: member.source,
@@ -130,6 +132,9 @@ async function resolveOne(
 
   const isMod = category === 'mods'
   let nativeLoader = isMod ? loader : category === 'datapacks' ? 'datapack' : ''
+  const compatibleLoaders = isMod
+    ? supportedLoaders.filter((l) => l !== nativeLoader)
+    : []
 
   let versions: ResourceVersion[]
   try {
@@ -139,10 +144,11 @@ async function resolveOne(
       gameVersion,
       nativeLoader || undefined,
     )
-    // cleanroom 是 forge 的兼容分支，上游可能只标了 forge —— 与 ResourceDetail 的回退口径一致。
-    if (versions.length === 0 && nativeLoader === 'cleanroom') {
-      versions = await getResourceVersions(member.id, member.source, gameVersion, 'forge')
-      if (versions.length > 0) nativeLoader = 'forge'
+    // 原生加载器为空时按兼容加载器顺序尝试（Cleanroom→Forge、Quilt→Fabric、Kilt 等）。
+    for (const candidate of compatibleLoaders) {
+      if (versions.length > 0) break
+      versions = await getResourceVersions(member.id, member.source, gameVersion, candidate)
+      if (versions.length > 0) nativeLoader = candidate
     }
   } catch {
     // 查询失败 ≠ 没有兼容版本：必须标记出来，否则整批故障会被报成「收藏夹是空的」。
@@ -217,7 +223,7 @@ export async function buildFavoriteFolderPlan(
   opts: BuildFavoriteFolderPlanOptions,
 ): Promise<FavoriteFolderPlanResult> {
   const { instanceId, gameVersion, members } = opts
-  const loader = (opts.loader || '').toLowerCase()
+  const loader = (opts.loader || '').trim().toLowerCase()
 
   const installedMods = await loadInstalledMods(instanceId).catch(() => new Map())
   // 元数据同时用于 Connector 判定；loadInstalledMods 只返回远程身份，没有 modId / provides。
@@ -241,9 +247,14 @@ export async function buildFavoriteFolderPlan(
 
   // 收藏夹里正装着 Connector 本体的场景也要允许回退，所以两侧一起判定。
   const connector = detectConnectorEnvironment(meta, members)
+  // Connector 的 Fabric 回退走 translated 分支（安装前需确认），不作为原生兼容加载器直接取用。
+  const supportedLoaders = supportedModLoaders(loader, gameVersion, meta)
+  const loaders = supportedLoaders.filter(
+    (l) => !(connector && l === 'fabric' && loader !== 'fabric'),
+  )
 
   const resolutions = await mapWithConcurrency(members, RESOLVE_CONCURRENCY, (m) =>
-    resolveOne(m, gameVersion, loader, connector),
+    resolveOne(m, gameVersion, loader, connector, loaders),
   )
 
   // 已有文件名必须**按实际落盘目录**取：根资源可能是光影 / 资源包 / 数据包，

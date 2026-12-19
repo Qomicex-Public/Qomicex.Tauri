@@ -27,6 +27,7 @@ import DownloadSpeedGraph from '../components/DownloadSpeedGraph.tsx'
 import { BlockedModsDialog } from '../components/BlockedModsDialog.tsx'
 import { STATUS_CONFIG } from '../lib/downloadStatus.ts'
 import { dismissBackendTask, reconcileAwaitingTasks } from '../lib/progressSync.ts'
+import { requestBatchCancel } from '../lib/batchCancel.ts'
 
 import type { DownloadTask, InstallStepInfo } from '../types/index.ts'
 import { retryTask } from '../lib/retryTask.ts'
@@ -266,8 +267,14 @@ function TaskCard({ task, t, onFix }: { task: DownloadTask; t: TFunc; onFix?: (t
                     cancelJavaDownload(task.taskId).then(() => removeTask(task.id)).catch(() => removeTask(task.id))
                   } else if (task.status === 'queued') {
                     removeTask(task.id)
-                  } else if (task.type === 'batch' && task.batchTaskIds && task.batchTaskIds.length > 0) {
-                    import('../api/resource-download.ts').then(m => m.cancelBatch(task.batchTaskIds!)).then(() => removeTask(task.id))
+                  } else if (task.type === 'batch') {
+                    // 批次启动可能尚未登记全部子任务：先置取消信号让启动循环停下，再取消已登记子任务。
+                    requestBatchCancel(task.id)
+                    if (task.batchTaskIds && task.batchTaskIds.length > 0) {
+                      import('../api/resource-download.ts').then(m => m.cancelBatch(task.batchTaskIds!)).then(() => removeTask(task.id))
+                    } else {
+                      removeTask(task.id)
+                    }
                   } else if (task.type === 'file' && task.taskId) {
                     cancelResourceDownload(task.taskId).then(() => removeTask(task.id))
                   } else if (task.instanceId) {
@@ -300,8 +307,9 @@ function TaskCard({ task, t, onFix }: { task: DownloadTask; t: TFunc; onFix?: (t
               {/* 整合包更新不支持暂停/继续：更新进程一旦进入应用阶段便整体完成或整体回滚，
                   暴露暂停按钮会误导用户以为可以中断在半途。
                   服务端搭建同理：后端管线只在批量下载阶段检查暂停标志，安装器运行期间
-                  仍会继续，而 SSE 会把卡片显示成「已暂停」——隐藏按钮避免假承诺。 */}
-              {task.type !== 'modpack-update' && task.kind !== 'server' && (
+                  仍会继续，而 SSE 会把卡片显示成「已暂停」——隐藏按钮避免假承诺。
+                  资源下载批次（batch）走资源下载器，没有实例安装跟踪器的暂停端点。 */}
+              {task.type !== 'modpack-update' && task.type !== 'batch' && task.kind !== 'server' && (
                 <Tooltip content={t(task.status === 'paused' ? 'downloads.resume' : 'downloads.pause')}>
                   <Button variant="ghost" size="icon" className={cn('h-8 w-8 text-muted-foreground', task.status === 'paused' ? 'hover:text-primary' : 'hover:text-amber-400')} onClick={() => task.instanceId && (task.status === 'paused' ? resumeInstall(task.instanceId) : pauseInstall(task.instanceId))}>
                     <MorphIcon icon={task.status === 'paused' ? PLAY_ICON : PAUSE_ICON} strokeLinecap="round" strokeLinejoin="round" spring="snappy" reducedMotion="user" />
@@ -314,8 +322,13 @@ function TaskCard({ task, t, onFix }: { task: DownloadTask; t: TFunc; onFix?: (t
                     cancelJavaDownload(task.taskId).then(() => removeTask(task.id))
                   } else if (task.status === 'queued') {
                     removeTask(task.id)
-                  } else if (task.type === 'batch' && task.batchTaskIds && task.batchTaskIds.length > 0) {
-                    import('../api/resource-download.ts').then(m => m.cancelBatch(task.batchTaskIds!)).then(() => removeTask(task.id))
+                  } else if (task.type === 'batch') {
+                    // 批次由资源下载器管理：只按已登记子任务取消，绝不回退到实例安装跟踪器。
+                    if (task.batchTaskIds && task.batchTaskIds.length > 0) {
+                      import('../api/resource-download.ts').then(m => m.cancelBatch(task.batchTaskIds!)).then(() => removeTask(task.id))
+                    } else {
+                      removeTask(task.id)
+                    }
                   } else if (task.type === 'file' && task.taskId) {
                     cancelResourceDownload(task.taskId).then(() => removeTask(task.id))
                   } else if (task.instanceId) {
