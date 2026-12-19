@@ -41,7 +41,7 @@ interface RunningStateValue {
 interface RunningActionsValue {
   launchInstance: (id: string, name: string, javaInfo?: JavaCheckInfo, quickJoin?: LaunchInstanceOptions) => Promise<LaunchResult>
   watchInstance: (id: string, name: string) => void
-  resumeRunningInstances: () => Promise<boolean>
+  resumeRunningInstances: () => Promise<{ ok: boolean; launchingCount: number }>
   cancelLaunch: (id?: string) => Promise<void>
   killInstance: (id: string) => Promise<void>
   setNotifyImpl: (fn: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void) => void
@@ -205,6 +205,10 @@ export function RunningProvider({ children }: { children: ReactNode }) {
           }
           pollRefs.current.set(id, window.setTimeout(poll, 5000))
         } else {
+          // 当前显示的启动进度对应哪个实例：取消操作的无参 cancelLaunch 以此为目标，
+          // 多任务恢复时不靠遍历顺序猜测。
+          launchingIdRef.current = id
+          setLaunchingInstanceId(id)
           setLaunchProgress(p)
           pollRefs.current.set(id, window.setTimeout(poll, 500))
         }
@@ -228,11 +232,12 @@ export function RunningProvider({ children }: { children: ReactNode }) {
    * 恢复仍在运行的实例（轻量模式重建窗口后）：从后端 launch_tracker 取回启动时间与 PID，
    * 重新接回运行轮询/资源监控；返回 false 表示查询失败（调用方不应视为「无运行实例」）。
    */
-  const resumeRunningInstances = useCallback(async (): Promise<boolean> => {
-    // 有界重试：列表请求偶发失败不应让本次会话永久丢失运行卡片（重试耗尽返回 false 由调用方推迟自动安装）。
+  const resumeRunningInstances = useCallback(async (): Promise<{ ok: boolean; launchingCount: number }> => {
+    // 有界重试：列表请求偶发失败不应让本次会话永久丢失运行卡片（重试耗尽返回 ok=false 由调用方推迟自动安装）。
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const live = await getRunningInstances()
+        let launchingCount = 0
         for (const inst of live) {
           const launching = !!inst.stage && inst.stage !== 'running'
           if (!launching) {
@@ -253,21 +258,23 @@ export function RunningProvider({ children }: { children: ReactNode }) {
           // 运行中实例接回运行轮询；未终结的启动任务也接回进度轮询（达到 running 后再登记卡片）。
           if (!activePolls.current.has(inst.instanceId)) {
             startPoll(inst.instanceId, inst.name || inst.instanceId, launching ? undefined : (inst.startedAt || undefined))
+          }
+          if (launching) {
+            launchingCount += 1
           } else {
             setLaunchingIds(prev => (prev.includes(inst.instanceId) ? prev : [...prev, inst.instanceId]))
           }
-          if (launching && !launchingIdRef.current) launchingIdRef.current = inst.instanceId
         }
-        return true
+        return { ok: true, launchingCount }
       } catch (e) {
         if (attempt === 2) {
           logWarn('running.resume.failed', e)
-          return false
+          return { ok: false, launchingCount: 0 }
         }
         await new Promise(r => setTimeout(r, 1000))
       }
     }
-    return false
+    return { ok: false, launchingCount: 0 }
   }, [startPoll, startResourcePoll])
 
   function detectPlatform(): string {

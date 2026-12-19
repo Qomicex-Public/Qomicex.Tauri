@@ -145,6 +145,8 @@ function AppContent() {
   const { clearCrashDialog, resumeRunningInstances } = useRunningActions()
   const launchingCountRef = useRef(0)
   launchingCountRef.current = launchingCount
+  /** 恢复结果：是否成功 + 当时启动中的实例数（避免依赖渲染期 ref 读到旧值）。 */
+  const runningResumePromiseRef = useRef<Promise<{ ok: boolean; launchingCount: number }> | null>(null)
   /** 正在运行的实例：自动安装前据此推迟，避免把用户正在玩的游戏连启动器一起关掉 */
   const runningInstances = useRunningInstances()
   const javaChecked = useRef(false)
@@ -161,7 +163,6 @@ function AppContent() {
   runningCountRef.current = runningInstances.length
   /** 恢复运行实例查询是否成功（失败时自动安装须推迟，不能按「无运行实例」处理）。 */
   const runningResumedRef = useRef<boolean | null>(null)
-  const runningResumePromiseRef = useRef<Promise<boolean> | null>(null)
   /** 「更新完成」交接提示（自更新重启后的首次启动，只弹一次，见 UpdateCompleteDialog） */
   const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null)
   /** 「更新未完成」交接提示（updater 失败后由新进程读出并解释原因，只弹一次） */
@@ -215,11 +216,11 @@ function AppContent() {
     // 轻量模式恢复/窗口重建后补做上次没来得及删除的换版本旧文件。
     void import('./lib/pendingModCleanup.ts').then(({ resumePendingModCleanup }) => resumePendingModCleanup())
     // 窗口重建后 runningStore 归零：从后端恢复仍运行的实例并接回监控；失败标记以免自动安装误判。
-    const resume = resumeRunningInstances()
-    runningResumePromiseRef.current = resume
-    void resume.then((ok) => {
-      runningResumedRef.current = ok
+    const resume = resumeRunningInstances().then(res => {
+      runningResumedRef.current = res.ok
+      return res
     })
+    runningResumePromiseRef.current = resume
   }, [backendState, resumeRunningInstances])
 
   // 兼容模式（Linux + NVIDIA 自动回退 / --compat）触发的渲染降级提示。
@@ -377,10 +378,13 @@ function AppContent() {
       if (getSettings().updateAutoInstall === false) return
 
       // 等待运行实例恢复完成后再判定，避免慢查询/失败被当成「没有运行实例」而重启关掉游戏。
-      const resumed = runningResumePromiseRef.current ? await runningResumePromiseRef.current : true
+      // 恢复期间的启动中计数必须由恢复函数返回：setLaunchingIds 尚在渲染前，ref 读不到。
+      const resumeResult = runningResumePromiseRef.current
+        ? await runningResumePromiseRef.current
+        : { ok: true, launchingCount: 0 }
       const runningNow = useRunningStore.getState().instances.length
-      const launchingNow = launchingCountRef.current
-      if (runningNow > 0 || launchingNow > 0 || !resumed) {
+      const launchingNow = Math.max(resumeResult.launchingCount, launchingCountRef.current)
+      if (runningNow > 0 || launchingNow > 0 || !resumeResult.ok) {
         // 推迟到下次启动；但要把已下好的包在本次会话里恢复成可点击的 Toast，
         // 否则它完全不可见，用户既不知道已就绪也无法现在装。
         const generation = getUpdaterRecoveryGeneration()

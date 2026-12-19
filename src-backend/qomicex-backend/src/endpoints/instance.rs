@@ -1092,15 +1092,14 @@ async fn launch_instance(
     //
     // 用 `try_begin_launch` 而非「先查门、再登记准备中」：后者是
     // 「查门」与「登记准备中」两步，同步侧可以插在中间判定「没在启动」并替换存档。
-    if !state.launch_tracker.try_begin_launch(&instance_id) {
+    let Some(start_guard) = state.launch_tracker.try_begin_launch_guarded(&instance_id) else {
         return Err(ApiError::conflict(
             "INSTANCE_LAUNCH_BLOCKED_BY_SYNC",
             "该实例的存档正在被同步恢复，请稍后再启动",
         ));
-    }
+    };
     // spawn 之前任何提前返回（账户查询/令牌刷新等）都要清掉 `starting` 进度，
-    // 否则恢复窗口后的运行列表会把它当作仍在启动。
-    let start_guard = state.launch_tracker.begin_starting_guard(&instance_id);
+    // 否则恢复窗口后的运行列表会把它当作仍在启动。守卫按请求 token 清理，不误删并发启动。
 
     let req = request
         .map(|Json(r)| r)

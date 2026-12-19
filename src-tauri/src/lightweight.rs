@@ -109,13 +109,17 @@ pub fn enter_lightweight(app: &AppHandle, write_state: bool) {
         crate::tauri_log!("lightweight", "tray unavailable, refusing to hide windows");
         return;
     }
-    let _guard = TRANSITION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if LIGHTWEIGHT.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    GENERATION.fetch_add(1, Ordering::AcqRel);
-    if write_state {
-        persist(app, true);
+    // 判定 + 提交在锁内保持原子；托盘勾选更新必须在锁外执行（它要等主线程），
+    // 否则主线程若正在托盘事件里等这把锁会互相死锁。
+    {
+        let _guard = TRANSITION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if LIGHTWEIGHT.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+        if write_state {
+            persist(app, true);
+        }
     }
     destroy_all_windows(app);
     set_tray_lightweight_checked(app, true);
@@ -130,7 +134,11 @@ pub fn exit_lightweight(app: &AppHandle) {
     }
     let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     persist(app, false);
-    set_tray_lightweight_checked(app, false);
+    // 退出轻量模式也必须由主线程更新勾选：在后台线程直接调用会等待主线程死锁。
+    let app_for_check = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        set_tray_lightweight_checked(&app_for_check, false);
+    });
     if app.get_webview_window(MAIN_LABEL).is_some() {
         focus_main(app);
         return;
@@ -168,16 +176,27 @@ fn rebuild_main_window(app: &AppHandle, generation: u64) {
                 crate::tauri_log!("lightweight", "main window rebuilt");
             }
             Err(e) => {
-                // 与进入轻量模式共用转换锁：仅当本任务仍是最新代次且未进入轻量模式时回写，
-                // 否则旧任务不得撤销用户最新的轻量模式选择。
-                let _guard = TRANSITION_LOCK
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner());
-                if GENERATION.load(Ordering::Acquire) == generation && !is_lightweight() {
-                    crate::tauri_log!("lightweight", "rebuild main window failed: {e}");
+                // 失败提交放到主线程执行：`set_tray_lightweight_checked` 会同步等待主线程任务，
+                // 若在后台线程持有 TRANSITION_LOCK 调用它，而主线程正等该锁 → 互相死锁。
+                // 进入临界区后再校验代次/模式，保证「判定 + 提交」仍原子。
+                let handle_for_main = handle.clone();
+                let error_text = e.to_string();
+                if let Err(dispatch_err) = handle.run_on_main_thread(move || {
+                    let _guard = TRANSITION_LOCK
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
+                    if GENERATION.load(Ordering::Acquire) != generation || is_lightweight() {
+                        return;
+                    }
+                    crate::tauri_log!("lightweight", "rebuild main window failed: {error_text}");
                     LIGHTWEIGHT.store(false, Ordering::Release);
-                    persist(&handle, false);
-                    set_tray_lightweight_checked(&handle, false);
+                    persist(&handle_for_main, false);
+                    set_tray_lightweight_checked(&handle_for_main, false);
+                }) {
+                    crate::tauri_log!(
+                        "lightweight",
+                        "dispatch rebuild failure failed: {dispatch_err}"
+                    );
                 }
             }
         }

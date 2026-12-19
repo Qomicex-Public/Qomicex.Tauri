@@ -116,9 +116,13 @@ export default function useCloseGuard() {
     }
   }, [confirm])
 
+  const flushPendingRef = useRef<(() => void) | null>(null)
+
   const closeDialog = useCallback(() => {
     setOpen(false)
     openRef.current = false
+    // 取消关闭选择后，处理等待中的关闭/托盘退出请求（不留给 effect 重跑）。
+    queueMicrotask(() => flushPendingRef.current?.())
   }, [])
 
   /** 标题栏关闭按钮/系统关闭入口：按设置直接执行或弹三选一。 */
@@ -127,12 +131,18 @@ export default function useCloseGuard() {
     const action = getSettings().closeAction ?? 'ask'
     if (action === 'tray') {
       busyRef.current = true
-      try { await doTray() } finally { busyRef.current = false }
+      try { await doTray() } finally {
+        busyRef.current = false
+        flushPendingRef.current?.()
+      }
       return
     }
     if (action === 'exit') {
       busyRef.current = true
-      try { await doExit() } finally { busyRef.current = false }
+      try { await doExit() } finally {
+        busyRef.current = false
+        flushPendingRef.current?.()
+      }
       return
     }
     openRef.current = true
@@ -157,6 +167,7 @@ export default function useCloseGuard() {
       })
     }
   }, [closeWithGuard, doExit])
+  flushPendingRef.current = flushPending
 
   /** 系统关闭事件（Alt+F4 / 任务栏关闭）由 Rust 拦截并 emit main-close-requested；
    * 监听器就绪前到达的请求 Rust 侧有标志位，挂载后取走。 */

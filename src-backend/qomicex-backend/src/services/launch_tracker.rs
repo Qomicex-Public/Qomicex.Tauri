@@ -102,6 +102,9 @@ struct LaunchState {
     ///
     /// 逐实例而不是全局：同步一个实例不该拦住用户启动另一个。
     launch_gate: HashSet<String>,
+    /// 当前 `starting` 进度由哪个启动请求写入（守卫按 token 清理，避免旧请求删掉新请求的进度）。
+    starting_owner: HashMap<String, u64>,
+    next_start_token: u64,
 }
 
 impl LaunchTracker {
@@ -153,10 +156,16 @@ impl LaunchTracker {
     /// 与 [`Self::try_block_launch`] 互为对偶：两边都在同一把锁内完成
     /// 「检查对方 + 写自己」，因此不存在「双方都判定可以」的交错。
     pub fn try_begin_launch(&self, instance_id: &str) -> bool {
+        self.begin_launch_inner(instance_id).is_some()
+    }
+
+    fn begin_launch_inner(&self, instance_id: &str) -> Option<u64> {
         let mut inner = self.lock();
         if inner.launch_gate.contains(instance_id) {
-            return false;
+            return None;
         }
+        inner.next_start_token += 1;
+        let token = inner.next_start_token;
         inner.progress.insert(
             instance_id.to_string(),
             LaunchProgress {
@@ -167,7 +176,19 @@ impl LaunchTracker {
                 ..Default::default()
             },
         );
-        true
+        inner.starting_owner.insert(instance_id.to_string(), token);
+        Some(token)
+    }
+
+    /// 启动入口 + 失败清理守卫（同一把锁内登记 token，避免并发启动互相清进度）。
+    pub fn try_begin_launch_guarded(self: &Arc<Self>, instance_id: &str) -> Option<StartingGuard> {
+        let token = self.begin_launch_inner(instance_id)?;
+        Some(StartingGuard {
+            tracker: Arc::clone(self),
+            instance_id: instance_id.to_string(),
+            token,
+            armed: true,
+        })
     }
 
     /// 记录运行中的进程（对应源 `Track`）。
@@ -236,9 +257,13 @@ impl LaunchTracker {
         ResumeSnapshot { running, pending }
     }
 
-    /// 清理启动前失败的 `starting` 进度（不碰已进入后续阶段的记录）。
-    pub fn clear_starting(&self, instance_id: &str) {
+    /// 清理启动前失败的 `starting` 进度（不碰已进入后续阶段的记录，也不碰其它请求的进度）。
+    pub fn clear_starting(&self, instance_id: &str, token: u64) {
         let mut guard = self.lock();
+        if guard.starting_owner.get(instance_id) != Some(&token) {
+            return;
+        }
+        guard.starting_owner.remove(instance_id);
         if guard
             .progress
             .get(instance_id)
@@ -248,13 +273,11 @@ impl LaunchTracker {
         }
     }
 
-    /// 启动守卫：`launch_instance` 在 `try_begin_launch` 之后、spawn 之前若因错误提前返回，
-    /// 自动清掉残留的 `starting` 进度（否则恢复窗口后会把它当作进行中的启动）。
-    pub fn begin_starting_guard(self: &Arc<Self>, instance_id: &str) -> StartingGuard {
-        StartingGuard {
-            tracker: Arc::clone(self),
-            instance_id: instance_id.to_string(),
-            armed: true,
+    /// spawn 前成功交接：只解除 owner 绑定，保留进度（后续阶段会覆盖）。
+    pub fn finish_starting(&self, instance_id: &str, token: u64) {
+        let mut guard = self.lock();
+        if guard.starting_owner.get(instance_id) == Some(&token) {
+            guard.starting_owner.remove(instance_id);
         }
     }
 
@@ -330,19 +353,21 @@ fn is_terminal_stage(stage: &str) -> bool {
 pub struct StartingGuard {
     tracker: Arc<LaunchTracker>,
     instance_id: String,
+    token: u64,
     armed: bool,
 }
 
 impl StartingGuard {
     pub fn disarm(mut self) {
         self.armed = false;
+        self.tracker.finish_starting(&self.instance_id, self.token);
     }
 }
 
 impl Drop for StartingGuard {
     fn drop(&mut self) {
         if self.armed {
-            self.tracker.clear_starting(&self.instance_id);
+            self.tracker.clear_starting(&self.instance_id, self.token);
         }
     }
 }
