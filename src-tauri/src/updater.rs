@@ -127,6 +127,9 @@ pub(crate) fn take_pending_notice(data_dir: &str) -> Option<PendingUpdateNotice>
         return None;
     }
     let updates_dir = Path::new(dir).join("updates");
+    // 每次启动的扫尾（#564）：本函数由前端启动路径无条件调用，正好做兜底
+    // 清理点——新鲜度窗口内跳过的文件最迟在下次启动被清，不依赖后续更新收敛。
+    cleanup_stale_update_packages(&updates_dir);
     if !claim(&updates_dir, CLAIM_FILE) {
         // 没抢到占用：别的实例正在（或刚刚）消费同一份交接
         return None;
@@ -802,10 +805,10 @@ const CLEANUP_MIN_AGE_SECS: u64 = 60;
 /// 清掉 updates 目录里已无人引用的更新包与签名（issue #564）。
 ///
 /// 此前包只写不删：每次更新在 `updates/` 落一份 `qomicex-update-<ver>.zip`
-/// 与一份 `.sig`，多次更新后各历史版本堆积在目录里。只在版本已确认收敛的
-/// 点调用（更新完成通知与当前版本一致 / 待安装记录已装成或已作废清除）；
-/// 仍被磁盘上待安装记录引用的那个包保留。尽力而为：读不到目录或删不掉
-/// （被占用）只跳过，绝不影响启动与更新。
+/// 与一份 `.sig`，多次更新后各历史版本堆积在目录里。在版本已确认收敛的
+/// 点调用（待安装记录已装成或已作废清除），并由 `take_pending_notice`
+/// 在每次启动时扫尾兜底；仍被磁盘上待安装记录引用的那个包保留。
+/// 尽力而为：读不到目录或删不掉（被占用）只跳过，绝不影响启动与更新。
 ///
 /// 只删文件名形如 `qomicex-update-<semver>.zip|.apk|.sig` 的文件，以及超过
 /// 新鲜度窗口的同命名 `.qdtmp` 半截文件；mtime 在 `CLEANUP_MIN_AGE_SECS`
@@ -1155,17 +1158,12 @@ pub fn run_updater(
 /// `data_dir` 即后端 settings 的 dataDir（前端 `getSettings().dataDir`）——
 /// 与 `run_updater` 写入时使用的 `{dataDir}/updates/` 同一目录。前端在版本
 /// 守卫通过（notice.version === 当前运行版本）后才展示，防误报。
+/// 历史包清理（#564）在 `take_pending_notice` 内每次启动扫尾，与是否
+/// 恰好有更新完成交接无关；逐文件的守卫（当前版本/待安装引用/新鲜度）
+/// 在清理函数内保证不会误删。
 #[tauri::command]
 pub fn take_pending_update_notice(data_dir: String) -> Option<PendingUpdateNotice> {
-    let notice = take_pending_notice(&data_dir)?;
-    // 更新确已落地（交接版本与运行版本一致，与前端守卫同口径）才清历史包：
-    // 装失败/手动开旧版时保留包，手动更新还能直接复用同一路径重下。
-    if same_version(&notice.version, env!("CARGO_PKG_VERSION")) {
-        if let Some(updates_dir) = updates_dir_of(&data_dir) {
-            cleanup_stale_update_packages(&updates_dir);
-        }
-    }
-    Some(notice)
+    take_pending_notice(&data_dir)
 }
 
 /// 新进程启动后读取并删除「更新失败」交接文件（见 [`take_update_error`]）。
@@ -1715,6 +1713,26 @@ mod tests {
             "当前运行版本的包必须保留: {current_pkg}"
         );
         assert!(updates_dir.join(UPDATER_EXE).exists());
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    /// 启动扫尾（#564）：没有任何更新完成交接时，每次启动经
+    /// `take_pending_notice` 也会清掉够旧的历史包——不依赖后续更新收敛点。
+    #[test]
+    fn startup_sweep_cleans_stale_packages_without_notice() {
+        let data_dir = temp_data_dir("sweep");
+        let updates_dir = data_dir.join("updates");
+        let stale = fake_package(&updates_dir);
+        // 另一个近期落盘的历史包：本轮扫尾跳过（新鲜度窗口），下次启动再清
+        let fresh = updates_dir.join("qomicex-update-8.8.8.zip");
+        std::fs::write(&fresh, b"zip").unwrap();
+        backdate(&stale);
+        let dir = data_dir.to_string_lossy().to_string();
+
+        assert!(take_pending_notice(&dir).is_none(), "无交接文件时返回 None");
+        assert!(!stale.exists(), "历史包已在本次启动扫尾中清除");
+        assert!(fresh.exists(), "窗口内的新包本轮保留，下次启动再清");
 
         let _ = std::fs::remove_dir_all(&data_dir);
     }
