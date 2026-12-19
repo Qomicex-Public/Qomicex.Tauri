@@ -47,6 +47,7 @@ import ResourceInstallDialog from '../components/ResourceInstallDialog.tsx'
 import { useI18n } from '../i18n/index.tsx'
 import { ShareLinkDialog } from '../components/ShareLinkDialog.tsx'
 import { buildResourceShareUrl, normalizeShareSource, shareProjectId } from '../lib/share.ts'
+import { compareGameVersions } from '../lib/game-version-sort.ts'
 
 /** 资源详情 Markdown 正文与译文的统一排版。 */
 const MARKDOWN_PROSE_CLASS = 'prose max-w-none dark:prose-invert prose-headings:mt-5 prose-headings:mb-3 prose-headings:font-semibold prose-headings:text-foreground prose-h1:text-2xl prose-h2:text-xl prose-h3:text-lg prose-p:my-3 prose-p:leading-7 prose-ul:my-3 prose-ul:list-disc prose-ul:pl-5 prose-ol:my-3 prose-ol:pl-5 prose-li:my-1.5 prose-strong:text-foreground prose-code:rounded prose-code:bg-background prose-code:px-1 prose-code:py-0.5 prose-code:text-foreground prose-pre:whitespace-pre-wrap prose-pre:break-words prose-pre:rounded-xl prose-pre:border prose-pre:border-border/60 prose-pre:bg-background prose-a:text-primary hover:prose-a:text-primary/80 prose-img:max-w-full prose-img:h-auto prose-img:rounded-xl prose-img:border prose-img:border-border/60 prose-img:shadow-sm prose-hr:border-border/60 prose-blockquote:border-l-primary prose-blockquote:text-muted-foreground break-words [overflow-wrap:anywhere]'
@@ -665,7 +666,11 @@ export default function ResourceDetailPage() {
   }, [resourceId, urlGameVersion, urlLoader])
 
   const gameVersionOptions = useMemo(() => {
-    return ['all', ...new Set(versions.flatMap((version) => version.gameVersions).filter(Boolean))]
+    return ['all', ...new Set(versions.flatMap((version) => version.gameVersions).filter(Boolean))].sort((a, b) => {
+      if (a === 'all') return -1
+      if (b === 'all') return 1
+      return compareGameVersions(b, a)
+    })
   }, [versions])
 
   const loaderOptions = useMemo(() => {

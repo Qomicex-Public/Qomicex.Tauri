@@ -52,6 +52,9 @@
     "test:plugin-background": "node scripts/test-plugin-background.mjs",
     "test:drop-instance-route": "node scripts/test-drop-instance-route.mjs",
     "test:sidebar-order": "node scripts/test-sidebar-order.mjs",
+    "test:game-version-sort": "node scripts/test-game-version-sort.mjs",
+    "test:resource-version-fallback": "node scripts/test-resource-version-fallback.mjs",
+    "test:missing-deps-install-plan": "node scripts/test-missing-deps-install-plan.mjs",
     "test:widget-schema": "node scripts/test-widget-schema.mjs",
     "test:pr-policy": "node scripts/test-pr-policy.mjs"
   },

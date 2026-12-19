@@ -18,6 +18,14 @@ import { getInstalledFileNames, getModsMetadata } from '../api/instance-files.ts
 import { quickInstallViaDownloadCenter } from '../lib/quickInstall.ts'
 import { planDependencyInstall } from '../lib/dependencyInstallPlan.ts'
 import { installedResourceKey, loadInstalledMods, type InstalledModEntry } from '../lib/installedResources.ts'
+import { detectConnectorEnvironment } from '../lib/favoriteFolderInstallPlan.ts'
+import {
+  describeVersionChoice,
+  normalizeLoader,
+  pickFallbackVersions,
+  versionCacheKey,
+  versionLoaderUsed,
+} from '../lib/resourceVersionFallback.ts'
 import { useMessageBox } from './ui'
 import { useI18n } from '../i18n/index.tsx'
 import type { GameInstance, ModMetadata, ResourceVersion, ResolvedDependency } from '../types/index.ts'
@@ -37,11 +45,8 @@ interface ResourceInstallDialogProps {
   resourceCnName?: string | null
 }
 
+/** 版本缓存：key = resourceId|gameVersion|loader（原生查询与无 loader 全量查询分开缓存）。 */
 const versionCache = new Map<string, ResourceVersion[]>()
-
-function versionCacheKey(resourceId: string, gameVersion: string, loader: string): string {
-  return `${resourceId}|${gameVersion}|${loader.toLowerCase()}`
-}
 
 /** 按发布日期降序（最新在前）；日期缺失/非法的版本排在最后。 */
 function sortByPublishedDesc(versions: ResourceVersion[]): ResourceVersion[] {
@@ -64,6 +69,11 @@ export default function ResourceInstallDialog({
   /** 该实例已安装的本资源（仅模组）；用于「更换版本」时删除旧文件。 */
   const [installedMain, setInstalledMain] = useState<InstalledModEntry | null>(null)
   const [versions, setVersions] = useState<ResourceVersion[]>([])
+  /** 当前版本列表是否为回退结果（其他加载器 / Connector 的 Fabric 版本，issue #581/#583）。 */
+  const [fallbackMode, setFallbackMode] = useState(false)
+  /** 当前实例是否装有信雅互联（Sinytra Connector）。 */
+  const [connectorDetected, setConnectorDetected] = useState(false)
+  const connectorProbeRef = useRef(new Map<string, Promise<boolean>>())
   const [selectedVersion, setSelectedVersion] = useState<ResourceVersion | null>(null)
   const [deps, setDeps] = useState<ResolvedDependency[]>([])
   const [installedNames, setInstalledNames] = useState<Set<string>>(new Set())
@@ -80,9 +90,24 @@ export default function ResourceInstallDialog({
   const [installError, setInstallError] = useState<string | null>(null)
   const [loadStage, setLoadStage] = useState('')
 
+  /** 探测实例是否存在信雅互联（metadata 只取一次，结果按实例缓存到本次打开结束）。 */
+  const probeConnector = useCallback((id: string): Promise<boolean> => {
+    let pending = connectorProbeRef.current.get(id)
+    if (!pending) {
+      pending = getModsMetadata(id)
+        .then((meta) => detectConnectorEnvironment(meta))
+        .catch(() => false)
+      connectorProbeRef.current.set(id, pending)
+    }
+    return pending
+  }, [])
+
   useEffect(() => {
     if (!open) return
     versionCache.clear()
+    connectorProbeRef.current.clear()
+    setFallbackMode(false)
+    setConnectorDetected(false)
     setSelectedInstance(null)
     setFixedInstance(false)
     setInstalledMain(null)
@@ -115,24 +140,44 @@ export default function ResourceInstallDialog({
     })()
   }, [open, notify])
 
+  /** 读取版本列表（按 key 缓存原始结果；回退过滤按实例/Connector 每次重算）。 */
+  const loadVersionsCached = useCallback((key: string, gameVersion: string, loaderFilter: string | undefined) => {
+    const cached = versionCache.get(key)
+    if (cached) return Promise.resolve(cached)
+    return getResourceVersions(resourceId, source, gameVersion, loaderFilter).then((list) => {
+      const sorted = sortByPublishedDesc(list)
+      versionCache.set(key, sorted)
+      return sorted
+    })
+  }, [resourceId, source])
+
   // on instance change, fetch versions filtered by gameVersion + loader
   useEffect(() => {
-    if (!selectedInstance) { setVersions([]); return }
+    if (!selectedInstance) { setVersions([]); setFallbackMode(false); setConnectorDetected(false); return }
     // 从详情页固定版本安装：无需再拉取/重选版本列表
     if (initialVersion) return
-    const loaderFilter = category === 'mod'
-      ? (selectedInstance.loader || '').toLowerCase() || undefined
+    const isMod = category === 'mod'
+    const instanceLoader = normalizeLoader(selectedInstance.loader)
+    const loaderFilter = isMod
+      ? instanceLoader || undefined
       : category === 'datapack' ? 'datapack' : undefined
-    const key = versionCacheKey(resourceId, selectedInstance.gameVersion, loaderFilter || '')
+    const nativeKey = versionCacheKey(resourceId, selectedInstance.gameVersion, loaderFilter || '')
     // 切换实例会换掉版本列表：依赖选择与已选版本一并清空，随后默认选中最新版本（issue #409）。
     setSelectedVersion(null)
     setDeps([])
     setDepSelectedVersion({})
     setDepVersionOptions({})
-    const cached = versionCache.get(key)
-    if (cached) {
-      setVersions(cached)
-      setSelectedVersion(cached[0] ?? null)
+    setFallbackMode(false)
+    setConnectorDetected(false)
+    const apply = (list: ResourceVersion[], fallback: boolean) => {
+      setVersions(list)
+      setFallbackMode(fallback)
+      // 回退版本（其他加载器 / 信雅互联转译）必须由用户手动点选，不自动选中（#581/#583）。
+      setSelectedVersion(fallback ? null : (list[0] ?? null))
+    }
+    const cachedNative = versionCache.get(nativeKey)
+    if (cachedNative && cachedNative.length > 0) {
+      apply(cachedNative, false)
       // 上一次拉取可能被本次切换取消，它不会复位 loading，这里补上。
       setLoadingVersions(false)
       return
@@ -141,21 +186,22 @@ export default function ResourceInstallDialog({
     let cancelled = false
     ;(async () => {
       try {
-        const vlist = await getResourceVersions(
-          resourceId, source,
-          selectedInstance.gameVersion,
-          loaderFilter
-        )
+        const nativeList = cachedNative ?? await loadVersionsCached(nativeKey, selectedInstance.gameVersion, loaderFilter)
         if (cancelled) return
-        const sorted = sortByPublishedDesc(vlist)
-        versionCache.set(key, sorted)
-        setVersions(sorted)
-        setSelectedVersion(sorted[0] ?? null)
-      } catch { notify(t('dialogs.resourceInstall.versionsLoadFailed'), 'error') }
+        if (nativeList.length > 0 || !isMod) { apply(nativeList, false); return }
+        // 原生加载器无版本：检测信雅互联后查全量版本（无 loader 过滤），按加载器回退（#581/#583）。
+        const connector = await probeConnector(selectedInstance.id)
+        if (cancelled) return
+        setConnectorDetected(connector)
+        const allKey = versionCacheKey(resourceId, selectedInstance.gameVersion, '')
+        const all = await loadVersionsCached(allKey, selectedInstance.gameVersion, undefined)
+        if (cancelled) return
+        apply(pickFallbackVersions(all, instanceLoader, connector), true)
+      } catch { if (!cancelled) notify(t('dialogs.resourceInstall.versionsLoadFailed'), 'error') }
       if (!cancelled) setLoadingVersions(false)
     })()
     return () => { cancelled = true }
-  }, [selectedInstance, resourceId, source, notify, initialVersion])
+  }, [selectedInstance, resourceId, source, category, notify, initialVersion, probeConnector, loadVersionsCached])
 
   // 本资源在该实例里的已安装文件：安装时作为旧版本清理掉（先下载成功再删）。
   // 只有模组有可靠的远程 id；其它类型拿不到身份时不做猜测。
@@ -181,12 +227,14 @@ export default function ResourceInstallDialog({
     setLoadingDeps(true)
     setDepVersionOptions({})
     let cancelled = false
+    // 按实际所选版本的 loader 解析依赖（回退到其他 loader / 信雅互联 Fabric 时不能再用实例 loader，#581/#584）。
+    const depLoader = versionLoaderUsed(selectedVersion.loaders, selectedInstance.loader || '', connectorDetected) || undefined
     ;(async () => {
       try {
         const resolved = await getResourceDependencies(
           resourceId, source, selectedVersion.id,
           selectedInstance.gameVersion,
-          (selectedInstance.loader || '').toLowerCase() || undefined
+          depLoader
         )
         if (cancelled) return
         setDeps(resolved)
@@ -214,7 +262,7 @@ export default function ResourceInstallDialog({
         if (pending.length > 0) {
           const vResults = await Promise.allSettled(
             pending.map(dep =>
-              getResourceVersions(dep.projectId, dep.source || 'modrinth', selectedInstance.gameVersion, (selectedInstance.loader || '').toLowerCase() || undefined)
+              getResourceVersions(dep.projectId, dep.source || 'modrinth', selectedInstance.gameVersion, depLoader)
                 .then(vers => ({ projectId: dep.projectId, vers }))
             )
           )
@@ -229,7 +277,7 @@ export default function ResourceInstallDialog({
       if (!cancelled) setLoadingDeps(false)
     })()
     return () => { cancelled = true }
-  }, [selectedInstance, selectedVersion, source, resourceId, notify])
+  }, [selectedInstance, selectedVersion, source, resourceId, notify, connectorDetected])
 
   useEffect(() => {
     if (!depPickerOpen) return
@@ -280,6 +328,14 @@ export default function ResourceInstallDialog({
       setStarting(false)
     }
   }, [selectedInstance, selectedVersion, deps, installedByProjectId, depSelectedVersion, category, installedMain, resourceTitle, resourceIcon, resourceCnName, onClose, notify, t, lang])
+
+  const instanceLoader = selectedInstance ? normalizeLoader(selectedInstance.loader) : ''
+  const hasTranslatedVersions = versions.some(
+    v => describeVersionChoice(v.loaders, instanceLoader, connectorDetected).translated,
+  )
+  const selectedVersionInfo = selectedVersion
+    ? describeVersionChoice(selectedVersion.loaders, instanceLoader, connectorDetected)
+    : null
 
   return (
     <Dialog open={open} onClose={onClose}>
@@ -372,22 +428,52 @@ export default function ResourceInstallDialog({
               {t('dialogs.resourceInstall.loadingVersions')}
             </div>
           ) : (
-            <Select
-              value={selectedVersion?.id ?? ''}
-              onChange={(val) => {
-                const v = versions.find(x => x.id === val)
-                setSelectedVersion(v ?? null)
-              }}
-            >
-              <SelectOption value="">{t('dialogs.resourceInstall.selectVersionPlaceholder')}</SelectOption>
-              {versions.length === 0 ? (
-                <SelectOption value="" disabled>{t('dialogs.resourceInstall.noVersions')}</SelectOption>
-              ) : (
-                versions.map(v => (
-                  <SelectOption key={v.id} value={v.id}>{v.versionNumber}</SelectOption>
-                ))
+            <div className="space-y-1.5">
+              {fallbackMode && versions.length > 0 && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-600">
+                  {hasTranslatedVersions
+                    ? t('dialogs.resourceInstall.connectorNotice')
+                    : t('dialogs.resourceInstall.fallbackNotice')}
+                </p>
               )}
-            </Select>
+              <Select
+                value={selectedVersion?.id ?? ''}
+                onChange={(val) => {
+                  const v = versions.find(x => x.id === val)
+                  setSelectedVersion(v ?? null)
+                }}
+              >
+                <SelectOption value="">{t('dialogs.resourceInstall.selectVersionPlaceholder')}</SelectOption>
+                {versions.length === 0 ? (
+                  <SelectOption value="" disabled>{t('dialogs.resourceInstall.noVersions')}</SelectOption>
+                ) : (
+                  versions.map(v => {
+                    const info = describeVersionChoice(v.loaders, instanceLoader, connectorDetected)
+                    const tags = [
+                      info.loaderLabel,
+                      info.translated ? t('dialogs.resourceInstall.translatedBadge') : '',
+                    ].filter(Boolean).join(' · ')
+                    return (
+                      <SelectOption key={v.id} value={v.id}>
+                        {tags ? `${v.versionNumber} [${tags}]` : v.versionNumber}
+                      </SelectOption>
+                    )
+                  })
+                )}
+              </Select>
+              {fallbackMode && versions.length === 0 && (
+                <p className="text-[11px] text-muted-foreground">
+                  {t('dialogs.resourceInstall.noCompatibleVersions')}
+                </p>
+              )}
+              {selectedVersion && selectedVersionInfo && (selectedVersionInfo.isOtherLoader || selectedVersionInfo.translated) && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-600">
+                  {selectedVersionInfo.translated
+                    ? t('dialogs.resourceInstall.translatedConfirm')
+                    : t('dialogs.resourceInstall.otherLoaderConfirm', { loader: selectedVersionInfo.loaderLabel })}
+                </p>
+              )}
+            </div>
           )}
         </div>
 

@@ -3097,9 +3097,10 @@ fn pick_mr_dependency<'a>(
                 .unwrap_or(true);
             let l_ok = loader
                 .map(|l| {
+                    let want = l.trim().to_lowercase();
                     v.loaders
                         .as_ref()
-                        .map(|x| x.is_empty() || x.iter().any(|x| x == l))
+                        .map(|x| x.is_empty() || x.iter().any(|x| x.trim().to_lowercase() == want))
                         .unwrap_or(true)
                 })
                 .unwrap_or(true);
@@ -3968,6 +3969,30 @@ mod favorites_tests {
             pick_mr_dependency(&only_forge, None, Some("1.20.1"), Some("fabric"), 1).is_none(),
             "没有同 loader 版本时不应拿别的加载器顶替"
         );
+    }
+
+    /// 实例侧 loader 可能带原始大小写或首尾空白（如 `NeoForge` / ` forge `），
+    /// 依赖选版本必须按同一加载器处理，否则会把有可用前置的项目误判为「无前置」。
+    #[test]
+    fn mr_dependency_loader_match_is_case_insensitive() {
+        let versions = vec![
+            mr_version("neo", "2026-01-01T00:00:00Z", "neoforge"),
+            mr_version("forge", "2026-01-02T00:00:00Z", "forge"),
+        ];
+        let picked = pick_mr_dependency(&versions, None, Some("1.20.1"), Some(" NeoForge "), 1)
+            .expect("大小写/空白不同仍应命中 neoforge 版本");
+        assert_eq!(picked.id, "neo");
+    }
+
+    /// 依赖版本 loaders 为空数组视为通用版本（与 CF 未标注 loader 文件同一口径）。
+    #[test]
+    fn mr_dependency_empty_loaders_is_generic() {
+        let mut generic = mr_version("generic", "2026-01-01T00:00:00Z", "forge");
+        generic.loaders = Some(Vec::new());
+        let versions = vec![generic];
+        let picked = pick_mr_dependency(&versions, None, Some("1.20.1"), Some("fabric"), 1)
+            .expect("空 loaders 应作为通用版本命中");
+        assert_eq!(picked.id, "generic");
     }
 
     /// CF 依赖文件列表必须带 `modLoaderType`；未知 loader 不加（交给 gameVersion）。

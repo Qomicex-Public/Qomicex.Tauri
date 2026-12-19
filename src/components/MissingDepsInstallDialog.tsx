@@ -1,0 +1,431 @@
+// Copyright (C) 2026 Qomicex Launcher Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CheckCircle2, Circle, RotateCw, TriangleAlert } from 'lucide-react'
+import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Button, useMessageBox } from './ui'
+import { useI18n } from '../i18n/index.tsx'
+import { getResourceVersions, resolveResourceSlug, searchResources } from '../api/resource.ts'
+import { lookupChineseEntry } from '../api/mcmod.ts'
+import { getModsMetadata, getInstalledFileNames } from '../api/instance-files.ts'
+import { installedResourceKey, loadInstalledMods } from '../lib/installedResources.ts'
+import { quickInstallViaDownloadCenter, quickInstallViaDownloadCenterForFolder } from '../lib/quickInstall.ts'
+import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
+import { cn } from '../lib/utils.ts'
+import {
+  missingDepProjectKey,
+  missingDepSlugCandidates,
+  planMissingDepsInstall,
+  type MissingDepCandidate,
+  type MissingDepsInstallPlan,
+  type MissingDepProject,
+  type MissingDepResolution,
+  type MissingDepStatus,
+  type MissingDepVersion,
+} from '../lib/missingDepsInstallPlan.ts'
+import type { ResourceVersion } from '../types/index.ts'
+
+interface MissingDepsInstallDialogProps {
+  open: boolean
+  onClose: () => void
+  instanceId: string
+  gameVersion?: string
+  loader?: string
+  candidates: MissingDepCandidate[]
+}
+
+/** 与 openDependencySearch 同口径：mcmod 中文名取括号里的英文名，平台不索引中文名。 */
+function englishNameFromCn(cnName: string | null): string {
+  const match = cnName?.match(/\(([^()]*[A-Za-z][^()]*)\)\s*$/)
+  return match ? match[1].trim() : ''
+}
+
+/** 固定并发 map，保持结果顺序与输入一致。 */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const i = next
+      next += 1
+      if (i >= items.length) return
+      results[i] = await fn(items[i])
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+/** 按发布日期降序（最新在前）；日期缺失/非法排最后，与 ResourceInstallDialog 一致。 */
+function sortByPublishedDesc(versions: ResourceVersion[]): ResourceVersion[] {
+  const publishedTime = (v: ResourceVersion) => {
+    const t = new Date(v.datePublished).getTime()
+    return Number.isNaN(t) ? 0 : t
+  }
+  return [...versions].sort((a, b) => publishedTime(b) - publishedTime(a))
+}
+
+/** 命中实例 loader 的版本（空 loaders 视为通用；不静默装错误 loader 的版本）。 */
+function compatibleVersions(versions: ResourceVersion[], loader?: string): ResourceVersion[] {
+  const want = (loader ?? '').trim().toLowerCase()
+  return versions.filter((v) => {
+    const list = (v.loaders ?? []).map((l) => l.trim().toLowerCase()).filter(Boolean)
+    return list.length === 0 || !want || list.includes(want)
+  })
+}
+
+/** slug 精确解析（Modrinth 优先，CurseForge 兜底），未命中返回 null。 */
+async function resolveProjectBySlug(
+  modId: string,
+  gameVersion?: string,
+  loader?: string,
+): Promise<MissingDepProject | null> {
+  const slugs = missingDepSlugCandidates(modId)
+  for (const source of ['modrinth', 'curseforge'] as const) {
+    for (const slug of slugs) {
+      const found = await resolveResourceSlug({
+        source,
+        slug,
+        category: 'mod',
+        gameVersion: gameVersion || undefined,
+        loader: loader || undefined,
+      }).catch(() => null)
+      if (found) return { id: found.id, source: found.source, name: found.title || found.slug || modId }
+    }
+  }
+  return null
+}
+
+/** 英文名/关键词搜索兜底：Modrinth 优先，无结果再 CurseForge。 */
+async function searchProjectByKeyword(
+  modId: string,
+  gameVersion?: string,
+  loader?: string,
+): Promise<MissingDepProject | null> {
+  const { cnName } = await lookupChineseEntry(modId).catch(() => ({ cnName: null, mcmodId: null }))
+  const keyword = englishNameFromCn(cnName) || modId
+  for (const source of ['modrinth', 'curseforge'] as const) {
+    try {
+      const res = await searchResources({
+        category: 'mod',
+        keyword,
+        pageSize: 1,
+        source,
+        gameVersion: gameVersion || undefined,
+        loader: loader || undefined,
+      })
+      const first = res.items[0]
+      if (res.total > 0 && first) {
+        return { id: first.id, source: first.source || source, name: first.title || modId }
+      }
+    } catch {
+      // 搜索失败按未找到处理，继续下一个来源
+    }
+  }
+  return null
+}
+
+async function resolveOne(
+  candidate: MissingDepCandidate,
+  gameVersion: string | undefined,
+  loader: string | undefined,
+  installedVersions: ReadonlyMap<string, string>,
+): Promise<MissingDepResolution> {
+  const base = { modId: candidate.modId, versionRanges: candidate.versionRanges }
+  const loaderKey = (loader ?? '').trim().toLowerCase() || undefined
+  try {
+    let project = await resolveProjectBySlug(candidate.modId, gameVersion, loaderKey)
+    if (!project) project = await searchProjectByKeyword(candidate.modId, gameVersion, loaderKey)
+    if (!project) return { ...base, project: null, version: null }
+
+    let versions: ResourceVersion[]
+    try {
+      versions = await getResourceVersions(
+        project.id,
+        project.source,
+        gameVersion,
+        loaderKey,
+      )
+    } catch {
+      // 版本查询失败按未解析提示，不能误报成「无兼容版本」
+      return { ...base, project: null, version: null }
+    }
+    const latest = sortByPublishedDesc(compatibleVersions(versions, loader))[0]
+    const file = latest?.downloads?.[0]
+    const version: MissingDepVersion | null = latest && file?.url
+      ? {
+          id: latest.id,
+          versionNumber: latest.versionNumber || latest.name,
+          url: file.url,
+          fileName: file.fileName,
+        }
+      : null
+    return {
+      ...base,
+      project,
+      version,
+      installedVersion: installedVersions.get(missingDepProjectKey(project.source, project.id)),
+    }
+  } catch {
+    return { ...base, project: null, version: null }
+  }
+}
+
+/** 读取实例已安装模组的远程身份 + 版本（loadInstalledMods 失败时用 metadata 兜底）。 */
+async function loadInstalledIndex(instanceId: string): Promise<{
+  keys: Set<string>
+  versions: Map<string, string>
+}> {
+  const keys = new Set<string>()
+  const versions = new Map<string, string>()
+  const installed = await loadInstalledMods(instanceId).catch(() => null)
+  if (installed) {
+    for (const [key, entry] of installed) {
+      keys.add(key)
+      versions.set(key, entry.version)
+    }
+  }
+  if (keys.size === 0) {
+    const meta = await getModsMetadata(instanceId).catch(() => [])
+    for (const m of meta) {
+      if (m.modrinthId) {
+        const key = installedResourceKey('modrinth', m.modrinthId)
+        keys.add(key)
+        versions.set(key, m.version)
+      }
+      if (m.curseForgeId != null && m.curseForgeId > 0) {
+        const key = installedResourceKey('curseforge', String(m.curseForgeId))
+        keys.add(key)
+        versions.set(key, m.version)
+      }
+    }
+  }
+  return { keys, versions }
+}
+
+export default function MissingDepsInstallDialog({
+  open, onClose, instanceId, gameVersion, loader, candidates,
+}: MissingDepsInstallDialogProps) {
+  const { t, lang } = useI18n()
+  const { notify } = useMessageBox()
+  const [plan, setPlan] = useState<MissingDepsInstallPlan | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const seqRef = useRef(0)
+  const candidatesRef = useRef(candidates)
+  candidatesRef.current = candidates
+  const listRef = useAnimatedList<HTMLDivElement>([], { y: 8 })
+
+  const candidateKey = useMemo(
+    () => candidates.map((c) => `${c.modId}\u0000${c.versionRanges.join('\u0001')}`).join('\u0002'),
+    [candidates],
+  )
+
+  useEffect(() => {
+    if (!open) return
+    const seq = ++seqRef.current
+    const isCurrent = () => seq === seqRef.current
+    const currentCandidates = candidatesRef.current
+    setPlan(null)
+    setError(null)
+    setStarting(false)
+    if (currentCandidates.length === 0) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    ;(async () => {
+      try {
+        const { keys, versions } = await loadInstalledIndex(instanceId)
+        if (!isCurrent()) return
+        const resolutions = await mapWithConcurrency(currentCandidates, 4, (c) =>
+          resolveOne(c, gameVersion, loader, versions),
+        )
+        if (!isCurrent()) return
+        setPlan(planMissingDepsInstall(resolutions, keys))
+      } catch {
+        if (!isCurrent()) return
+        setPlan(planMissingDepsInstall(
+          currentCandidates.map((c) => ({ modId: c.modId, versionRanges: c.versionRanges, project: null, version: null })),
+          new Set(),
+        ))
+      }
+      if (isCurrent()) setLoading(false)
+    })()
+    return () => { seqRef.current += 1 }
+  }, [open, instanceId, gameVersion, loader, candidateKey])
+
+  const installable = useMemo(() => plan?.installable ?? [], [plan])
+
+  const handleInstall = useCallback(async () => {
+    if (installable.length === 0) return
+    setStarting(true)
+    setError(null)
+    const taskName = t('instanceDetail.mods.missingDepsTaskName', { count: installable.length })
+    try {
+      const existing = await getInstalledFileNames(instanceId, 'mods').catch(() => [] as string[])
+      await quickInstallViaDownloadCenterForFolder({
+        instanceId,
+        gameVersion: gameVersion || '',
+        mains: installable.map((item) => ({
+          url: item.url,
+          fileName: item.fileName,
+          category: item.category,
+          name: item.name,
+          cnName: null,
+        })),
+        deps: [],
+        taskName,
+        existingFileNames: existing,
+        t,
+        lang,
+      })
+      notify(t('instanceDetail.mods.missingDepsStarted', { count: installable.length }), 'success')
+      setStarting(false)
+      onClose()
+    } catch (batchError) {
+      // 整批启动失败（通常是个别 URL/会话拒绝）：回退逐项启动，单个失败不阻塞其余。
+      let success = 0
+      let failed = 0
+      for (const item of installable) {
+        try {
+          await quickInstallViaDownloadCenter({
+            instanceId,
+            gameVersion: gameVersion || '',
+            resourceTitle: item.name,
+            deps: [],
+            main: { url: item.url, fileName: item.fileName, category: item.category, name: item.name },
+            taskName,
+            t,
+            lang,
+          })
+          success += 1
+        } catch {
+          failed += 1
+        }
+      }
+      if (success > 0) {
+        if (failed === 0) {
+          notify(t('instanceDetail.mods.missingDepsStarted', { count: success }), 'success')
+          setStarting(false)
+          onClose()
+          return
+        }
+        const msg = t('instanceDetail.mods.missingDepsPartialFailed', { success, failed })
+        setError(msg)
+        notify(msg, 'error')
+        setStarting(false)
+        return
+      }
+      const reason = batchError instanceof Error ? batchError.message : String(batchError)
+      const msg = t('instanceDetail.mods.missingDepsInstallFailed', { error: reason })
+      setError(msg)
+      notify(msg, 'error')
+      setStarting(false)
+    }
+  }, [installable, instanceId, gameVersion, t, lang, notify, onClose])
+
+  const statusLabel = (status: MissingDepStatus): string => {
+    switch (status) {
+      case 'pending': return t('instanceDetail.mods.missingDepsStatusPending')
+      case 'installed': return t('instanceDetail.mods.missingDepsStatusInstalled')
+      case 'unavailable': return t('instanceDetail.mods.missingDepsStatusUnavailable')
+      default: return t('instanceDetail.mods.missingDepsStatusNotFound')
+    }
+  }
+
+  return (
+    <Dialog open={open} onClose={starting ? () => {} : onClose}>
+      <DialogHeader onClose={starting ? () => {} : onClose}>
+        <DialogTitle className="flex items-center gap-2">
+          <TriangleAlert className="h-4 w-4 text-amber-500" />
+          {t('instanceDetail.mods.missingDepsDialogTitle')}
+        </DialogTitle>
+      </DialogHeader>
+      <DialogBody className="space-y-3">
+        {loading ? (
+          <div className="flex items-center gap-2 rounded-lg border border-dashed border-border/60 p-4 text-xs text-muted-foreground">
+            <RotateCw className="h-3.5 w-3.5 animate-spin" />
+            {t('instanceDetail.mods.missingDepsLoading')}
+          </div>
+        ) : plan && plan.rows.length > 0 ? (
+          <div ref={listRef} className="max-h-[320px] space-y-1.5 overflow-y-auto pr-1">
+            {plan.rows.map((row) => {
+              const pending = row.status === 'pending'
+              const installed = row.status === 'installed'
+              const displayName = row.resourceName || row.modId
+              return (
+                <div
+                  key={row.modId}
+                  data-key={row.modId}
+                  className={cn(
+                    'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs',
+                    pending ? 'border-border/60 bg-background'
+                      : installed ? 'border-emerald-500/30 bg-emerald-500/5'
+                      : 'border-amber-500/30 bg-amber-500/5',
+                  )}
+                >
+                  {pending ? (
+                    <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  ) : installed ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  ) : (
+                    <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium">{displayName}</div>
+                    <div className="truncate text-[11px] text-muted-foreground">
+                      {row.modId}
+                      {row.versionNumber ? ` · ${row.versionNumber}` : ''}
+                      {row.versionRanges.length > 0
+                        ? ` · ${t('instanceDetail.mods.missingDepsVersionRange', { range: row.versionRanges.join(' / ') })}`
+                        : ''}
+                    </div>
+                  </div>
+                  <span className={cn(
+                    'shrink-0 tabular-nums',
+                    pending ? 'text-amber-500' : installed ? 'text-emerald-500' : 'text-muted-foreground',
+                  )}>
+                    {statusLabel(row.status)}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="rounded-lg border border-dashed border-border/60 p-4 text-center text-xs text-muted-foreground">
+            {t('instanceDetail.mods.missingDepsNoneResolvable')}
+          </div>
+        )}
+
+        {!loading && plan && plan.installable.length === 0 && plan.rows.length > 0 && (
+          <p className="text-xs text-muted-foreground">{t('instanceDetail.mods.missingDepsNoneResolvable')}</p>
+        )}
+
+        {error && (
+          <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {error}
+          </div>
+        )}
+      </DialogBody>
+      <DialogFooter>
+        <Button variant="outline" size="sm" onClick={onClose} disabled={starting}>
+          {t('common.cancel')}
+        </Button>
+        <Button
+          size="sm"
+          onClick={handleInstall}
+          disabled={loading || starting || installable.length === 0}
+        >
+          {starting && <RotateCw className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+          {t('instanceDetail.mods.missingDepsConfirm', { count: installable.length })}
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  )
+}

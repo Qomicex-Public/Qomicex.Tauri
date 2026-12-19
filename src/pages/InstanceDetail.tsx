@@ -25,6 +25,8 @@ import { logError } from '../lib/frontendLog.ts'
 import { cacheGet, cacheSet, cacheFresh, cacheInvalidate } from '../lib/simple-cache.ts'
 import { updateModsViaDownloadCenter } from '../lib/updateMods.ts'
 import { computeMissingDependencies } from '../lib/modDependencies.ts'
+import { collectMissingDepCandidates } from '../lib/missingDepsInstallPlan.ts'
+import MissingDepsInstallDialog from '../components/MissingDepsInstallDialog.tsx'
 import { useMessageBox } from '../components/ui'
 import { Skeleton } from '../components/ui'
 import { getInstance, updateInstance, deleteInstance, setDefaultInstance, clearDefaultInstance, verifyResources, repairResources, getInstallProgress, getGameSettings, setGameSetting, getInstanceGroups, getMemoryRecommendation, type MemoryRecommendation } from '../api/instance.ts'
@@ -901,6 +903,12 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
 
   /** 缺失依赖的模组数（顶部汇总横幅用），与筛选桶计数口径一致。 */
   const missingDepsCount = missingDepsMap.size
+  /** 缺失依赖一键补充（issue #582）：所有启用模组声明的缺失依赖按 modId 去重。 */
+  const missingDepCandidates = useMemo(
+    () => collectMissingDepCandidates(missingDepsMap.values()),
+    [missingDepsMap],
+  )
+  const [missingDepsDialogOpen, setMissingDepsDialogOpen] = useState(false)
 
   const depSearchSeqRef = useRef(0)
 
@@ -1232,6 +1240,13 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
                   {t('instanceDetail.mods.missingDepsShowOnly')}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setMissingDepsDialogOpen(true)}
+                className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium transition-colors hover:bg-amber-500/20"
+              >
+                {t('instanceDetail.mods.missingDepsInstallAll')}
+              </button>
             </div>
           )}
 
@@ -1350,6 +1365,15 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
           </Button>
         </DialogFooter>
       </Dialog>
+
+      <MissingDepsInstallDialog
+        open={missingDepsDialogOpen}
+        onClose={() => setMissingDepsDialogOpen(false)}
+        instanceId={instanceId}
+        gameVersion={gameVersion}
+        loader={loader}
+        candidates={missingDepCandidates}
+      />
 
       <VersionPickerDialog
         open={versionDialogMod !== null}

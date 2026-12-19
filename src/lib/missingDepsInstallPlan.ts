@@ -1,0 +1,181 @@
+// Copyright (C) 2026 Qomicex Launcher Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * 缺失依赖一键补充的纯逻辑（issue #582）：候选收集/去重、slug 解析候选、
+ * 状态推导与批量安装清单。
+ *
+ * 不 import `src/types`：与 `dependencyInstallPlan.ts` 相同，避免把整个类型模块拉进
+ * tsc 编译程序导致 rootDir 上移，回归脚本 `scripts/test-missing-deps-install-plan.mjs`
+ * 才能直接编译真实源码做断言。
+ */
+
+export interface MissingDependencyLike {
+  modId: string
+  versionRange?: string
+}
+
+/** 去重后的一个缺失依赖（按 modId，大小写不敏感）。 */
+export interface MissingDepCandidate {
+  modId: string
+  versionRanges: string[]
+}
+
+/**
+ * 汇总所有模组的缺失依赖并按 modId 去重。
+ * `modId` 保留首次出现的拼写；`versionRanges` 保留不同区间（仅展示，不参与筛选）。
+ */
+export function collectMissingDepCandidates(
+  missingByMod: Iterable<readonly MissingDependencyLike[]>,
+): MissingDepCandidate[] {
+  const byKey = new Map<string, MissingDepCandidate>()
+  for (const deps of missingByMod) {
+    for (const dep of deps) {
+      const modId = dep?.modId?.trim() ?? ''
+      const key = modId.toLowerCase()
+      if (!key) continue
+      let entry = byKey.get(key)
+      if (!entry) {
+        entry = { modId, versionRanges: [] }
+        byKey.set(key, entry)
+      }
+      const range = dep.versionRange?.trim() ?? ''
+      if (range && !entry.versionRanges.includes(range)) entry.versionRanges.push(range)
+    }
+  }
+  return [...byKey.values()]
+}
+
+/**
+ * 依赖 modId 的 slug 候选：平台 slug 用连字符，mod id 常见下划线写法
+ * （`epicfight_awaken` → `epicfight-awaken`），先原样、再连字符版本。
+ */
+export function missingDepSlugCandidates(modId: string): string[] {
+  const raw = modId.trim()
+  if (!raw) return []
+  if (!raw.includes('_')) return [raw]
+  const hyphen = raw.replace(/_/g, '-')
+  return hyphen === raw ? [raw] : [raw, hyphen]
+}
+
+export interface MissingDepProject {
+  id: string
+  source: string
+  name: string
+}
+
+export interface MissingDepVersion {
+  id: string
+  versionNumber: string
+  url: string
+  fileName: string
+}
+
+/** 单个缺失依赖的解析结果（可由多次远程请求组合）。 */
+export interface MissingDepResolution {
+  modId: string
+  versionRanges?: readonly string[]
+  /** `null` = 所有来源/slug 均未命中，或请求失败 */
+  project: MissingDepProject | null
+  /** `null` = 资源命中但没有兼容版本（或版本缺少可下载文件） */
+  version: MissingDepVersion | null
+  /** 已安装时该资源的本地版本号（仅展示；来自实例 metadata） */
+  installedVersion?: string
+}
+
+/** 待安装 / 已安装 / 资源已解析但无可用版本 / 未找到（含请求失败） */
+export type MissingDepStatus = 'pending' | 'installed' | 'unavailable' | 'not-found'
+
+/** 每个缺失依赖的展示与状态行。 */
+export interface MissingDepRow {
+  modId: string
+  versionRanges: string[]
+  status: MissingDepStatus
+  /** 解析出的资源展示名（未命中时为空串，UI 回退显示 modId） */
+  resourceName: string
+  versionNumber: string
+  source: string
+  projectId: string
+  /** `status === 'pending'` 时的可下载文件信息 */
+  downloadUrl: string
+  fileName: string
+}
+
+/** 交给 `quickInstallViaDownloadCenter` 的条目（category 统一 mods）。 */
+export interface MissingDepInstallItem {
+  modId: string
+  url: string
+  fileName: string
+  name: string
+  category: 'mods'
+  source: string
+  projectId: string
+}
+
+export interface MissingDepsInstallPlan {
+  /** 所有候选的展示行（保持输入顺序） */
+  rows: MissingDepRow[]
+  /** 真正需要下载的项（去重后，保持输入顺序） */
+  installable: MissingDepInstallItem[]
+}
+
+/** 已安装身份键，与 `installedResources.installedResourceKey` 同格式（`source:id`）。 */
+export function missingDepProjectKey(source: string, projectId: string): string {
+  return `${source.toLowerCase()}:${projectId}`
+}
+
+function statusOf(res: MissingDepResolution, installedKeys: ReadonlySet<string>): MissingDepStatus {
+  if (!res.project) return 'not-found'
+  if (installedKeys.has(missingDepProjectKey(res.project.source, res.project.id))) return 'installed'
+  if (res.version && res.version.url) return 'pending'
+  return 'unavailable'
+}
+
+/**
+ * 生成展示行与安装清单。
+ * 同一个远程工程被多个 modId 解析到时只下载一次；已安装的不进入下载清单。
+ */
+export function planMissingDepsInstall(
+  resolutions: readonly MissingDepResolution[],
+  installedKeys: ReadonlySet<string>,
+): MissingDepsInstallPlan {
+  const rows: MissingDepRow[] = []
+  const installable: MissingDepInstallItem[] = []
+  const seenProjects = new Set<string>()
+
+  for (const res of resolutions) {
+    const status = statusOf(res, installedKeys)
+    const project = res.project
+    const version = res.version
+    const shownVersion =
+      project && installedKeys.has(missingDepProjectKey(project.source, project.id))
+        ? (res.installedVersion ?? '')
+        : (version?.versionNumber ?? '')
+    rows.push({
+      modId: res.modId,
+      versionRanges: [...(res.versionRanges ?? [])],
+      status,
+      resourceName: project?.name ?? '',
+      versionNumber: shownVersion,
+      source: project?.source ?? '',
+      projectId: project?.id ?? '',
+      downloadUrl: status === 'pending' ? version?.url ?? '' : '',
+      fileName: status === 'pending' ? version?.fileName ?? '' : '',
+    })
+    if (status !== 'pending' || !project || !version) continue
+    const projectKey = missingDepProjectKey(project.source, project.id)
+    if (seenProjects.has(projectKey)) continue
+    seenProjects.add(projectKey)
+    installable.push({
+      modId: res.modId,
+      url: version.url,
+      fileName: version.fileName,
+      name: project.name || res.modId,
+      category: 'mods',
+      source: project.source,
+      projectId: project.id,
+    })
+  }
+
+  return { rows, installable }
+}
