@@ -32,6 +32,12 @@
 -keep class com.tauri_app.qomicex_launcher.RendererPlugins {
     public static java.lang.String queryJson(android.content.Context);
 }
--keepclasseswithmembernames class * {
+# PlatformBridge 的 @JvmStatic 方法由 Rust 通过 JNI 按名称调用，release minify 不可裁剪/重命名
+-keep class com.qomicex.platform.PlatformBridge {
+    public static *;
+    native <methods>;
+}
+# native 方法由 JNI/RegisterNatives 按名称绑定；keepclasseswithmembers 才会阻止裁剪
+-keepclasseswithmembers,includedescriptorclasses class * {
     native <methods>;
 }

@@ -1129,7 +1129,7 @@ async fn launch_instance(
     let auth_options = resolve_auth_options(account);
 
     #[cfg(target_os = "android")]
-    let pojavexec = crate::services::pojavexec::ensure_installed(&state.http_client)
+    let _ = crate::services::pojavexec::ensure_installed(&state.http_client)
         .await
         .map_err(|e| {
             state.launch_tracker.cancel_and_remove(&instance_id);
@@ -1138,28 +1138,6 @@ async fn launch_instance(
                 format!("Android POJAVEXEC 库不可用，无法启动：{e}"),
             )
         })?;
-    #[cfg(target_os = "android")]
-    {
-        let installed = pojavexec.ok_or_else(|| {
-            state.launch_tracker.cancel_and_remove(&instance_id);
-            ApiError::bad_request(
-                "POJAVEXEC_UNAVAILABLE",
-                "Android POJAVEXEC 库未返回安装结果",
-            )
-        })?;
-        crate::services::pojavexec::link_into_natives(
-            &installed,
-            &instance.game_dir,
-            &instance.name,
-        )
-        .map_err(|e| {
-            state.launch_tracker.cancel_and_remove(&instance_id);
-            ApiError::bad_request(
-                "POJAVEXEC_UNAVAILABLE",
-                format!("Android POJAVEXEC 库无法链接到 natives 目录：{e}"),
-            )
-        })?;
-    }
 
     #[cfg(target_os = "android")]
     let android_launch = {
