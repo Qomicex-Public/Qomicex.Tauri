@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader};
 use std::os::windows::process::CommandExt;
 #[cfg(desktop)]
 use std::sync::Mutex;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 #[macro_use]
 mod logger;
@@ -28,6 +28,10 @@ mod dnd;
 // qomicex:// 协议处理器与 ipc 命令是桌面 sidecar 的传输通道；移动端无 sidecar。
 #[cfg(desktop)]
 mod ipc;
+#[cfg(desktop)]
+mod lightweight;
+#[cfg(desktop)]
+mod tray;
 // WASM 插件网关依赖 wasmtime，而 wasmtime 在 loongarch64 上不可用：
 // wasmtime-wasi 硬依赖 async feature → wasmtime-fiber，后者的栈切换是平台相关
 // 汇编，cfg_if 白名单里没有 loongarch64，直接 compile_error!。上游未支持
@@ -425,25 +429,16 @@ pub fn run() {
                 // （其余平台仍走该分支）。
                 #[cfg(target_os = "windows")]
                 dnd::install(app.handle(), &w);
-                let win = w.clone();
-                let emitter = w.clone();
-                win.on_window_event(move |event| {
-                    if let tauri::WindowEvent::DragDrop(drag) = event {
-                        match drag {
-                            tauri::DragDropEvent::Enter { .. } => {
-                                let _ = emitter.emit("file-drop-hover", true);
-                            }
-                            tauri::DragDropEvent::Leave => {
-                                let _ = emitter.emit("file-drop-hover", false);
-                            }
-                            tauri::DragDropEvent::Drop { paths, .. } => {
-                                let _ = emitter.emit("file-drop-hover", false);
-                                let _ = emitter.emit("file-drop", paths);
-                            }
-                            _ => {}
-                        }
-                    }
-                });
+                #[cfg(desktop)]
+                lightweight::install_main_window_events(&w);
+            }
+            #[cfg(desktop)]
+            {
+                if let Err(e) = tray::setup(app.handle()) {
+                    tauri_log!("tray", "setup failed: {e}");
+                }
+                // 上次停在轻量模式：销毁启动阶段创建的 WebView，保持后台与托盘运行。
+                lightweight::restore_on_startup(app.handle());
             }
             #[cfg(desktop)]
             spawn_backend(app, &pipe_name);
@@ -520,12 +515,24 @@ pub fn run() {
             deep_link::take_pending_deep_link,
             deep_link::complete_deep_link,
             deep_link::deep_link_status,
-            deep_link::set_deep_link_enabled
+            deep_link::set_deep_link_enabled,
+            #[cfg(desktop)]
+            lightweight::enter_lightweight_mode,
+            #[cfg(desktop)]
+            lightweight::exit_launcher,
+            #[cfg(desktop)]
+            lightweight::lightweight_status,
+            #[cfg(desktop)]
+            lightweight::take_main_close_request,
+            #[cfg(desktop)]
+            lightweight::take_tray_quit_request
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
+        #[cfg(desktop)]
+        lightweight::on_run_event(&event);
         #[cfg(desktop)]
         {
             if let tauri::RunEvent::Exit = event {

@@ -52,6 +52,14 @@ pub const SCHEME: &str = "qomicex-launcher";
 #[derive(Default)]
 pub struct PendingDeepLink(Mutex<Vec<String>>);
 
+pub fn has_pending(app: &AppHandle) -> bool {
+    !app.state::<PendingDeepLink>()
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+}
+
 impl PendingDeepLink {
     fn push(&self, urls: Vec<String>) {
         if urls.is_empty() {
@@ -96,7 +104,10 @@ fn dispatch(app: &AppHandle, urls: Vec<tauri::Url>) {
             crate::tauri_log!("deep-link", "emit failed: {e}");
         }
     } else {
+        // 轻量模式下主窗口已销毁：URL 已进 PendingDeepLink，重建后前端挂载会取走。
         crate::tauri_log!("deep-link", "main window missing, kept pending");
+        #[cfg(desktop)]
+        crate::lightweight::show_main_window(app);
     }
 }
 
@@ -423,6 +434,8 @@ impl DeepLinkRegistration {
 #[cfg(desktop)]
 pub fn handle_second_instance(app: &AppHandle, argv: &[String]) {
     crate::tauri_log!("deep-link", "second instance: {} arg(s)", argv.len());
+    #[cfg(desktop)]
+    crate::lightweight::show_main_window(app);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();

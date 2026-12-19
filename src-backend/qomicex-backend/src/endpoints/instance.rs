@@ -444,6 +444,7 @@ const SYNC_SCAN_MAX_BYTES: usize = 64 * 1024 * 1024;
 pub fn router() -> Router<SharedState> {
     Router::new()
         .route("/instance", get(list_instances).post(create_instance))
+        .route("/instance/running", get(list_running_instances))
         .route("/instance/default", get(get_default))
         .route("/instance/loaders", get(list_loaders))
         .route(
@@ -507,6 +508,52 @@ fn enrich_instance_icon(inst: &mut GameInstance) {
             inst.icon_data = Some(data);
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunningInstanceDto {
+    instance_id: String,
+    name: String,
+    started_at: i64,
+    process_id: i32,
+    stage: String,
+}
+
+/// GET /instance/running: 当前运行中的实例与未终结的启动任务
+/// （供前端退出警告/恢复后接管与计时使用）。
+async fn list_running_instances(
+    State(state): State<SharedState>,
+) -> ApiResult<Json<Vec<RunningInstanceDto>>> {
+    let snapshot = state.launch_tracker.resume_snapshot();
+    let name_of = |id: &str| {
+        state
+            .instance
+            .get_by_id(id)
+            .map(|i| i.name)
+            .unwrap_or_else(|| id.to_string())
+    };
+    let mut items: Vec<RunningInstanceDto> = snapshot
+        .running
+        .into_iter()
+        .map(|(id, ps)| RunningInstanceDto {
+            name: name_of(&id),
+            instance_id: id,
+            started_at: ps.started_at.timestamp_millis(),
+            process_id: ps.process_id,
+            stage: "running".to_string(),
+        })
+        .collect();
+    for (id, p) in snapshot.pending {
+        items.push(RunningInstanceDto {
+            name: name_of(&id),
+            instance_id: id,
+            started_at: 0,
+            process_id: 0,
+            stage: p.stage,
+        });
+    }
+    Ok(Json(items))
 }
 
 /// GET /instance: list all instances.
@@ -1045,12 +1092,14 @@ async fn launch_instance(
     //
     // 用 `try_begin_launch` 而非「先查门、再登记准备中」：后者是
     // 「查门」与「登记准备中」两步，同步侧可以插在中间判定「没在启动」并替换存档。
-    if !state.launch_tracker.try_begin_launch(&instance_id) {
+    let Some(start_guard) = state.launch_tracker.try_begin_launch_guarded(&instance_id) else {
         return Err(ApiError::conflict(
             "INSTANCE_LAUNCH_BLOCKED_BY_SYNC",
             "该实例的存档正在被同步恢复，请稍后再启动",
         ));
-    }
+    };
+    // spawn 之前任何提前返回（账户查询/令牌刷新等）都要清掉 `starting` 进度，
+    // 否则恢复窗口后的运行列表会把它当作仍在启动。守卫按请求 token 清理，不误删并发启动。
 
     let req = request
         .map(|Json(r)| r)
@@ -1226,6 +1275,7 @@ async fn launch_instance(
 
     // `starting` 进度已由入口的 `try_begin_launch` 登记（它同时挡住了同步设门），
     // 这里不再重复写。
+    start_guard.disarm();
 
     tokio::spawn(async move {
         let mut progress = LaunchProgress {

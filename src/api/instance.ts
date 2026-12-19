@@ -13,6 +13,20 @@ export async function getInstances(): Promise<GameInstance[]> {
   return get<GameInstance[]>('/instance')
 }
 
+export interface RunningInstanceInfo {
+  instanceId: string
+  name: string
+  startedAt: number
+  processId: number
+  /** `running` 或启动中的阶段（checking/repairing/natives/params/launching 等）。 */
+  stage?: string
+}
+
+/** 当前运行中的实例（看后端 launch_tracker，不依赖前端缓存）。 */
+export async function getRunningInstances(): Promise<RunningInstanceInfo[]> {
+  return get<RunningInstanceInfo[]>('/instance/running')
+}
+
 /// 将前端扫描结果同步到后端，返回同步后的实例列表。
 /// 这是实例列表的核心同步入口，所有使用实例列表的地方都应通过此方法或 getInstances 获取数据。
 /// 可被插件 hook（`hook:syncScan`）：before 修改 gameDir/versions，after 修改返回的实例列表。

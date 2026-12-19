@@ -189,7 +189,7 @@ function MessageBoxProvider({ children, messages = defaultMessages }: { children
     <MessageBoxContext.Provider value={ctx}>
       {children}
 
-      <Dialog open={state.open} onClose={() => handleMessageBoxClose(false)}>
+      <Dialog open={state.open} onClose={() => handleMessageBoxClose(false)} overlayClassName="z-[10000]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MessageIcon type={state.type} />
@@ -214,7 +214,7 @@ function MessageBoxProvider({ children, messages = defaultMessages }: { children
         </DialogFooter>
       </Dialog>
 
-      <Dialog open={promptState.open} onClose={() => handlePromptClose(null)}>
+      <Dialog open={promptState.open} onClose={() => handlePromptClose(null)} overlayClassName="z-[10000]">
         <DialogHeader>
           <DialogTitle>{promptState.title}</DialogTitle>
         </DialogHeader>

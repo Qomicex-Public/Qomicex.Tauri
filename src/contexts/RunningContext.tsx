@@ -18,6 +18,7 @@ import { useI18n } from '../i18n/index.tsx'
 import { hookable } from '../plugins/hookable.ts'
 import { useRunningStore } from '../stores/runningStore.ts'
 import type { LaunchResult, LaunchProgress, CrashDialogState, JavaRuntime } from '../types/index.ts'
+import { getRunningInstances } from '../api/instance.ts'
 
 export interface JavaCheckInfo {
   path?: string | null
@@ -31,6 +32,8 @@ export interface JavaCheckInfo {
 interface RunningStateValue {
   launchProgress: LaunchProgress | null
   launchingInstanceId: string | null
+  /** 仍有未终结的启动任务（准备/检查阶段），自动安装据此推迟。 */
+  launchingCount: number
   crashDialogState: CrashDialogState | null
 }
 
@@ -38,6 +41,7 @@ interface RunningStateValue {
 interface RunningActionsValue {
   launchInstance: (id: string, name: string, javaInfo?: JavaCheckInfo, quickJoin?: LaunchInstanceOptions) => Promise<LaunchResult>
   watchInstance: (id: string, name: string) => void
+  resumeRunningInstances: () => Promise<{ ok: boolean; launchingCount: number }>
   cancelLaunch: (id?: string) => Promise<void>
   killInstance: (id: string) => Promise<void>
   setNotifyImpl: (fn: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void) => void
@@ -68,6 +72,7 @@ export function RunningProvider({ children }: { children: ReactNode }) {
   tRef.current = t
   const [launchProgress, setLaunchProgress] = useState<LaunchProgress | null>(null)
   const [launchingInstanceId, setLaunchingInstanceId] = useState<string | null>(null)
+  const [launchingIds, setLaunchingIds] = useState<string[]>([])
   const [crashDialogState, setCrashDialogState] = useState<CrashDialogState | null>(null)
   // 运行实例列表与资源遥测由 store 持有：1s 级 tick 只改 usage，不波及列表消费者。
   const upsertRunning = useRunningStore((s) => s.upsert)
@@ -111,6 +116,7 @@ export function RunningProvider({ children }: { children: ReactNode }) {
 
   const clearInstancePoll = useCallback((id: string) => {
     activePolls.current.delete(id)
+    setLaunchingIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : prev))
     const ref = pollRefs.current.get(id)
     if (ref) { clearTimeout(ref); pollRefs.current.delete(id) }
     // 资源轮询链作废：在途请求返回后不得复活计时器或写入遥测
@@ -142,8 +148,12 @@ export function RunningProvider({ children }: { children: ReactNode }) {
 
   /** 轮询启动进度直到终态（running 注册进运行列表 / failed/crashed 弹窗 / completed 移除）。
    * 供 launchInstance（启动后）与 watchInstance（联机房主由后端代启，仅监听）复用。 */
-  const startPoll = useCallback((id: string, name: string) => {
+  const startPoll = useCallback((id: string, name: string, startedAt?: number) => {
+    if (activePolls.current.has(id) || pollRefs.current.has(id)) return
     activePolls.current.add(id)
+    setLaunchingIds(prev => (prev.includes(id) ? prev : [...prev, id]))
+    // 恢复的启动任务需要可取消：无参 cancelLaunch 依赖该 ref 找到目标。
+    if (!launchingIdRef.current) launchingIdRef.current = id
     const poll = async () => {
       if (!activePolls.current.has(id)) return
       try {
@@ -188,13 +198,17 @@ export function RunningProvider({ children }: { children: ReactNode }) {
           if (!useRunningStore.getState().instances.some(r => r.instanceId === id)) {
             notifyRef.current?.(tRef.current('running.gameStarted'), 'success')
           }
-          upsertRunning({ instanceId: id, name, startedAt: Date.now(), stage: 'running', processId: p.processId })
+          upsertRunning({ instanceId: id, name, startedAt: startedAt ?? Date.now(), stage: 'running', processId: p.processId })
           // 资源监控链只能有一条：每 5s 无条件重启会累积无人回收的计时器
           if (p.processId && !resourcePollRefs.current.has(id)) {
             startResourcePoll(id, p.processId)
           }
           pollRefs.current.set(id, window.setTimeout(poll, 5000))
         } else {
+          // 当前显示的启动进度对应哪个实例：取消操作的无参 cancelLaunch 以此为目标，
+          // 多任务恢复时不靠遍历顺序猜测。
+          launchingIdRef.current = id
+          setLaunchingInstanceId(id)
           setLaunchProgress(p)
           pollRefs.current.set(id, window.setTimeout(poll, 500))
         }
@@ -210,9 +224,58 @@ export function RunningProvider({ children }: { children: ReactNode }) {
   }, [clearInstancePoll, removeRunning, startResourcePoll, upsertRunning])
 
   /** 监听一个由后端代启（联机 host/instance）的实例，进入运行列表并跟踪终态。 */
-  const watchInstance = useCallback((id: string, name: string) => {
-    startPoll(id, name)
+  const watchInstance = useCallback((id: string, name: string, startedAt?: number) => {
+    startPoll(id, name, startedAt)
   }, [startPoll])
+
+  /**
+   * 恢复仍在运行的实例（轻量模式重建窗口后）：从后端 launch_tracker 取回启动时间与 PID，
+   * 重新接回运行轮询/资源监控；返回 false 表示查询失败（调用方不应视为「无运行实例」）。
+   */
+  const resumeRunningInstances = useCallback(async (): Promise<{ ok: boolean; launchingCount: number }> => {
+    // 有界重试：列表请求偶发失败不应让本次会话永久丢失运行卡片（重试耗尽返回 ok=false 由调用方推迟自动安装）。
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const live = await getRunningInstances()
+        let launchingCount = 0
+        for (const inst of live) {
+          const launching = !!inst.stage && inst.stage !== 'running'
+          if (!launching) {
+            const existing = useRunningStore.getState().instances.find(r => r.instanceId === inst.instanceId)
+            if (!existing) {
+              useRunningStore.getState().upsert({
+                instanceId: inst.instanceId,
+                name: inst.name || inst.instanceId,
+                startedAt: inst.startedAt || Date.now(),
+                stage: 'running',
+                processId: inst.processId ?? null,
+              })
+            }
+            if (inst.processId && !resourcePollRefs.current.has(inst.instanceId)) {
+              startResourcePoll(inst.instanceId, inst.processId)
+            }
+          }
+          // 运行中实例接回运行轮询；未终结的启动任务也接回进度轮询（达到 running 后再登记卡片）。
+          if (!activePolls.current.has(inst.instanceId)) {
+            startPoll(inst.instanceId, inst.name || inst.instanceId, launching ? undefined : (inst.startedAt || undefined))
+          }
+          if (launching) {
+            launchingCount += 1
+          } else {
+            setLaunchingIds(prev => (prev.includes(inst.instanceId) ? prev : [...prev, inst.instanceId]))
+          }
+        }
+        return { ok: true, launchingCount }
+      } catch (e) {
+        if (attempt === 2) {
+          logWarn('running.resume.failed', e)
+          return { ok: false, launchingCount: 0 }
+        }
+        await new Promise(r => setTimeout(r, 1000))
+      }
+    }
+    return { ok: false, launchingCount: 0 }
+  }, [startPoll, startResourcePoll])
 
   function detectPlatform(): string {
     const ua = navigator.userAgent
@@ -475,18 +538,20 @@ export function RunningProvider({ children }: { children: ReactNode }) {
   const stateValue = useMemo<RunningStateValue>(() => ({
     launchProgress,
     launchingInstanceId,
+    launchingCount: launchingIds.length,
     crashDialogState,
-  }), [launchProgress, launchingInstanceId, crashDialogState])
+  }), [launchProgress, launchingInstanceId, launchingIds, crashDialogState])
 
   const actionsValue = useMemo<RunningActionsValue>(() => ({
     launchInstance,
     watchInstance,
+    resumeRunningInstances,
     cancelLaunch,
     killInstance,
     setNotifyImpl,
     clearCrashDialog,
     showLaunchError,
-  }), [launchInstance, watchInstance, cancelLaunch, killInstance, setNotifyImpl, clearCrashDialog, showLaunchError])
+  }), [launchInstance, watchInstance, resumeRunningInstances, cancelLaunch, killInstance, setNotifyImpl, clearCrashDialog, showLaunchError])
 
   return (
     <RunningActionsCtx.Provider value={actionsValue}>

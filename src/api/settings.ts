@@ -138,6 +138,8 @@ export interface AppSettings {
   androidResolutionScale?: number
   /** Android 游戏帧率上限（0 = 不限）；缺省 0 */
   androidMaxFrameRate?: number
+  /** 关闭主窗口行为：'ask' 每次询问（默认）/ 'tray' 最小化到托盘（轻量模式）/ 'exit' 直接退出启动器 */
+  closeAction?: 'ask' | 'tray' | 'exit'
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -205,6 +207,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   androidRenderer: 'ng-gl4es',
   androidResolutionScale: 100,
   androidMaxFrameRate: 0,
+  closeAction: 'ask',
 }
 
 let cached: AppSettings = { ...DEFAULT_SETTINGS }

@@ -63,7 +63,7 @@ import { getSystemInfo } from '../api/system.ts'
 import { ApiError, get, apiFetch, apiUrl } from '../api/client.ts'
 import { invoke } from '@tauri-apps/api/core'
 import { openUrl, revealItemInDir, openPath } from '@tauri-apps/plugin-opener'
-import { DEFAULT_SETTINGS, saveSettings as apiSaveSettings, loadSettings as apiLoadSettings, getSettings, clearCache, clearCurseForgeCache, clearNeoForgeCache, clearFtbCache, clearModsListCache, clearModUpdatesCache, clearModpackTemp, getCacheStats, setDataDir, getSystemFonts, openFolder, getBackgroundsDir } from '../api/settings.ts'
+import { DEFAULT_SETTINGS, saveSettings as apiSaveSettings, loadSettings as apiLoadSettings, getSettings, onSettingsChange, clearCache, clearCurseForgeCache, clearNeoForgeCache, clearFtbCache, clearModsListCache, clearModUpdatesCache, clearModpackTemp, getCacheStats, setDataDir, getSystemFonts, openFolder, getBackgroundsDir } from '../api/settings.ts'
 import type { CacheStats, CacheDirStats } from '../api/settings.ts'
 import { cacheInvalidate } from '../lib/simple-cache.ts'
 import type { AppSettings } from '../api/settings.ts'
@@ -1038,8 +1038,15 @@ export default function Settings() {
       setSettings(s)
       loadedRef.current = true
     }).catch(() => {}).finally(() => setSettingsLoaded(true))
+    // 外部写入（如关闭弹窗「记住我的选择」）同步到本页快照，避免旧快照覆盖新值。
+    const unsub = onSettingsChange((s) => {
+      if (!loadedRef.current) return
+      setSettings(s)
+      settingsRef.current = s
+    })
     void loadBackgrounds()
     getSystemFonts().then(setFontList).catch(() => {})
+    return unsub
   }, [loadBackgrounds])
 
   useEffect(() => {
@@ -1645,6 +1652,21 @@ export default function Settings() {
                     checked={settings.closeAfterLaunch}
                     onCheckedChange={(c) => update('closeAfterLaunch', c === true)}
                   />
+                }
+              />
+              <SettingRow
+                label={t('settings.launcher.closeAction')}
+                description={t('settings.launcher.closeActionDesc')}
+                control={
+                  <Select
+                    value={settings.closeAction ?? 'ask'}
+                    onChange={(v) => update('closeAction', v as AppSettings['closeAction'])}
+                    className="w-48"
+                  >
+                    <SelectOption value="ask">{t('settings.launcher.closeActionAsk')}</SelectOption>
+                    <SelectOption value="tray">{t('settings.launcher.closeActionTray')}</SelectOption>
+                    <SelectOption value="exit">{t('settings.launcher.closeActionExit')}</SelectOption>
+                  </Select>
                 }
               />
               <SettingRow

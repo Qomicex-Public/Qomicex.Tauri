@@ -12,6 +12,7 @@ import { formatDownloadFileName } from './download-naming.ts'
 import { acquireNamePool, releaseNamePool, makeNaming } from './downloadNamePool.ts'
 import { normalizeResourceKind } from './downloadGroups.ts'
 import { normalizeSpeed } from './download-format.ts'
+import { addPendingModCleanup, attachPendingModCleanupTasks, markPendingModCleanupReady, removePendingModCleanup } from './pendingModCleanup.ts'
 import type { InstallStepInfo } from '../types/index.ts'
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string
@@ -85,6 +86,7 @@ export async function quickInstallViaDownloadCenter(opts: QuickInstallOptions): 
   // 旧文件**不在这里删**：换版本场景下立刻删除会让「下载失败」直接损失原文件。
   // 改为全部下载成功后由 aggregate 删除（见其 toDelete 处理），与后端
   // change_mod_version 的「先下成功、再替旧」语义一致。
+  addPendingModCleanup(instanceId, toDelete)
 
   // 资源文件命名格式（ENH-10）：读取设置，按模板生成新文件名。
   // 已存在的目标文件名（下载中/已安装）做序号去重，避免覆盖。
@@ -149,6 +151,7 @@ export async function quickInstallViaDownloadCenter(opts: QuickInstallOptions): 
     const mainTaskId = await startOne(main)
     started.push(mainTaskId)
     updateTask(batchId, { batchTaskIds: [...started] })
+    attachPendingModCleanupTasks(instanceId, toDelete.map(d => d.fileName), started, [...newFileNames])
     void aggregate(batchId, instanceId, started.slice(0, -1), [mainTaskId], steps, t, toDelete, newFileNames)
     return batchId
   } catch (e) {
@@ -321,9 +324,14 @@ async function aggregate(
     // 必须 **await 并检查** 删除结果：旧文件删不掉（文件被占用 / 权限拒绝 / 后端抖动）时
     // 新旧两个版本会同时留在 mods 里 —— 那不是「换版本成功」，静默忽略会误导用户。
     const pending = toDelete.filter(d => !newFileNames.has(d.fileName))
+    markPendingModCleanupReady(instanceId, pending.map(d => d.fileName))
     const cleanup = await Promise.allSettled(
       pending.map(d => deleteMod(instanceId, d.fileName)),
     )
+    const cleaned = pending
+      .filter((_, i) => cleanup[i].status === 'fulfilled')
+      .map(d => d.fileName)
+    if (cleaned.length > 0) removePendingModCleanup(instanceId, cleaned)
     const failedCleanup = cleanup
       .map((r, i) => (r.status === 'rejected' ? pending[i].fileName : null))
       .filter((n): n is string => n !== null)
