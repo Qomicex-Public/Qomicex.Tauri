@@ -164,21 +164,51 @@ export function TabContent({ activeTab, tabId, children, className, direction = 
   /** 内容出现方向：横排 tab 从下、竖排 tab 从右 */
   direction?: 'horizontal' | 'vertical'
 }) {
-  const prevRef = useRef(activeTab)
+  const ref = useRef<HTMLDivElement>(null)
+  const active = activeTab === tabId
+  const wasActiveRef = useRef(active)
   const mountedRef = useRef(false)
 
-  useEffect(() => {
-    prevRef.current = activeTab
-    if (!mountedRef.current) mountedRef.current = true
-  }, [activeTab])
+  useLayoutEffect(() => {
+    const wasActive = wasActiveRef.current
+    wasActiveRef.current = active
+    const el = ref.current
+    if (!mountedRef.current) {
+      mountedRef.current = true
+      return
+    }
+    if (!active || !el || wasActive) return
+    const { enabled, multiplier } = readAnimConfig()
+    if (!enabled) return
+    // 设置区块自带逐块错开入场（SettingSection），外层再动会让 opacity 相乘。
+    if (el.querySelector('[data-setting-section]')) return
 
-  const justMounted = !mountedRef.current
-  const anim = direction === 'vertical' ? 'animate-slide-in-right' : 'animate-slide-in-up'
+    // 玻璃祖先不能做 transform，否则 WebView2 停止重采样 backdrop（动画规范 4.1）。
+    const glass = el.matches('.glass-surface, [data-liquid-glass]')
+      || !!el.querySelector('.glass-surface, [data-liquid-glass]')
+    const from = glass
+      ? { opacity: 0 }
+      : direction === 'vertical' ? { opacity: 0, x: 16 } : { opacity: 0, y: 8 }
+    const to = glass
+      ? { opacity: 1 }
+      : direction === 'vertical' ? { opacity: 1, x: 0 } : { opacity: 1, y: 0 }
 
-  if (activeTab !== tabId) return null
+    const tween = gsap.fromTo(el, from, {
+      ...to,
+      duration: 0.2 * multiplier,
+      ease: 'power3.out',
+      clearProps: glass ? 'opacity' : 'transform,opacity',
+    })
+    return () => {
+      tween.kill()
+      gsap.set(el, { clearProps: 'transform,opacity' })
+    }
+  }, [active, direction])
+
+  if (!active) return null
 
   return (
-    <div className={cn(justMounted ? '' : anim, className)}>
+    <div ref={ref} className={className}>
       {children}
     </div>
   )
