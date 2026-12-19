@@ -165,8 +165,14 @@ impl AppState {
         let (proxy_url, no_proxy) = proxy_settings(&settings_now);
         let ignore_ssl = settings_now.ignore_ssl_cert.unwrap_or(false);
 
-        let http_client =
-            build_http_client(&user_agent, proxy_url.as_deref(), no_proxy, ignore_ssl);
+        let http_client = build_http_client(
+            &user_agent,
+            proxy_url.as_deref(),
+            no_proxy,
+            ignore_ssl,
+            None,
+            Duration::from_secs(30),
+        );
 
         let base_dir = settings::resolve_base_dir();
         let mods_icon_dir = base_dir.join("QML").join("mod-icons");
@@ -449,26 +455,6 @@ pub(crate) fn proxy_settings(settings: &SettingsResponse) -> (Option<String>, bo
     (custom, no_proxy)
 }
 
-fn apply_network_options(
-    mut builder: reqwest::ClientBuilder,
-    proxy_url: Option<&str>,
-    no_proxy: bool,
-    ignore_ssl: bool,
-) -> reqwest::ClientBuilder {
-    if ignore_ssl {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
-    if no_proxy {
-        builder = builder.no_proxy();
-    }
-    if let Some(url) = proxy_url {
-        if let Ok(p) = reqwest::Proxy::all(url) {
-            builder = builder.proxy(p);
-        }
-    }
-    builder
-}
-
 /// 构建一个带可选代理 + 可选禁用系统代理 + 可选忽略 SSL 的 reqwest 客户端。
 /// 代理 URL 非法时静默跳过代理。
 fn build_http_client(
@@ -476,13 +462,27 @@ fn build_http_client(
     proxy_url: Option<&str>,
     no_proxy: bool,
     ignore_ssl: bool,
+    connect_timeout: Option<Duration>,
+    timeout: Duration,
 ) -> reqwest::Client {
-    let b = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
+    let mut b = reqwest::Client::builder()
+        .timeout(timeout)
         .user_agent(user_agent);
-    apply_network_options(b, proxy_url, no_proxy, ignore_ssl)
-        .build()
-        .expect("构建共享 HTTP 客户端失败")
+    if let Some(connect_timeout) = connect_timeout {
+        b = b.connect_timeout(connect_timeout);
+    }
+    if ignore_ssl {
+        b = b.danger_accept_invalid_certs(true);
+    }
+    if no_proxy {
+        b = b.no_proxy();
+    }
+    if let Some(url) = proxy_url {
+        if let Ok(p) = reqwest::Proxy::all(url) {
+            b = b.proxy(p);
+        }
+    }
+    b.build().expect("构建共享 HTTP 客户端失败")
 }
 
 /// 按当前保存的代理/SSL 设置构建指定超时的 HTTP 客户端（供拿不到 SharedState 的启动链路复用）。
@@ -493,13 +493,14 @@ pub(crate) fn build_configured_http_client(
     let settings_now = settings::load_settings();
     let (proxy_url, no_proxy) = proxy_settings(&settings_now);
     let ignore_ssl = settings_now.ignore_ssl_cert.unwrap_or(false);
-    let b = reqwest::Client::builder()
-        .connect_timeout(connect_timeout)
-        .timeout(timeout)
-        .user_agent(USER_AGENT);
-    apply_network_options(b, proxy_url.as_deref(), no_proxy, ignore_ssl)
-        .build()
-        .expect("构建配置化 HTTP 客户端失败")
+    build_http_client(
+        USER_AGENT,
+        proxy_url.as_deref(),
+        no_proxy,
+        ignore_ssl,
+        Some(connect_timeout),
+        timeout,
+    )
 }
 
 /// Fallback CurseForge API key read from the generated `appsettings.json`
