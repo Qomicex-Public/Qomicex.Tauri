@@ -58,6 +58,11 @@ export function missingDepSlugCandidates(modId: string): string[] {
   return hyphen === raw ? [raw] : [raw, hyphen]
 }
 
+/** 本地 modId / providesIds 只用 trim + 小写比较：my_mod 与 my-mod 是两个不同依赖。 */
+export function normalizeLocalModId(id: string | null | undefined): string {
+  return (id ?? '').trim().toLowerCase()
+}
+
 /** 归一化资源标识：小写、下划线/空白/符号转连字符并合并。 */
 export function normalizeProjectName(value: string): string {
   return value

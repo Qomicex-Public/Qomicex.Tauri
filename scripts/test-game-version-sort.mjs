@@ -47,6 +47,8 @@ try {
   check('多段数字更大', compareGameVersions('1.21.1', '1.21') > 0, true)
   check('正式版大于同号预发布', compareGameVersions('1.21.5', '1.21.5-pre1') > 0, true)
   check('快照按年份周数排序', desc(['24w14a', '24w10a', '24w14b']), ['24w14b', '24w14a', '24w10a'])
+  check('快照与非标准标识保持区分', compareGameVersions('24w10a', '24w14potato') !== 0, true)
+  check('快照与正式版排后', compareGameVersions('24w14a', '1.21.5') < 0, true)
   check('相等返回 0', compareGameVersions('1.21.5', '1.21.5'), 0)
 
   console.log(`game-version-sort: ${checks} checks passed`)

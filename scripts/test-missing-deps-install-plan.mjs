@@ -47,6 +47,7 @@ try {
     collectMissingDepCandidates,
     missingDepSlugCandidates,
     missingDepProjectKey,
+    normalizeLocalModId,
     projectMatchesModId,
     planMissingDepsInstall,
   } = require(join(outDir, 'missingDepsInstallPlan.js'))
@@ -195,6 +196,18 @@ try {
   ], new Set())
   check('本地 modId 已安装不进下载清单', localInstalled.installable, [])
   check('本地已安装状态为 installed', localInstalled.rows[0].status, 'installed')
+
+  // 本地 modId 精确归一：my_mod 与 my-mod 是两个不同依赖，不能互相判定已安装。
+  const localModIdInstalled = planMissingDepsInstall([
+    {
+      modId: 'geckolib', project: { id: 'P5', source: 'modrinth', name: 'GeckoLib' },
+      version: { id: 'V5', versionNumber: '4.0', url: 'https://cdn/g.jar', fileName: 'g.jar' },
+      installed: true, installedVersion: '4.0',
+    },
+  ], new Set())
+  check('本地 modId 已安装不进下载清单', localModIdInstalled.installable, [])
+  check('本地 modId 不把下划线与连字符混为一谈', normalizeLocalModId(' my_mod '), 'my_mod')
+  check('下划线与连字符是两个 id', normalizeLocalModId('my_mod') !== normalizeLocalModId('my-mod'), true)
 
   console.log(`\n✓ missingDepsInstallPlan: ${checks} 项断言通过`)
 } finally {

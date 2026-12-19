@@ -198,7 +198,12 @@ export default function ResourceInstallDialog({
           if (!connector) { apply(nativeList, false); return }
           // 原生版本存在且装了信雅互联：原生版本保持在前并默认选中，同时追加 Fabric 版本供手动选择。
           const fabricKey = versionCacheKey(resourceId, selectedInstance.gameVersion, 'fabric')
-          const fabricList = await loadVersionsCached(fabricKey, selectedInstance.gameVersion, 'fabric')
+          let fabricList: ResourceVersion[] = []
+          try {
+            fabricList = await loadVersionsCached(fabricKey, selectedInstance.gameVersion, 'fabric')
+          } catch {
+            // Fabric 附加查询失败不影响原生版本：仍应用原生列表并保持默认选择。
+          }
           if (cancelled) return
           const seen = new Set(nativeList.map(v => v.id))
           apply([...nativeList, ...fabricList.filter(v => !seen.has(v.id))], false)

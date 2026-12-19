@@ -15,7 +15,7 @@ import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
 import {
   missingDepProjectKey,
   missingDepSlugCandidates,
-  normalizeProjectName,
+  normalizeLocalModId,
   planMissingDepsInstall,
   projectMatchesModId,
   type MissingDepCandidate,
@@ -23,7 +23,6 @@ import {
   type MissingDepProject,
   type MissingDepResolution,
   type MissingDepStatus,
-  type MissingDepVersion,
 } from '../lib/missingDepsInstallPlan.ts'
 import type { ResourceVersion } from '../types/index.ts'
 
@@ -80,23 +79,16 @@ function compatibleVersions(versions: ResourceVersion[], loader?: string): Resou
   })
 }
 
-/** slug 精确解析（Modrinth 优先，CurseForge 兜底）；不按实例版本/加载器过滤，兼容性交给版本查询判定。 */
-async function resolveProjectBySlug(modId: string): Promise<MissingDepProject | null> {
-  const slugs = missingDepSlugCandidates(modId)
-  for (const source of ['modrinth', 'curseforge'] as const) {
-    for (const slug of slugs) {
-      const found = await resolveResourceSlug({
-        source,
-        slug,
-        category: 'mod',
-      }).catch(() => null)
-      if (found) {
-        return {
-          id: found.id,
-          source: found.source,
-          name: found.title || found.slug || modId,
-          slug: found.slug,
-        }
+/** slug 精确解析单个来源（Modrinth / CurseForge），未命中返回 null。 */
+async function resolveProjectBySlug(modId: string, source: 'modrinth' | 'curseforge'): Promise<MissingDepProject | null> {
+  for (const slug of missingDepSlugCandidates(modId)) {
+    const found = await resolveResourceSlug({ source, slug, category: 'mod' }).catch(() => null)
+    if (found) {
+      return {
+        id: found.id,
+        source: found.source,
+        name: found.title || found.slug || modId,
+        slug: found.slug,
       }
     }
   }
@@ -104,33 +96,31 @@ async function resolveProjectBySlug(modId: string): Promise<MissingDepProject | 
 }
 
 /** 英文名/关键词搜索兜底；只接受身份与缺失 modId 一致的候选，避免误配无关结果。 */
-async function searchProjectByKeyword(modId: string): Promise<MissingDepProject | null> {
+async function searchProjectByKeyword(modId: string, source: 'modrinth' | 'curseforge'): Promise<MissingDepProject | null> {
   const { cnName } = await lookupChineseEntry(modId).catch(() => ({ cnName: null, mcmodId: null }))
   const keyword = englishNameFromCn(cnName) || modId
-  for (const source of ['modrinth', 'curseforge'] as const) {
-    try {
-      const res = await searchResources({
-        category: 'mod',
-        keyword,
-        pageSize: 5,
-        source,
-      })
-      const match = res.items.find((item) => projectMatchesModId(
-        { slug: item.slug, name: item.title },
-        modId,
-        keyword,
-      ))
-      if (match) {
-        return {
-          id: match.id,
-          source: match.source || source,
-          name: match.title || modId,
-          slug: match.slug,
-        }
+  try {
+    const res = await searchResources({
+      category: 'mod',
+      keyword,
+      pageSize: 5,
+      source,
+    })
+    const match = res.items.find((item) => projectMatchesModId(
+      { slug: item.slug, name: item.title },
+      modId,
+      keyword,
+    ))
+    if (match) {
+      return {
+        id: match.id,
+        source: match.source || source,
+        name: match.title || modId,
+        slug: match.slug,
       }
-    } catch {
-      // 搜索失败按未找到处理，继续下一个来源
     }
+  } catch {
+    // 搜索失败按未找到处理；调用方会继续下一个来源
   }
   return null
 }
@@ -167,7 +157,7 @@ async function loadInstalledIndex(instanceId: string): Promise<InstalledIndex> {
     }
     const ids = [m.modId, ...(m.providesIds ?? [])]
     for (const id of ids) {
-      const norm = normalizeProjectName(id ?? '')
+      const norm = normalizeLocalModId(id)
       if (!norm) continue
       modIds.add(norm)
       modVersions.set(norm, m.version)
@@ -184,53 +174,77 @@ async function resolveOne(
 ): Promise<MissingDepResolution> {
   const base = { modId: candidate.modId, versionRanges: candidate.versionRanges }
   const loaderKey = (loader ?? '').trim().toLowerCase() || undefined
+  const localModId = normalizeLocalModId(candidate.modId)
   try {
-    let project = await resolveProjectBySlug(candidate.modId)
-    if (!project) project = await searchProjectByKeyword(candidate.modId)
-    if (!project) return { ...base, project: null, version: null }
+    const candidates: MissingDepProject[] = []
+    const seen = new Set<string>()
+    const pushCandidate = (project: MissingDepProject | null) => {
+      if (!project) return
+      const key = missingDepProjectKey(project.source, project.id)
+      if (seen.has(key)) return
+      seen.add(key)
+      candidates.push(project)
+    }
+    for (const source of ['modrinth', 'curseforge'] as const) {
+      pushCandidate(await resolveProjectBySlug(candidate.modId, source))
+    }
+    for (const source of ['modrinth', 'curseforge'] as const) {
+      pushCandidate(await searchProjectByKeyword(candidate.modId, source))
+    }
+    // 身份解析不再带实例版本/加载器筛选：逐来源查兼容版本，首个有可下载版本者胜出；
+    // 都没有版本时仍返回首个已确认项目，状态显示为「无兼容版本」而非「未找到」。
+    if (candidates.length === 0) return { ...base, project: null, version: null }
 
-    const normModId = normalizeProjectName(candidate.modId)
-    const installedByModId = installed.modIds.has(normModId)
-    if (installedByModId) {
+    if (localModId && installed.modIds.has(localModId)) {
       return {
         ...base,
-        project,
+        project: candidates[0],
         version: null,
         installed: true,
-        installedVersion: installed.modVersions.get(normModId) ?? '',
+        installedVersion: installed.modVersions.get(localModId) ?? '',
       }
     }
 
-    let versions: ResourceVersion[]
-    try {
-      versions = await getResourceVersions(
-        project.id,
-        project.source,
-        gameVersion,
-        loaderKey,
-      )
-    } catch {
-      // 版本查询失败：保留已解析的项目，避免误报成「项目不存在」。
-      return { ...base, project, version: null, lookupFailed: true }
-    }
-    const latest = sortByPublishedDesc(compatibleVersions(versions, loader))[0]
-    const file = latest?.downloads?.[0]
-    const version: MissingDepVersion | null = latest && file?.url
-      ? {
-          id: latest.id,
-          versionNumber: latest.versionNumber || latest.name,
-          url: file.url,
-          fileName: file.fileName,
+    let firstProject: MissingDepProject | null = null
+    let lookupFailedProject: MissingDepProject | null = null
+    for (const project of candidates) {
+      firstProject ??= project
+      const projectKey = missingDepProjectKey(project.source, project.id)
+      if (installed.keys.has(projectKey)) {
+        return {
+          ...base,
+          project,
+          version: null,
+          installed: true,
+          installedVersion: installed.versions.get(projectKey),
         }
-      : null
-    const projectKey = missingDepProjectKey(project.source, project.id)
-    return {
-      ...base,
-      project,
-      version,
-      installed: installed.keys.has(projectKey),
-      installedVersion: installed.versions.get(projectKey),
+      }
+      let versions: ResourceVersion[]
+      try {
+        versions = await getResourceVersions(project.id, project.source, gameVersion, loaderKey)
+      } catch {
+        lookupFailedProject ??= project
+        continue
+      }
+      const latest = sortByPublishedDesc(compatibleVersions(versions, loader))[0]
+      const file = latest?.downloads?.[0]
+      if (latest && file?.url) {
+        return {
+          ...base,
+          project,
+          version: {
+            id: latest.id,
+            versionNumber: latest.versionNumber || latest.name,
+            url: file.url,
+            fileName: file.fileName,
+          },
+        }
+      }
     }
+    if (lookupFailedProject) {
+      return { ...base, project: lookupFailedProject, version: null, lookupFailed: true }
+    }
+    return { ...base, project: firstProject, version: null }
   } catch {
     return { ...base, project: null, version: null }
   }
@@ -267,6 +281,13 @@ export default function MissingDepsInstallDialog({
   candidatesRef.current = candidates
   const listRef = useAnimatedList<HTMLDivElement>([], { y: 8 })
 
+  // 只在打开时复位提交锁与错误；候选变化重规划不影响进行中的安装提交。
+  useEffect(() => {
+    if (!open) return
+    setStarting(false)
+    setError(null)
+  }, [open])
+
   const candidateKey = useMemo(
     () => candidates.map((c) => `${c.modId}\u0000${c.versionRanges.join('\u0001')}`).join('\u0002'),
     [candidates],
@@ -278,8 +299,6 @@ export default function MissingDepsInstallDialog({
     const isCurrent = () => seq === seqRef.current
     const currentCandidates = candidatesRef.current
     setPlan(null)
-    setError(null)
-    setStarting(false)
     if (currentCandidates.length === 0) {
       setLoading(false)
       return
