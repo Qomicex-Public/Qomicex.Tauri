@@ -4,7 +4,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faGithub, faJava } from '@fortawesome/free-brands-svg-icons'
-import { ArrowUp, BookOpen, Boxes, Bot, Bug, Check, CheckCircle2, ChevronRight, Cloud, Coffee, Database, Download, ExternalLink, FileText, Film, Folder, FolderOpen, Globe, Heart, Image, Info, Key, Loader2, Minus, Monitor, Palette, Plus, Puzzle, Rocket, RotateCw, Scale, Search, Server, Settings as SettingsIcon, ShieldHalf, SlidersHorizontal, Tag, Trash2, TriangleAlert, Users, Zap } from 'lucide-react'
+import { ArrowUp, BookOpen, Boxes, Bot, Bug, Check, CheckCircle2, ChevronRight, Cloud, Coffee, Database, Download, ExternalLink, FileText, Film, Folder, FolderOpen, Globe, Heart, Image, Info, Key, Loader2, Minus, Monitor, Palette, PanelLeft, Plus, Puzzle, Rocket, RotateCw, Scale, Search, Server, Settings as SettingsIcon, ShieldHalf, SlidersHorizontal, Tag, Trash2, TriangleAlert, Users, Zap } from 'lucide-react'
 import { ArrowUp as ArrowUpData, ChevronDown as ChevronDownData, ChevronRight as ChevronRightData, RotateCw as RotateCwData, Search as SearchData, Trash2 as Trash2Data, Zap as ZapData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { CopyActionIcon } from '../components/CopyActionIcon.tsx'
@@ -2985,20 +2985,22 @@ export default function Settings() {
                 />
               </SettingSection>
 
-              <SettingRow
-                label={t('settings.appearance.sidebarStyle')}
-                description={t('settings.appearance.sidebarStyleDesc')}
-                control={
-                  <Select
-                    value={settings.sidebarStyle ?? 'capsule'}
-                    onChange={(v) => update('sidebarStyle', v === 'classic' ? 'classic' : 'capsule')}
-                    className="w-48"
-                  >
-                    <SelectOption value="capsule">{t('settings.appearance.sidebarStyleCapsule')}</SelectOption>
-                    <SelectOption value="classic">{t('settings.appearance.sidebarStyleClassic')}</SelectOption>
-                  </Select>
-                }
-              />
+              <SettingSection title={t('settings.appearance.sidebarStyle')} icon={<PanelLeft className="h-4 w-4" />}>
+                <SettingRow
+                  label={t('settings.appearance.sidebarStyle')}
+                  description={t('settings.appearance.sidebarStyleDesc')}
+                  control={
+                    <Select
+                      value={settings.sidebarStyle ?? 'capsule'}
+                      onChange={(v) => update('sidebarStyle', v === 'classic' ? 'classic' : 'capsule')}
+                      className="w-48"
+                    >
+                      <SelectOption value="capsule">{t('settings.appearance.sidebarStyleCapsule')}</SelectOption>
+                      <SelectOption value="classic">{t('settings.appearance.sidebarStyleClassic')}</SelectOption>
+                    </Select>
+                  }
+                />
+              </SettingSection>
 
               <SidebarOrderSection />
             </div>

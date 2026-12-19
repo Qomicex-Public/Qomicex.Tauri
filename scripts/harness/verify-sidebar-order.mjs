@@ -72,6 +72,13 @@ try {
   const navHrefs = () => page.$$eval('#sidebar-nav a', (as) => as.map((a) => a.getAttribute('href')))
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
+  const styleGrouped = await page.evaluate(() => {
+    const label = [...document.querySelectorAll('[data-scroll-root] div')].find((d) => (d.textContent || '').trim() === '侧边栏样式')
+    const section = label?.closest('[data-setting-section]')
+    return !!section && !!section.querySelector('.glass-surface')
+  })
+  check('侧边栏样式位于卡片分组内', styleGrouped, String(styleGrouped))
+
   check('默认顺序', same(await navHrefs(), DEFAULT), JSON.stringify(await navHrefs()))
   check('列出 7 个内置项', (await rows.count()) === 7, `${await rows.count()} 行`)
 
