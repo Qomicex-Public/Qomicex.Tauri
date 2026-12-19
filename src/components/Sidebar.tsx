@@ -9,6 +9,7 @@ import { Box, Compass, Download, FileText, Gamepad2, House, Network, RefreshCw, 
 import { Button, Tooltip } from './ui'
 import { ClassicNavItem, ClassicSidebar } from './ClassicSidebar.tsx'
 import { useSidebarStyle } from '../hooks/useSidebarStyle.ts'
+import { queueGlassRepaint } from '../hooks/useGlassRepaint.ts'
 import { loadSettings } from '../api/settings.ts'
 import { useHasRunningInstances } from '../stores/runningStore.ts'
 import { useI18n } from '../i18n/index.tsx'
@@ -40,7 +41,7 @@ const NAV_LIST_ID = 'sidebar-nav'
 
 /**
  * 胶囊侧边栏的图标块：固定 48px 圆角方块，只放图标，名称走 tooltip。
- * 配色跟随主题表面：胶囊铺 --card（深色主题深、浅色主题浅），选中块用主题色
+ * 配色跟随主题表面：容器底色走 glass-surface 跟随组件材质设置，选中块用主题色
  * --primary，图标走 muted-foreground / accent，与原侧边栏同一套 token。
  * 选中块由列表内的滑动指示块绘制（见 Sidebar），链接本身只换图标色；
  * 底部两项不在滑动列表内，选中时直接铺底。
@@ -187,7 +188,8 @@ function CapsuleSidebar() {
     return () => mq.removeEventListener('change', onChange)
   }, [])
 
-  // 胶囊入场：整条从左侧滑入；关闭动画时直接落终态，不写内联 opacity/transform。
+  // 胶囊入场：根节点是 glass-surface，自身只做 opacity；x 位移落在子元素上，
+  // 否则 transform 期间 WebView2 停止重采样 backdrop，模糊会在动画后突现（动画规范 4.1）。
   useEffect(() => {
     const el = navRef.current
     if (!el) return
@@ -195,14 +197,23 @@ function CapsuleSidebar() {
     if (!motion.enabled) return
 
     gsap.fromTo(el,
-      { opacity: 0, x: -16 },
+      { opacity: 0 },
       {
         opacity: 1,
+        duration: sec(350, motion),
+        ease: 'power3.out',
+        clearProps: 'opacity',
+        onComplete: () => queueGlassRepaint(),
+      }
+    )
+    gsap.fromTo(el.children,
+      { x: -16 },
+      {
         x: 0,
         duration: sec(350, motion),
         ease: 'power3.out',
         ...gpuVars(motion),
-        clearProps: 'transform,opacity',
+        clearProps: 'transform',
       }
     )
   }, [])
@@ -247,7 +258,7 @@ function CapsuleSidebar() {
   return (
     <nav
       ref={navRef}
-      className="relative z-20 my-3 ml-3 flex w-[4.25rem] shrink-0 flex-col items-center rounded-[2rem] bg-card py-3 text-card-foreground shadow-2xl shadow-black/30 ring-1 ring-border/60 transition-colors duration-300 anim-transition [@media(max-height:560px)]:my-1 [@media(max-height:560px)]:ml-1 [@media(max-height:560px)]:py-1"
+      className="relative z-20 my-3 ml-3 flex w-[4.25rem] shrink-0 flex-col items-center rounded-[2rem] bg-card py-3 text-card-foreground shadow-2xl shadow-black/30 transition-colors duration-300 anim-transition glass-surface capsule-sidebar [@media(max-height:560px)]:my-1 [@media(max-height:560px)]:ml-1 [@media(max-height:560px)]:py-1"
     >
       {!compact && (
         <div className="flex h-12 w-12 items-center justify-center">
