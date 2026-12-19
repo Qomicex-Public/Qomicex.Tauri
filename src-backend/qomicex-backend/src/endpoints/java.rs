@@ -10,8 +10,10 @@
 //! `qomicex_core::api::java::JavaProvider`（`AppState.core.java_provider()`）调用。
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, Cursor};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use arc_swap::ArcSwap;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -195,14 +197,25 @@ pub(crate) async fn download_java_runtime(
 
     // 各来源的错误都保留：只留最后一条会把 Adoptium 的 TLS 失败盖掉，
     // 用户只看到 Zulu 的镜像问题就判断不出根因。
+    let vendors: &[&str] = if cfg!(target_os = "freebsd") {
+        &["freebsd-pkg"]
+    } else {
+        &["temurin", "zulu"]
+    };
     let mut errors: Vec<String> = Vec::new();
-    for vendor in ["temurin", "zulu"] {
-        let Some(request) = resolve_java_package(core, vendor, required_major, architecture).await
-        else {
-            errors.push(format!(
-                "{vendor}: 未找到 Java {required_major} 或更高版本的下载包"
-            ));
-            continue;
+    for vendor in vendors {
+        let request = match resolve_java_package(core, vendor, required_major, architecture).await {
+            Ok(Some(request)) => request,
+            Ok(None) => {
+                errors.push(format!(
+                    "{vendor}: 未找到 Java {required_major} 或更高版本的下载包"
+                ));
+                continue;
+            }
+            Err(error) => {
+                errors.push(format!("{vendor}: {}", error.message));
+                continue;
+            }
         };
         match service.download_blocking(request).await {
             Ok(path) => return Ok(path),
@@ -212,25 +225,36 @@ pub(crate) async fn download_java_runtime(
     Err(errors.join("; "))
 }
 
+fn java_candidate_error_is_fatal(vendor: &str, error: &ApiError) -> bool {
+    vendor == FREEBSD_JAVA_VENDOR && error.code != "JAVA_DOWNLOAD_PACKAGE_NOT_FOUND"
+}
+
 /// 解析指定来源下可用的下载请求（大版本按候选顺序降级）。
 async fn resolve_java_package(
     core: &Arc<GameCore>,
     vendor: &str,
     required_major: i32,
     architecture: &str,
-) -> Option<JavaDownloadStartRequest> {
-    for version in java_download_candidates(required_major) {
+) -> ApiResult<Option<JavaDownloadStartRequest>> {
+    let candidates = if vendor == FREEBSD_JAVA_VENDOR {
+        freebsd_java_download_candidates(required_major)
+    } else {
+        java_download_candidates(required_major)
+    };
+    for version in candidates {
         let request = JavaDownloadStartRequest {
             vendor: vendor.to_string(),
             version,
             platform: host_platform(),
             architecture: architecture.to_string(),
         };
-        if resolve_package(core, &request).await.is_ok() {
-            return Some(request);
+        match resolve_package(core, &request).await {
+            Ok(_) => return Ok(Some(request)),
+            Err(error) if java_candidate_error_is_fatal(vendor, &error) => return Err(error),
+            Err(_) => {}
         }
     }
-    None
+    Ok(None)
 }
 
 /// 下载候选大版本：所需版本优先，其后是更大的固定档位。
@@ -243,6 +267,19 @@ fn java_download_candidates(required_major: i32) -> Vec<i32> {
     let mut versions = vec![required_major];
     versions.extend(
         [11, 17, 21, 25, 26]
+            .into_iter()
+            .filter(|v| *v > required_major),
+    );
+    versions
+}
+
+fn freebsd_java_download_candidates(required_major: i32) -> Vec<i32> {
+    if required_major == 8 {
+        return vec![8];
+    }
+    let mut versions = vec![required_major];
+    versions.extend(
+        [11, 17, 21, 25, 27]
             .into_iter()
             .filter(|v| *v > required_major),
     );
@@ -506,7 +543,7 @@ impl JavaRuntimeStore {
         let mut results = Vec::new();
         let mut seen: Vec<String> = Vec::new();
         let mut found = Vec::new();
-        collect_files_recursive(&dir, 0, &mut found);
+        collect_files_recursive(&dir, 0, false, &mut found);
         for file in found {
             let is_java_exe = file
                 .file_name()
@@ -629,6 +666,18 @@ impl JavaDownloadService {
                         .map(|arch| vec![arch.to_string()])
                         .unwrap_or_default(),
                     versions: vec![8, 17, 21, 25],
+                    is_recommended: Some(true),
+                }],
+            };
+        }
+        if cfg!(target_os = "freebsd") {
+            return JavaDownloadCatalogResponse {
+                vendors: vec![JavaDownloadVendorInfo {
+                    id: FREEBSD_JAVA_VENDOR.into(),
+                    name: "FreeBSD OpenJDK".into(),
+                    platforms: vec![host_platform()],
+                    architectures: freebsd_architectures(),
+                    versions: FREEBSD_JAVA_VERSIONS.to_vec(),
                     is_recommended: Some(true),
                 }],
             };
@@ -1426,6 +1475,250 @@ struct ResolvedPackage {
     parts: Vec<ResolvedPart>,
 }
 
+const FREEBSD_JAVA_VENDOR: &str = "freebsd-pkg";
+const FREEBSD_JAVA_VERSIONS: [i32; 6] = [8, 11, 17, 21, 25, 27];
+const FREEBSD_PKG_METADATA_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct FreeBsdPkgCache {
+    base: String,
+    packages: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct FreeBsdPackageLine {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    path: String,
+}
+
+fn freebsd_pkg_arch(arch: &str) -> ApiResult<&'static str> {
+    match arch.to_ascii_lowercase().as_str() {
+        "x64" => Ok("amd64"),
+        "arm64" => Ok("aarch64"),
+        _ => Err(ApiError::bad_request(
+            "JAVA_DOWNLOAD_ARCH_INVALID",
+            format!("FreeBSD 仓库不支持架构 {arch}"),
+        )),
+    }
+}
+
+fn freebsd_architectures() -> Vec<String> {
+    let mut list: Vec<String> = vec!["x64".into(), "arm64".into()];
+    if let Some(host) = host_architecture() {
+        list.retain(|arch| arch != host);
+        list.insert(0, host.to_string());
+    }
+    list
+}
+
+fn freebsd_major_from_release(release: &str) -> Option<String> {
+    let major = release.split('-').next()?.split('.').next()?;
+    (!major.is_empty() && major.chars().all(|c| c.is_ascii_digit())).then(|| major.to_string())
+}
+
+fn freebsd_repo_bases(major: &str, pkg_arch: &str) -> Vec<String> {
+    let path = format!("FreeBSD:{major}:{pkg_arch}/latest");
+    vec![
+        format!("https://pkg.freebsd.org/{path}"),
+        format!("https://mirrors.ustc.edu.cn/freebsd-pkg/{path}"),
+    ]
+}
+
+#[cfg(target_os = "freebsd")]
+fn freebsd_release_major() -> ApiResult<String> {
+    let output = std::process::Command::new("uname")
+        .arg("-r")
+        .output()
+        .map_err(|e| ApiError::internal(format!("执行 uname -r 失败: {e}")))?;
+    if !output.status.success() {
+        return Err(ApiError::internal(format!(
+            "uname -r 退出码异常: {}",
+            output.status
+        )));
+    }
+    let release = String::from_utf8_lossy(&output.stdout);
+    let release = release.trim();
+    freebsd_major_from_release(release)
+        .ok_or_else(|| ApiError::internal(format!("无法解析 FreeBSD 版本: {release}")))
+}
+
+#[cfg(not(target_os = "freebsd"))]
+fn freebsd_release_major() -> ApiResult<String> {
+    Err(ApiError::bad_request(
+        "JAVA_DOWNLOAD_PLATFORM_NOT_SUPPORTED",
+        "FreeBSD pkg 下载仅在 FreeBSD 上可用",
+    ))
+}
+
+fn freebsd_pkg_cache_path(major: &str, pkg_arch: &str) -> PathBuf {
+    java_download_dir()
+        .join(".cache")
+        .join(format!("freebsd-pkg-{major}-{pkg_arch}.json"))
+}
+
+fn read_fresh_freebsd_cache(path: &Path) -> Option<FreeBsdPkgCache> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let age = SystemTime::now().duration_since(modified).ok()?;
+    if age >= FREEBSD_PKG_METADATA_TTL {
+        return None;
+    }
+    let content = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&content).ok()
+}
+
+fn write_freebsd_cache(path: &Path, cache: &FreeBsdPkgCache) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if let Err(error) = std::fs::create_dir_all(parent) {
+        tracing::warn!(error = %error, path = %parent.display(), "创建 FreeBSD pkg 缓存目录失败");
+        return;
+    }
+    let temp = path.with_extension("json.tmp");
+    match serde_json::to_vec(cache) {
+        Ok(bytes) => {
+            if let Err(error) = std::fs::write(&temp, bytes) {
+                tracing::warn!(error = %error, path = %temp.display(), "写入 FreeBSD pkg 缓存失败");
+                return;
+            }
+            if let Err(error) = std::fs::rename(&temp, path) {
+                tracing::warn!(error = %error, path = %path.display(), "发布 FreeBSD pkg 缓存失败");
+            }
+        }
+        Err(error) => tracing::warn!(error = %error, "序列化 FreeBSD pkg 缓存失败"),
+    }
+}
+
+fn parse_freebsd_packagesite(bytes: &[u8]) -> Result<HashMap<String, String>, String> {
+    let decoder = zstd::stream::read::Decoder::new(Cursor::new(bytes))
+        .map_err(|e| format!("解压 packagesite.pkg 失败: {e}"))?;
+    let mut archive = tar::Archive::new(decoder);
+    let entries = archive
+        .entries()
+        .map_err(|e| format!("读取 packagesite.pkg 失败: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取 packagesite.pkg 条目失败: {e}"))?;
+        let path = entry
+            .path()
+            .map_err(|e| format!("读取 packagesite.pkg 条目路径失败: {e}"))?;
+        if path.file_name().and_then(|name| name.to_str()) != Some("packagesite.yaml") {
+            continue;
+        }
+        let mut packages = HashMap::new();
+        let reader = std::io::BufReader::new(entry);
+        for line in reader.lines() {
+            let line = line.map_err(|e| format!("读取 packagesite.yaml 失败: {e}"))?;
+            if !line.contains("\"name\":\"openjdk") {
+                continue;
+            }
+            let Ok(raw) = serde_json::from_str::<FreeBsdPackageLine>(&line) else {
+                continue;
+            };
+            let Some(version) = raw.name.strip_prefix("openjdk") else {
+                continue;
+            };
+            if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if !raw.path.is_empty() {
+                packages.insert(raw.name, raw.path);
+            }
+        }
+        return Ok(packages);
+    }
+    Err("packagesite.pkg 中缺少 packagesite.yaml".to_string())
+}
+
+async fn freebsd_pkg_cache(major: &str, pkg_arch: &str) -> ApiResult<FreeBsdPkgCache> {
+    let path = freebsd_pkg_cache_path(major, pkg_arch);
+    if let Some(cache) = read_fresh_freebsd_cache(&path) {
+        return Ok(cache);
+    }
+    let client = crate::state::build_configured_http_client(
+        Duration::from_secs(15),
+        Duration::from_secs(120),
+    );
+    let mut errors = Vec::new();
+    for base in freebsd_repo_bases(major, pkg_arch) {
+        let url = format!("{base}/packagesite.pkg");
+        match client.get(&url).send().await {
+            Ok(response) if response.status().is_success() => match response.bytes().await {
+                Ok(bytes) => match parse_freebsd_packagesite(&bytes) {
+                    Ok(packages) if !packages.is_empty() => {
+                        let cache = FreeBsdPkgCache {
+                            base: base.clone(),
+                            packages,
+                        };
+                        write_freebsd_cache(&path, &cache);
+                        return Ok(cache);
+                    }
+                    Ok(_) => errors.push(format!("{url}: 元数据中没有 OpenJDK 包")),
+                    Err(error) => errors.push(format!("{url}: {error}")),
+                },
+                Err(error) => errors.push(format!("{url}: 读取响应失败: {error}")),
+            },
+            Ok(response) => errors.push(format!("{url}: HTTP {}", response.status())),
+            Err(error) => errors.push(format!("{url}: {error}")),
+        }
+    }
+    Err(ApiError::upstream(format!(
+        "FreeBSD pkg 元数据下载失败: {}",
+        errors.join("; ")
+    )))
+}
+
+async fn resolve_freebsd_pkg(request: &JavaDownloadStartRequest) -> ApiResult<ResolvedPackage> {
+    let pkg_arch = freebsd_pkg_arch(&request.architecture)?;
+    let major = freebsd_release_major()?;
+    let cache = freebsd_pkg_cache(&major, pkg_arch).await?;
+    let package_name = format!("openjdk{}", request.version);
+    let Some(path) = cache.packages.get(&package_name) else {
+        let mut available: Vec<i32> = cache
+            .packages
+            .keys()
+            .filter_map(|name| name.strip_prefix("openjdk")?.parse::<i32>().ok())
+            .collect();
+        available.sort_unstable();
+        let available_text = if available.is_empty() {
+            "无".to_string()
+        } else {
+            available
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        return Err(ApiError::not_found(
+            "JAVA_DOWNLOAD_PACKAGE_NOT_FOUND",
+            format!(
+                "FreeBSD 仓库没有 Java {}（可用：{available_text}）",
+                request.version
+            ),
+        ));
+    };
+    let url = format!(
+        "{}/{}",
+        cache.base.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    );
+    let file_name = path
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("openjdk.pkg")
+        .to_string();
+    Ok(ResolvedPackage {
+        parts: vec![ResolvedPart {
+            url,
+            file_name,
+            sha1: None,
+        }],
+    })
+}
+
 /// Android JRE：Qomicex.Libraries 的 `/api/runtime` 返回 parts 清单。
 async fn resolve_android_jre(request: &JavaDownloadStartRequest) -> ApiResult<ResolvedPackage> {
     let arch = match request.architecture.to_ascii_lowercase().as_str() {
@@ -1497,6 +1790,9 @@ async fn resolve_package(
 ) -> ApiResult<ResolvedPackage> {
     if request.vendor == "qomicex" {
         return resolve_android_jre(request).await;
+    }
+    if request.vendor == FREEBSD_JAVA_VENDOR {
+        return resolve_freebsd_pkg(request).await;
     }
     let (source, platform, arch, package_type) = match request.vendor.as_str() {
         "temurin" => (
@@ -1572,6 +1868,8 @@ fn host_platform() -> String {
         "linux".into()
     } else if cfg!(target_os = "macos") {
         "macos".into()
+    } else if cfg!(target_os = "freebsd") {
+        "freebsd".into()
     } else {
         "unknown".into()
     }
@@ -1663,7 +1961,7 @@ fn resolve_java_executable(p: &str) -> Option<String> {
     }
     let java_name: &str = if cfg!(windows) { "java.exe" } else { "java" };
     let mut found = Vec::new();
-    collect_files_recursive(path, 0, &mut found);
+    collect_files_recursive(path, 0, true, &mut found);
     found
         .into_iter()
         .find(|f| {
@@ -1688,7 +1986,12 @@ fn resolve_java_executable(p: &str) -> Option<String> {
 /// 只是不再向下递归）。
 const MAX_SCAN_DEPTH: usize = 8;
 
-fn collect_files_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn collect_files_recursive(
+    dir: &Path,
+    depth: usize,
+    follow_symlinks: bool,
+    out: &mut Vec<PathBuf>,
+) {
     if depth > MAX_SCAN_DEPTH {
         return;
     }
@@ -1696,9 +1999,23 @@ fn collect_files_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
-        if path.is_dir() {
-            collect_files_recursive(&path, depth + 1, out);
+        if file_type.is_symlink() {
+            if !follow_symlinks {
+                continue;
+            }
+            if path.is_dir() {
+                collect_files_recursive(&path, depth + 1, true, out);
+            } else {
+                out.push(path);
+            }
+            continue;
+        }
+        if file_type.is_dir() {
+            collect_files_recursive(&path, depth + 1, follow_symlinks, out);
         } else {
             out.push(path);
         }
@@ -1736,6 +2053,143 @@ fn sha1_file_hex(path: &Path) -> Result<String, String> {
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+fn safe_pkg_relative_path(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            // FreeBSD pkg 内条目是绝对路径（/usr/local/...），落盘时剥掉根。
+            Component::RootDir | Component::Prefix(_) => {}
+            Component::ParentDir => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
+fn validate_pkg_link_target(
+    entry_path: &Path,
+    link_target: &Path,
+    hard_link: bool,
+) -> Result<(), String> {
+    if hard_link {
+        return safe_pkg_relative_path(link_target)
+            .map(|_| ())
+            .ok_or_else(|| format!("pkg 硬链接目标非法: {}", link_target.display()));
+    }
+    if link_target.is_absolute() {
+        return Err(format!(
+            "pkg 符号链接目标不能是绝对路径: {}",
+            link_target.display()
+        ));
+    }
+    let mut stack: Vec<std::ffi::OsString> = Vec::new();
+    if let Some(parent) = entry_path.parent() {
+        for component in parent.components() {
+            if let Component::Normal(part) = component {
+                stack.push(part.to_os_string());
+            }
+        }
+    }
+    for component in link_target.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => stack.push(part.to_os_string()),
+            Component::ParentDir => {
+                if stack.pop().is_none() {
+                    return Err(format!("pkg 符号链接目标越界: {}", link_target.display()));
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("pkg 符号链接目标非法: {}", link_target.display()));
+            }
+        }
+    }
+    if stack.is_empty() {
+        return Err(format!("pkg 符号链接目标为空: {}", link_target.display()));
+    }
+    Ok(())
+}
+
+enum PkgPathPart {
+    Normal(std::ffi::OsString),
+    Parent,
+}
+
+fn resolve_pkg_symlink_chain(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let mut pending: std::collections::VecDeque<PkgPathPart> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(PkgPathPart::Normal(part.to_os_string())),
+            Component::CurDir => None,
+            _ => None,
+        })
+        .collect();
+    let mut stack: Vec<std::ffi::OsString> = Vec::new();
+    let mut hops = 0usize;
+    while let Some(part) = pending.pop_front() {
+        match part {
+            PkgPathPart::Parent => {
+                if stack.pop().is_none() {
+                    return Err("符号链接链越出目标目录".to_string());
+                }
+            }
+            PkgPathPart::Normal(part) => {
+                stack.push(part);
+                let mut candidate = root.to_path_buf();
+                for item in &stack {
+                    candidate.push(item);
+                }
+                match std::fs::symlink_metadata(&candidate) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        hops += 1;
+                        if hops > 40 {
+                            return Err("符号链接链层数过多".to_string());
+                        }
+                        let target = std::fs::read_link(&candidate).map_err(|e| e.to_string())?;
+                        if target.is_absolute() {
+                            return Err(format!("符号链接目标为绝对路径: {}", target.display()));
+                        }
+                        stack.pop();
+                        let mut target_parts: Vec<PkgPathPart> = Vec::new();
+                        for component in target.components() {
+                            match component {
+                                Component::Normal(part) => {
+                                    target_parts.push(PkgPathPart::Normal(part.to_os_string()));
+                                }
+                                Component::ParentDir => target_parts.push(PkgPathPart::Parent),
+                                Component::CurDir => {}
+                                Component::RootDir | Component::Prefix(_) => {
+                                    return Err(format!("符号链接目标非法: {}", target.display()));
+                                }
+                            }
+                        }
+                        for target_part in target_parts.into_iter().rev() {
+                            pending.push_front(target_part);
+                        }
+                    }
+                    Ok(meta) if meta.is_dir() => {}
+                    Ok(_) => {
+                        if !pending.is_empty() {
+                            return Err("符号链接目标路径经过普通文件".to_string());
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("检查符号链接目标失败: {error}")),
+                }
+            }
+        }
+    }
+    if stack.is_empty() {
+        return Err("符号链接指向目标目录根".to_string());
+    }
+    let mut resolved = root.to_path_buf();
+    for item in stack {
+        resolved.push(item);
+    }
+    Ok(resolved)
+}
+
 fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> Result<(), String> {
     std::fs::create_dir_all(target_dir).map_err(|e| e.to_string())?;
     let lower = file_name.to_ascii_lowercase();
@@ -1769,8 +2223,71 @@ fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> R
         unpacked?;
         set_executable_permissions(target_dir);
         Ok(())
+    } else if lower.ends_with(".pkg") {
+        let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
+        let decoder = zstd::stream::read::Decoder::new(file).map_err(|e| e.to_string())?;
+        let mut archive = tar::Archive::new(decoder);
+        let entries = archive.entries().map_err(|e| e.to_string())?;
+        for entry in entries {
+            let mut entry = entry.map_err(|e| e.to_string())?;
+            let raw_path = entry.path().map_err(|e| e.to_string())?.into_owned();
+            let Some(relative) = safe_pkg_relative_path(&raw_path) else {
+                return Err(format!("pkg 条目路径非法: {}", raw_path.display()));
+            };
+            let entry_type = entry.header().entry_type();
+            if matches!(entry_type, tar::EntryType::Symlink | tar::EntryType::Link) {
+                let link_target = entry
+                    .link_name()
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("pkg 链接条目缺少目标: {}", raw_path.display()))?;
+                validate_pkg_link_target(
+                    &relative,
+                    &link_target,
+                    entry_type == tar::EntryType::Link,
+                )?;
+            }
+            let unpacked = entry.unpack_in(target_dir).map_err(|e| e.to_string())?;
+            if !unpacked {
+                return Err(format!("pkg 条目被拒绝解包: {}", raw_path.display()));
+            }
+            if entry_type == tar::EntryType::Symlink {
+                if let Err(error) = resolve_pkg_symlink_chain(target_dir, &relative) {
+                    let _ = std::fs::remove_file(target_dir.join(&relative));
+                    return Err(format!(
+                        "pkg 符号链接解析后越界（{}）: {error}",
+                        raw_path.display()
+                    ));
+                }
+            }
+        }
+        set_executable_permissions(target_dir);
+        Ok(())
     } else {
-        Err("当前仅支持 zip / tar.gz 自动解压".to_string())
+        Err("当前仅支持 zip / tar.gz / tar.xz / pkg 自动解压".to_string())
+    }
+}
+
+#[cfg(unix)]
+fn collect_regular_files_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_regular_files_recursive(&path, depth + 1, out);
+        } else if file_type.is_file() {
+            out.push(path);
+        }
     }
 }
 
@@ -1779,7 +2296,7 @@ fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> R
 fn set_executable_permissions(root: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let mut found = Vec::new();
-    collect_files_recursive(root, 0, &mut found);
+    collect_regular_files_recursive(root, 0, &mut found);
     for f in found {
         let in_bin = f
             .parent()
@@ -1799,7 +2316,7 @@ fn set_executable_permissions(_root: &Path) {}
 fn find_java_executable(root: &Path) -> Option<String> {
     let java_name: &str = if cfg!(windows) { "java.exe" } else { "java" };
     let mut found = Vec::new();
-    collect_files_recursive(root, 0, &mut found);
+    collect_files_recursive(root, 0, false, &mut found);
     found
         .into_iter()
         .find(|p| {
@@ -2027,6 +2544,285 @@ mod tests {
     }
 
     #[test]
+    fn freebsd_java_candidates_use_freebsd_package_versions() {
+        assert_eq!(freebsd_java_download_candidates(21), vec![21, 25, 27]);
+        assert_eq!(freebsd_java_download_candidates(8), vec![8]);
+        assert_eq!(freebsd_java_download_candidates(26), vec![26, 27]);
+    }
+
+    #[test]
+    fn freebsd_platform_and_repo_helpers() {
+        assert_eq!(freebsd_pkg_arch("x64").unwrap(), "amd64");
+        assert_eq!(freebsd_pkg_arch("arm64").unwrap(), "aarch64");
+        assert!(freebsd_pkg_arch("x86").is_err());
+        assert_eq!(
+            freebsd_major_from_release("15.1-RELEASE-p8").as_deref(),
+            Some("15")
+        );
+        assert_eq!(freebsd_major_from_release("15").as_deref(), Some("15"));
+        assert_eq!(freebsd_major_from_release("unknown"), None);
+        let bases = freebsd_repo_bases("15", "amd64");
+        assert_eq!(
+            bases,
+            vec![
+                "https://pkg.freebsd.org/FreeBSD:15:amd64/latest".to_string(),
+                "https://mirrors.ustc.edu.cn/freebsd-pkg/FreeBSD:15:amd64/latest".to_string(),
+            ]
+        );
+    }
+
+    fn build_tar_zst(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tar_bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_bytes);
+            for (path, content) in entries {
+                let mut header = tar::Header::new_gnu();
+                let path_bytes = path.as_bytes();
+                assert!(path_bytes.len() < 100, "test tar path too long: {path}");
+                header.as_gnu_mut().unwrap().name[..path_bytes.len()].copy_from_slice(path_bytes);
+                header.set_size(content.len() as u64);
+                header.set_mode(0o755);
+                header.set_entry_type(tar::EntryType::Regular);
+                header.set_cksum();
+                builder.append(&header, *content).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        zstd::stream::encode_all(Cursor::new(tar_bytes), 0).unwrap()
+    }
+
+    #[test]
+    fn parse_freebsd_packagesite_keeps_openjdk_jdk_entries() {
+        let yaml = concat!(
+            "{\"name\":\"openjdk17\",\"version\":\"17.0.21\",\"path\":\"All/Hashed/openjdk17.pkg\"}\n",
+            "{\"name\":\"openjdk17-jre\",\"path\":\"All/Hashed/openjdk17-jre.pkg\"}\n",
+            "{\"name\":\"openjdk8\",\"version\":\"8.514\",\"path\":\"All/Hashed/openjdk8.pkg\"}\n",
+            "{\"name\":\"other\",\"path\":\"All/Hashed/other.pkg\"}\n",
+        );
+        let archive = build_tar_zst(&[("packagesite.yaml", yaml.as_bytes())]);
+        let packages = parse_freebsd_packagesite(&archive).unwrap();
+        assert_eq!(
+            packages.get("openjdk17").map(String::as_str),
+            Some("All/Hashed/openjdk17.pkg")
+        );
+        assert_eq!(
+            packages.get("openjdk8").map(String::as_str),
+            Some("All/Hashed/openjdk8.pkg")
+        );
+        assert!(!packages.contains_key("openjdk17-jre"));
+        assert!(!packages.contains_key("other"));
+    }
+
+    #[test]
+    fn safe_pkg_path_strips_root_and_rejects_parent() {
+        let stripped = safe_pkg_relative_path(Path::new("/usr/local/openjdk17/bin/java")).unwrap();
+        assert_eq!(
+            stripped.to_string_lossy().replace('\\', "/"),
+            "usr/local/openjdk17/bin/java"
+        );
+        assert!(safe_pkg_relative_path(Path::new("../evil")).is_none());
+        assert!(safe_pkg_relative_path(Path::new("")).is_none());
+    }
+
+    #[test]
+    fn freebsd_candidate_errors_only_retry_when_package_missing() {
+        let not_found = ApiError::not_found(
+            "JAVA_DOWNLOAD_PACKAGE_NOT_FOUND",
+            "FreeBSD 仓库没有 Java 26",
+        );
+        assert!(!java_candidate_error_is_fatal(
+            FREEBSD_JAVA_VENDOR,
+            &not_found
+        ));
+        let upstream = ApiError::upstream("FreeBSD pkg 元数据下载失败");
+        assert!(java_candidate_error_is_fatal(
+            FREEBSD_JAVA_VENDOR,
+            &upstream
+        ));
+        assert!(!java_candidate_error_is_fatal("temurin", &upstream));
+    }
+
+    #[test]
+    fn validate_pkg_link_target_allows_internal_and_rejects_escape() {
+        assert!(validate_pkg_link_target(
+            Path::new("usr/local/openjdk17/bin/java"),
+            Path::new("../lib/server/libjvm.so"),
+            false
+        )
+        .is_ok());
+        assert!(
+            validate_pkg_link_target(Path::new("bridge"), Path::new("../outside"), false).is_err()
+        );
+        assert!(
+            validate_pkg_link_target(Path::new("bridge"), Path::new("/etc/passwd"), false).is_err()
+        );
+        assert!(validate_pkg_link_target(
+            Path::new("usr/local/openjdk17/bin/java"),
+            Path::new("../../../../../../etc/passwd"),
+            false
+        )
+        .is_err());
+        assert!(validate_pkg_link_target(
+            Path::new("usr/local/lib/libx.so.1"),
+            Path::new("/usr/local/lib/libx.so.1"),
+            true
+        )
+        .is_ok());
+    }
+
+    fn build_tar_zst_entry(entries: &[(&str, &[u8], tar::EntryType, Option<&str>)]) -> Vec<u8> {
+        let mut tar_bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_bytes);
+            for (path, content, entry_type, link_target) in entries {
+                let mut header = tar::Header::new_gnu();
+                let path_bytes = path.as_bytes();
+                assert!(path_bytes.len() < 100, "test tar path too long: {path}");
+                header.as_gnu_mut().unwrap().name[..path_bytes.len()].copy_from_slice(path_bytes);
+                header.set_size(content.len() as u64);
+                header.set_mode(0o755);
+                header.set_entry_type(*entry_type);
+                if let Some(target) = link_target {
+                    header.set_link_name(target).unwrap();
+                }
+                header.set_cksum();
+                builder.append(&header, *content).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        zstd::stream::encode_all(Cursor::new(tar_bytes), 0).unwrap()
+    }
+
+    #[test]
+    fn extract_freebsd_pkg_rejects_escaping_symlink() {
+        let root =
+            std::env::temp_dir().join(format!("qomicex-java-pkg-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let archive_path = root.join("evil.pkg");
+        let archive = build_tar_zst_entry(&[
+            ("/bridge", b"", tar::EntryType::Symlink, Some("../outside")),
+            (
+                "/bridge/proof",
+                b"overwritten",
+                tar::EntryType::Regular,
+                None,
+            ),
+        ]);
+        std::fs::write(&archive_path, archive).unwrap();
+        let target = root.join("extract");
+        let result = extract_archive(&archive_path, &target, "evil.pkg");
+        assert!(result.is_err(), "escaping symlink must be rejected");
+        assert!(!outside.join("proof").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_freebsd_pkg_rejects_symlink_chain_escape() {
+        let root =
+            std::env::temp_dir().join(format!("qomicex-java-pkg-chain-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("evil-chain.pkg");
+        let archive = build_tar_zst_entry(&[
+            ("/a/b", b"", tar::EntryType::Symlink, Some("../c")),
+            (
+                "/escape",
+                b"",
+                tar::EntryType::Symlink,
+                Some("a/b/../../outside"),
+            ),
+        ]);
+        std::fs::write(&archive_path, archive).unwrap();
+        let target = root.join("extract");
+        let result = extract_archive(&archive_path, &target, "evil-chain.pkg");
+        assert!(result.is_err(), "symlink chain escape must be rejected");
+        assert!(
+            !target.join("escape").exists(),
+            "escaping link must be removed"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_java_executable_follows_bin_java_symlink() {
+        use std::os::unix::fs::symlink;
+        let root =
+            std::env::temp_dir().join(format!("qomicex-java-link-input-{}", uuid::Uuid::new_v4()));
+        let java_home = root.join("jdk");
+        let bin = java_home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let real_java = root.join("real-java");
+        std::fs::write(&real_java, b"#!/bin/sh\n").unwrap();
+        let link = bin.join("java");
+        symlink(&real_java, &link).unwrap();
+        let found = resolve_java_executable(java_home.to_str().unwrap()).unwrap();
+        assert_eq!(Path::new(&found), link.as_path());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_executable_permissions_skips_escaping_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let parent =
+            std::env::temp_dir().join(format!("qomicex-java-perm-{}", uuid::Uuid::new_v4()));
+        let root = parent.join("extract");
+        let outside_bin = parent.join("outside").join("bin");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside_bin).unwrap();
+        let outside_java = outside_bin.join("java");
+        std::fs::write(&outside_java, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&outside_java, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&outside_bin, root.join("bin")).unwrap();
+        set_executable_permissions(&root);
+        let mode = std::fs::metadata(&outside_java)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o644,
+            "symlinked bin outside target must not be chmodded"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn extract_freebsd_pkg_strips_absolute_paths() {
+        let root = std::env::temp_dir().join(format!("qomicex-java-pkg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("openjdk17-test.pkg");
+        let archive = build_tar_zst(&[
+            ("+MANIFEST", b"name: openjdk17\n"),
+            (
+                "/usr/local/openjdk17/release",
+                b"JAVA_VERSION=\"17.0.21\"\n",
+            ),
+            ("/usr/local/openjdk17/bin/java", b"#!/bin/sh\n"),
+        ]);
+        std::fs::write(&archive_path, archive).unwrap();
+        let target = root.join("extract");
+        extract_archive(&archive_path, &target, "openjdk17-test.pkg").unwrap();
+        let java = target
+            .join("usr")
+            .join("local")
+            .join("openjdk17")
+            .join("bin")
+            .join("java");
+        assert!(
+            java.is_file(),
+            "java binary should be extracted at {}",
+            java.display()
+        );
+        assert!(target.join("usr/local/openjdk17/release").is_file());
+        assert!(!root.join("usr/local/openjdk17/bin/java").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn dto_round_trips_back_to_result() {
         // merged_java_runtimes 依赖 DTO → JavaResult 逆变换；字段必须无损。
         let r = JavaResult {
@@ -2064,7 +2860,7 @@ mod tests {
         std::fs::write(dir.join("deep.txt"), b"").unwrap();
 
         let mut found = Vec::new();
-        collect_files_recursive(&root, 0, &mut found);
+        collect_files_recursive(&root, 0, false, &mut found);
         let names: Vec<String> = found
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())

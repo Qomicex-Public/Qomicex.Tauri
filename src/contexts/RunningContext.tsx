@@ -356,9 +356,15 @@ export function RunningProvider({ children }: { children: ReactNode }) {
       const catalog = await getJavaDownloadCatalog()
       const vendor = catalog.vendors.find(v => v.versions.includes(required)) ?? catalog.vendors[0]
       if (!vendor) throw new Error('no vendor')
+      const downloadVersion = vendor.versions.includes(required)
+        ? required
+        : vendor.versions
+            .filter(v => (required === 8 ? v === 8 : v > required))
+            .sort((a, b) => a - b)[0]
+      if (!downloadVersion) throw new Error('no compatible version')
       const res = await startJavaDownload({
         vendor: vendor.id,
-        version: required,
+        version: downloadVersion,
         platform: vendor.platforms[0] ?? detectPlatform(),
         architecture: vendor.architectures[0] ?? detectArch(),
       })
