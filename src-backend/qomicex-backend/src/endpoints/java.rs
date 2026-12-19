@@ -1994,8 +1994,14 @@ fn collect_files_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
+        if file_type.is_dir() {
             collect_files_recursive(&path, depth + 1, out);
         } else {
             out.push(path);
@@ -2092,6 +2098,85 @@ fn validate_pkg_link_target(
     Ok(())
 }
 
+enum PkgPathPart {
+    Normal(std::ffi::OsString),
+    Parent,
+}
+
+fn resolve_pkg_symlink_chain(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let mut pending: std::collections::VecDeque<PkgPathPart> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(PkgPathPart::Normal(part.to_os_string())),
+            Component::CurDir => None,
+            _ => None,
+        })
+        .collect();
+    let mut stack: Vec<std::ffi::OsString> = Vec::new();
+    let mut hops = 0usize;
+    while let Some(part) = pending.pop_front() {
+        match part {
+            PkgPathPart::Parent => {
+                if stack.pop().is_none() {
+                    return Err("符号链接链越出目标目录".to_string());
+                }
+            }
+            PkgPathPart::Normal(part) => {
+                stack.push(part);
+                let mut candidate = root.to_path_buf();
+                for item in &stack {
+                    candidate.push(item);
+                }
+                match std::fs::symlink_metadata(&candidate) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        hops += 1;
+                        if hops > 40 {
+                            return Err("符号链接链层数过多".to_string());
+                        }
+                        let target = std::fs::read_link(&candidate).map_err(|e| e.to_string())?;
+                        if target.is_absolute() {
+                            return Err(format!("符号链接目标为绝对路径: {}", target.display()));
+                        }
+                        stack.pop();
+                        let mut target_parts: Vec<PkgPathPart> = Vec::new();
+                        for component in target.components() {
+                            match component {
+                                Component::Normal(part) => {
+                                    target_parts.push(PkgPathPart::Normal(part.to_os_string()));
+                                }
+                                Component::ParentDir => target_parts.push(PkgPathPart::Parent),
+                                Component::CurDir => {}
+                                Component::RootDir | Component::Prefix(_) => {
+                                    return Err(format!("符号链接目标非法: {}", target.display()));
+                                }
+                            }
+                        }
+                        for target_part in target_parts.into_iter().rev() {
+                            pending.push_front(target_part);
+                        }
+                    }
+                    Ok(meta) if meta.is_dir() => {}
+                    Ok(_) => {
+                        if !pending.is_empty() {
+                            return Err("符号链接目标路径经过普通文件".to_string());
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("检查符号链接目标失败: {error}")),
+                }
+            }
+        }
+    }
+    if stack.is_empty() {
+        return Err("符号链接指向目标目录根".to_string());
+    }
+    let mut resolved = root.to_path_buf();
+    for item in stack {
+        resolved.push(item);
+    }
+    Ok(resolved)
+}
+
 fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> Result<(), String> {
     std::fs::create_dir_all(target_dir).map_err(|e| e.to_string())?;
     let lower = file_name.to_ascii_lowercase();
@@ -2151,6 +2236,15 @@ fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> R
             let unpacked = entry.unpack_in(target_dir).map_err(|e| e.to_string())?;
             if !unpacked {
                 return Err(format!("pkg 条目被拒绝解包: {}", raw_path.display()));
+            }
+            if entry_type == tar::EntryType::Symlink {
+                if let Err(error) = resolve_pkg_symlink_chain(target_dir, &relative) {
+                    let _ = std::fs::remove_file(target_dir.join(&relative));
+                    return Err(format!(
+                        "pkg 符号链接解析后越界（{}）: {error}",
+                        raw_path.display()
+                    ));
+                }
             }
         }
         set_executable_permissions(target_dir);
@@ -2608,6 +2702,33 @@ mod tests {
         let result = extract_archive(&archive_path, &target, "evil.pkg");
         assert!(result.is_err(), "escaping symlink must be rejected");
         assert!(!outside.join("proof").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_freebsd_pkg_rejects_symlink_chain_escape() {
+        let root =
+            std::env::temp_dir().join(format!("qomicex-java-pkg-chain-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("evil-chain.pkg");
+        let archive = build_tar_zst_entry(&[
+            ("/a/b", b"", tar::EntryType::Symlink, Some("../c")),
+            (
+                "/escape",
+                b"",
+                tar::EntryType::Symlink,
+                Some("a/b/../../outside"),
+            ),
+        ]);
+        std::fs::write(&archive_path, archive).unwrap();
+        let target = root.join("extract");
+        let result = extract_archive(&archive_path, &target, "evil-chain.pkg");
+        assert!(result.is_err(), "symlink chain escape must be rejected");
+        assert!(
+            !target.join("escape").exists(),
+            "escaping link must be removed"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
