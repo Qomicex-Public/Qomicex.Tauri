@@ -807,9 +807,11 @@ const CLEANUP_MIN_AGE_SECS: u64 = 60;
 /// 仍被磁盘上待安装记录引用的那个包保留。尽力而为：读不到目录或删不掉
 /// （被占用）只跳过，绝不影响启动与更新。
 ///
-/// 只删文件名形如 `qomicex-update-<semver>.zip|.apk|.sig` 的文件——下载中的
-/// `.qdtmp` 半截文件不碰（Unix 上与写入方并发删除会让下载在收尾 rename 时
-/// 失败）；mtime 在 `CLEANUP_MIN_AGE_SECS` 内的文件同样跳过。
+/// 只删文件名形如 `qomicex-update-<semver>.zip|.apk|.sig` 的文件，以及超过
+/// 新鲜度窗口的同命名 `.qdtmp` 半截文件；mtime 在 `CLEANUP_MIN_AGE_SECS`
+/// 内的文件同样跳过（正在写入的下载会不断刷新 mtime，正被保护在内）。
+/// 当前运行版本的包保留——它就是 issue 期望留下的「当前版本相关内容」，
+/// 下个版本更新收敛时它自然变成历史包被清。
 fn cleanup_stale_update_packages(updates_dir: &Path) {
     let pending_name = |name: &str| -> bool {
         read_auto_install(updates_dir)
@@ -822,21 +824,30 @@ fn cleanup_stale_update_packages(updates_dir: &Path) {
             .as_deref()
             == Some(name)
     };
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok();
     let Ok(entries) = std::fs::read_dir(updates_dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let Some(stem) = name.strip_prefix("qomicex-update-").and_then(|rest| {
-            rest.strip_suffix(".zip")
-                .or_else(|| rest.strip_suffix(".apk"))
-                .or_else(|| rest.strip_suffix(".sig"))
-        }) else {
+        let Some(rest) = name.strip_prefix("qomicex-update-") else {
+            continue;
+        };
+        fn stem_of<'a>(s: &'a str) -> Option<&'a str> {
+            s.strip_suffix(".zip")
+                .or_else(|| s.strip_suffix(".apk"))
+                .or_else(|| s.strip_suffix(".sig"))
+        }
+        let Some(stem) = stem_of(rest).or_else(|| rest.strip_suffix(".qdtmp").and_then(stem_of))
+        else {
             continue;
         };
         // 只认本更新链路写出的命名：版本段必须是可解析的 semver。
-        if semver::Version::parse(stem.trim_start_matches('v')).is_err() {
+        let Ok(parsed) = semver::Version::parse(stem.trim_start_matches('v')) else {
+            continue;
+        };
+        if current.as_ref() == Some(&parsed) {
             continue;
         }
         let path = entry.path();
@@ -1639,14 +1650,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data_dir);
     }
 
-    /// 清理（#564）：够旧的历史版本 zip/.sig 全删；仍被待安装记录引用的包、
-    /// 刚落盘的包、下载中的 .qdtmp、非 semver 命名的同前缀文件保留；同目录的
-    /// updater 本体与其它文件不动。
+    /// 清理（#564）：够旧的历史版本 zip/.sig 与半截 .qdtmp 全删；仍被待安装
+    /// 记录引用的包、当前运行版本的包、刚落盘的包、下载中的 .qdtmp、非 semver
+    /// 命名的同前缀文件保留；同目录的 updater 本体与其它文件不动。
     #[test]
     fn cleanup_removes_stale_packages_but_keeps_pending() {
         let data_dir = temp_data_dir("cleanup");
         let updates_dir = data_dir.join("updates");
         let pkg = fake_package(&updates_dir);
+        let current_pkg = format!("qomicex-update-{}.zip", env!("CARGO_PKG_VERSION"));
         for name in [
             "qomicex-update-0.1.0-alpha1.0.zip",
             "qomicex-update-0.1.0-alpha1.0.sig",
@@ -1655,10 +1667,12 @@ mod tests {
             "qomicex-update-notaversion.zip",
             "qomicex-update-9.9.9.zip.qdtmp",
             "qomicex-update-8.8.8.zip",
+            "qomicex-update-8.8.8.zip.qdtmp",
             "unrelated.txt",
         ] {
             std::fs::write(updates_dir.join(name), b"x").unwrap();
         }
+        std::fs::write(updates_dir.join(&current_pkg), b"x").unwrap();
         // 除「刚落盘」的 8.8.8 外都回拨到上个会话，越过刚落盘窗口
         for name in [
             "qomicex-update-0.1.0-alpha1.0.zip",
@@ -1670,6 +1684,7 @@ mod tests {
         ] {
             backdate(&updates_dir.join(name));
         }
+        backdate(&updates_dir.join(&current_pkg));
         std::fs::write(updates_dir.join(UPDATER_EXE), b"exe").unwrap();
         let dir = data_dir.to_string_lossy().to_string();
         stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "9.9.9", None, None).unwrap();
@@ -1683,17 +1698,22 @@ mod tests {
             "qomicex-update-0.1.0-alpha1.0.sig",
             "qomicex-update-0.1.0-release1.0.zip",
             "qomicex-update-0.1.0-release1.0.sig",
+            "qomicex-update-9.9.9.zip.qdtmp",
         ] {
             assert!(!updates_dir.join(name).exists(), "历史残留必须清掉: {name}");
         }
         for name in [
             "qomicex-update-notaversion.zip",
-            "qomicex-update-9.9.9.zip.qdtmp",
             "qomicex-update-8.8.8.zip",
+            "qomicex-update-8.8.8.zip.qdtmp",
             "unrelated.txt",
         ] {
             assert!(updates_dir.join(name).exists(), "必须保留: {name}");
         }
+        assert!(
+            updates_dir.join(&current_pkg).exists(),
+            "当前运行版本的包必须保留: {current_pkg}"
+        );
         assert!(updates_dir.join(UPDATER_EXE).exists());
 
         let _ = std::fs::remove_dir_all(&data_dir);
