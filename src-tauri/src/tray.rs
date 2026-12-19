@@ -25,7 +25,6 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let quit = MenuItem::with_id(app, "tray-quit", "退出", true, None::<&str>)?;
-    app.manage(TrayLightweightItem(light.clone()));
     let menu = Menu::with_items(app, &[&open, &light, &quit])?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -51,6 +50,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         builder = builder.icon(icon.clone());
     }
     builder.build(app)?;
+    app.manage(TrayLightweightItem(light));
     lightweight::set_tray_available(true);
     Ok(())
 }

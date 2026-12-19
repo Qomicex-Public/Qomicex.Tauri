@@ -434,8 +434,19 @@ pub fn run() {
             }
             #[cfg(desktop)]
             {
-                if let Err(e) = tray::setup(app.handle()) {
-                    tauri_log!("tray", "setup failed: {e}");
+                if cfg!(target_os = "freebsd") {
+                    tauri_log!(
+                        "tray",
+                        "skipped: appindicator tray is not supported on FreeBSD"
+                    );
+                } else {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        tray::setup(app.handle())
+                    })) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => tauri_log!("tray", "setup failed: {e}"),
+                        Err(_) => tauri_log!("tray", "setup panicked, running without tray"),
+                    }
                 }
                 // 上次停在轻量模式：销毁启动阶段创建的 WebView，保持后台与托盘运行。
                 lightweight::restore_on_startup(app.handle());
