@@ -27,6 +27,7 @@ import DownloadSpeedGraph from '../components/DownloadSpeedGraph.tsx'
 import { BlockedModsDialog } from '../components/BlockedModsDialog.tsx'
 import { STATUS_CONFIG } from '../lib/downloadStatus.ts'
 import { dismissBackendTask, reconcileAwaitingTasks } from '../lib/progressSync.ts'
+import { requestBatchCancel } from '../lib/batchCancel.ts'
 
 import type { DownloadTask, InstallStepInfo } from '../types/index.ts'
 import { retryTask } from '../lib/retryTask.ts'
@@ -267,6 +268,8 @@ function TaskCard({ task, t, onFix }: { task: DownloadTask; t: TFunc; onFix?: (t
                   } else if (task.status === 'queued') {
                     removeTask(task.id)
                   } else if (task.type === 'batch') {
+                    // 批次启动可能尚未登记全部子任务：先置取消信号让启动循环停下，再取消已登记子任务。
+                    requestBatchCancel(task.id)
                     if (task.batchTaskIds && task.batchTaskIds.length > 0) {
                       import('../api/resource-download.ts').then(m => m.cancelBatch(task.batchTaskIds!)).then(() => removeTask(task.id))
                     } else {

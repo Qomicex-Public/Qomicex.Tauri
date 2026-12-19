@@ -86,24 +86,37 @@ function compatibleVersions(versions: ResourceVersion[], loader?: string, suppor
   })
 }
 
-/** slug 精确解析单个来源（Modrinth / CurseForge），未命中返回 null。 */
-async function resolveProjectBySlug(modId: string, source: 'modrinth' | 'curseforge'): Promise<MissingDepProject | null> {
+/** slug 精确解析单个来源（Modrinth / CurseForge）；区分请求失败与正常未命中。 */
+async function resolveProjectBySlug(
+  modId: string,
+  source: 'modrinth' | 'curseforge',
+): Promise<{ project: MissingDepProject | null; failed: boolean }> {
   for (const slug of missingDepSlugCandidates(modId)) {
-    const found = await resolveResourceSlug({ source, slug, category: 'mod' }).catch(() => null)
-    if (found) {
-      return {
-        id: found.id,
-        source: found.source,
-        name: found.title || found.slug || modId,
-        slug: found.slug,
+    try {
+      const found = await resolveResourceSlug({ source, slug, category: 'mod' })
+      if (found) {
+        return {
+          project: {
+            id: found.id,
+            source: found.source,
+            name: found.title || found.slug || modId,
+            slug: found.slug,
+          },
+          failed: false,
+        }
       }
+    } catch {
+      return { project: null, failed: true }
     }
   }
-  return null
+  return { project: null, failed: false }
 }
 
-/** 英文名/关键词搜索兜底；只接受身份与缺失 modId 一致的候选，避免误配无关结果。 */
-async function searchProjectByKeyword(modId: string, source: 'modrinth' | 'curseforge'): Promise<MissingDepProject | null> {
+/** 搜索项目；请求失败与正常未命中分开返回。 */
+async function searchProjectByKeyword(
+  modId: string,
+  source: 'modrinth' | 'curseforge',
+): Promise<{ project: MissingDepProject | null; failed: boolean }> {
   const { cnName } = await lookupChineseEntry(modId).catch(() => ({ cnName: null, mcmodId: null }))
   const keyword = englishNameFromCn(cnName) || modId
   try {
@@ -118,18 +131,21 @@ async function searchProjectByKeyword(modId: string, source: 'modrinth' | 'curse
       modId,
       keyword,
     ))
-    if (match) {
-      return {
-        id: match.id,
-        source: match.source || source,
-        name: match.title || modId,
-        slug: match.slug,
-      }
+    return {
+      project: match
+        ? {
+            id: match.id,
+            source: match.source || source,
+            name: match.title || modId,
+            slug: match.slug,
+          }
+        : null,
+      failed: false,
     }
   } catch {
-    // 搜索失败按未找到处理；调用方会继续下一个来源
+    // 搜索失败与未命中区分：调用方继续下一个来源，最终可标记 lookupFailed
+    return { project: null, failed: true }
   }
-  return null
 }
 
 interface InstalledIndex {
@@ -208,6 +224,7 @@ async function resolveOne(
   try {
     const candidates: MissingDepProject[] = []
     const seen = new Set<string>()
+    let resolveFailed = false
     const pushCandidate = (project: MissingDepProject | null) => {
       if (!project) return
       const key = missingDepProjectKey(project.source, project.id)
@@ -216,19 +233,20 @@ async function resolveOne(
       candidates.push(project)
     }
     for (const source of ['modrinth', 'curseforge'] as const) {
-      pushCandidate(await resolveProjectBySlug(candidate.modId, source))
+      const result = await resolveProjectBySlug(candidate.modId, source)
+      if (result.failed) resolveFailed = true
+      pushCandidate(result.project)
     }
     for (const source of ['modrinth', 'curseforge'] as const) {
-      pushCandidate(await searchProjectByKeyword(candidate.modId, source))
+      const result = await searchProjectByKeyword(candidate.modId, source)
+      if (result.failed) resolveFailed = true
+      pushCandidate(result.project)
     }
-    // 身份解析不再带实例版本/加载器筛选：逐来源查兼容版本，首个有可下载版本者胜出；
-    // 都没有版本时仍返回首个已确认项目，状态显示为「无兼容版本」而非「未找到」。
-    if (candidates.length === 0) return { ...base, project: null, version: null }
-
+    // 本地启用/禁用状态先于远程候选：没有远程项目的本地依赖也要显示正确状态。
     if (localModId && installed.enabledModIds.has(localModId)) {
       return {
         ...base,
-        project: candidates[0],
+        project: candidates[0] ?? null,
         version: null,
         installed: true,
         installedVersion: installed.enabledModVersions.get(localModId) ?? '',
@@ -237,11 +255,17 @@ async function resolveOne(
     if (localModId && installed.disabledModIds.has(localModId)) {
       return {
         ...base,
-        project: candidates[0],
+        project: candidates[0] ?? null,
         version: null,
         disabled: true,
         installedVersion: installed.disabledModVersions.get(localModId) ?? '',
       }
+    }
+    // 身份解析不再带实例版本/加载器筛选：逐来源查兼容版本，首个有可下载版本者胜出；
+    // 都没有版本时仍返回首个已确认项目，状态显示为「无兼容版本」而非「未找到」；
+    // 全部查询失败则标记 lookupFailed，避免误报未找到。
+    if (candidates.length === 0) {
+      return { ...base, project: null, version: null, ...(resolveFailed ? { lookupFailed: true } : {}) }
     }
 
     // 禁用模组不算已补齐：只允许启用中的文件满足依赖。
@@ -272,17 +296,20 @@ async function resolveOne(
         lookupFailedProject ??= project
         continue
       }
-      const latest = sortByPublishedDesc(compatibleVersions(versions, loader, supportedLoaders))[0]
-      const file = latest?.downloads?.[0]
-      if (latest && file?.url) {
+      const ranked = sortByPublishedDesc(compatibleVersions(versions, loader, supportedLoaders))
+      const downloadable = ranked.flatMap((candidate) => {
+        const file = candidate.downloads?.[0]
+        return file?.url ? [{ version: candidate, file }] : []
+      })[0]
+      if (downloadable) {
         return {
           ...base,
           project,
           version: {
-            id: latest.id,
-            versionNumber: latest.versionNumber || latest.name,
-            url: file.url,
-            fileName: file.fileName,
+            id: downloadable.version.id,
+            versionNumber: downloadable.version.versionNumber || downloadable.version.name,
+            url: downloadable.file.url,
+            fileName: downloadable.file.fileName,
           },
         }
       }
