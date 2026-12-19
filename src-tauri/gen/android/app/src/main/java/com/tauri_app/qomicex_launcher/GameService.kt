@@ -16,6 +16,7 @@ import android.util.Log
 import android.view.Surface
 import com.qomicex.platform.ExecBridge
 import com.qomicex.platform.PlatformBridge
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -36,7 +37,8 @@ class GameService : Service() {
             callbackRef = callback
             installExitHook(planJson)
             Thread({
-                val code = PlatformBridge.runJvmInService(planJson) { stream, line ->
+                val resolvedPlan = resolveStartPlan(planJson)
+                val code = PlatformBridge.runJvmInService(resolvedPlan) { stream, line ->
                     try {
                         callback.onLog(stream, line)
                     } catch (_: RemoteException) {
@@ -154,6 +156,100 @@ class GameService : Service() {
         } catch (error: Throwable) {
             Log.e(TAG, "$name 失败", error)
         }
+    }
+
+    /**
+     * 公有游戏目录的 natives 不在 Android 链接器 `classloader-namespace` 的
+     * permitted_paths 内，先复制到私有目录再把相关 -D 参数指向该目录；同时把私有
+     * exec 目录追加到最后一个 `java.library.path`（java 后出现的 -D 覆盖前者），
+     * 让 `System.loadLibrary("pojavexec")` 命中 ExecBridge 已加载的同一文件。
+     */
+    private fun resolveStartPlan(planJson: String): String {
+        return try {
+            val plan = JSONObject(planJson)
+            val args = plan.optJSONArray("jvmArgs") ?: return planJson
+            stagePublicNatives(args)
+            val key = "-Djava.library.path="
+            val execDir = File(applicationInfo.dataDir, "exec").absolutePath
+            var index = -1
+            for (i in 0 until args.length()) {
+                if (args.optString(i).startsWith(key)) index = i
+            }
+            if (index < 0) {
+                args.put("$key$execDir")
+            } else {
+                val current = args.optString(index)
+                val value = current.substring(key.length)
+                if (value.split(':').none { it == execDir }) {
+                    args.put(index, if (value.isEmpty()) "$key$execDir" else "$current:$execDir")
+                }
+            }
+            plan.toString()
+        } catch (error: Throwable) {
+            Log.e(TAG, "解析启动计划失败，保持原 java.library.path", error)
+            planJson
+        }
+    }
+
+    private fun stagePublicNatives(args: JSONArray) {
+        val key = "-Djava.library.path="
+        var index = -1
+        for (i in 0 until args.length()) {
+            if (args.optString(i).startsWith(key)) index = i
+        }
+        if (index < 0) return
+        val current = args.optString(index)
+        val entries = current.substring(key.length).split(':').filter { it.isNotEmpty() }
+        if (entries.none { !isPrivatePath(it) }) return
+        val stage = File(applicationInfo.dataDir, "natives")
+        stage.deleteRecursively()
+        if (!stage.mkdirs()) {
+            Log.w(TAG, "无法创建私有 natives 目录: ${stage.absolutePath}")
+            return
+        }
+        val staged = mutableSetOf<String>()
+        for (dir in entries) {
+            if (isPrivatePath(dir)) continue
+            val files = File(dir).listFiles() ?: continue
+            for (file in files) {
+                if (!file.isFile || file.name.endsWith(".tmp")) continue
+                try {
+                    file.copyTo(File(stage, file.name), overwrite = true)
+                } catch (error: Throwable) {
+                    Log.w(TAG, "复制 natives 失败: ${file.absolutePath}", error)
+                }
+            }
+            staged.add(dir)
+        }
+        if (staged.isEmpty()) {
+            stage.deleteRecursively()
+            return
+        }
+        val stagePath = stage.absolutePath
+        val rewritten = entries.joinToString(":") { if (it in staged) stagePath else it }
+        args.put(index, key + rewritten)
+        val prefixes = listOf(
+            "-Djna.tmpdir=",
+            "-Dorg.lwjgl.system.SharedLibraryExtractPath=",
+            "-Dio.netty.native.workdir=",
+        )
+        for (i in 0 until args.length()) {
+            val arg = args.optString(i)
+            val prefix = prefixes.firstOrNull { arg.startsWith(it) } ?: continue
+            if (arg.substring(prefix.length) in staged) {
+                args.put(i, prefix + stagePath)
+            }
+        }
+    }
+
+    private fun isPrivatePath(path: String): Boolean {
+        val normalized = path.trimEnd('/')
+        val roots = listOf(
+            applicationInfo.dataDir.trimEnd('/'),
+            "/data/data/$packageName",
+            filesDir.absolutePath.trimEnd('/'),
+        )
+        return roots.any { normalized == it || normalized.startsWith("$it/") }
     }
 
     private fun installExitHook(planJson: String) {
