@@ -188,7 +188,8 @@ function CapsuleSidebar() {
     return () => mq.removeEventListener('change', onChange)
   }, [])
 
-  // 胶囊入场：整条从左侧滑入；关闭动画时直接落终态，不写内联 opacity/transform。
+  // 胶囊入场：根节点是 glass-surface，自身只做 opacity；x 位移落在子元素上，
+  // 否则 transform 期间 WebView2 停止重采样 backdrop，模糊会在动画后突现（动画规范 4.1）。
   useEffect(() => {
     const el = navRef.current
     if (!el) return
@@ -196,16 +197,23 @@ function CapsuleSidebar() {
     if (!motion.enabled) return
 
     gsap.fromTo(el,
-      { opacity: 0, x: -16 },
+      { opacity: 0 },
       {
         opacity: 1,
+        duration: sec(350, motion),
+        ease: 'power3.out',
+        clearProps: 'opacity',
+        onComplete: () => queueGlassRepaint(),
+      }
+    )
+    gsap.fromTo(el.children,
+      { x: -16 },
+      {
         x: 0,
         duration: sec(350, motion),
         ease: 'power3.out',
         ...gpuVars(motion),
-        clearProps: 'transform,opacity',
-        // 根节点自身在做 transform 入场，结束时补一次玻璃重采样（ADR-141）
-        onComplete: () => queueGlassRepaint(),
+        clearProps: 'transform',
       }
     )
   }, [])
@@ -250,7 +258,7 @@ function CapsuleSidebar() {
   return (
     <nav
       ref={navRef}
-      className="relative z-20 my-3 ml-3 flex w-[4.25rem] shrink-0 flex-col items-center rounded-[2rem] bg-card py-3 text-card-foreground shadow-2xl shadow-black/30 ring-1 ring-border/60 transition-colors duration-300 anim-transition glass-surface capsule-sidebar [@media(max-height:560px)]:my-1 [@media(max-height:560px)]:ml-1 [@media(max-height:560px)]:py-1"
+      className="relative z-20 my-3 ml-3 flex w-[4.25rem] shrink-0 flex-col items-center rounded-[2rem] bg-card py-3 text-card-foreground shadow-2xl shadow-black/30 transition-colors duration-300 anim-transition glass-surface capsule-sidebar [@media(max-height:560px)]:my-1 [@media(max-height:560px)]:ml-1 [@media(max-height:560px)]:py-1"
     >
       {!compact && (
         <div className="flex h-12 w-12 items-center justify-center">

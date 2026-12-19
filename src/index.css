@@ -587,14 +587,21 @@
 }
 
 /* 侧边栏是结构件：材质规则只接管底色与模糊，圆角/边框/阴影保留各自布局。
-   选择器比 :root[data-material="x"] .glass-surface 多一个类，确保压过材质块（acrylic 的 8px 圆角）。 */
+   选择器比 :root[data-material="x"] .glass-surface 多一个类，确保压过材质块（acrylic 的 8px 圆角）。
+   边框颜色/宽度走卡片边框变量（未设置时回退值与原 ring/border 观感一致）。 */
 :root[data-material] .glass-surface.capsule-sidebar {
   border-radius: 2rem;
 }
 
+/* default/frosted 材质块不给胶囊边框，补一条变量边框；acrylic/aero 用材质块自带边框。 */
+:root[data-material="default"] .glass-surface.capsule-sidebar,
+:root[data-material="frosted"] .glass-surface.capsule-sidebar {
+  border: var(--card-border-width, 1px) solid var(--card-border-color, hsl(var(--border) / 0.6));
+}
+
 :root[data-material] .glass-surface.classic-sidebar {
   border: none;
-  border-right: 1px solid hsl(var(--border) / 0.5);
+  border-right: var(--card-border-width, 1px) solid var(--card-border-color, hsl(var(--border) / 0.5));
   border-radius: 0;
   box-shadow:
     0 20px 25px -5px rgb(0 0 0 / 0.2),
