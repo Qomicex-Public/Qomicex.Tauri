@@ -194,7 +194,7 @@ export function ClassicSidebar() {
   return (
     <nav
       className={cn(
-        'anim-transition sidebar-expand-transition flex shrink-0 flex-col items-center overflow-hidden border-r border-border/50 bg-card/80 shadow-xl shadow-black/20',
+        'anim-transition sidebar-expand-transition flex shrink-0 flex-col items-center overflow-hidden border-r border-border/50 bg-card/80 shadow-xl shadow-black/20 glass-surface classic-sidebar',
         expanded ? 'w-52' : 'w-16'
       )}
     >
