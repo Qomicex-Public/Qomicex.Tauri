@@ -25,6 +25,9 @@ import { logError } from '../lib/frontendLog.ts'
 import { cacheGet, cacheSet, cacheFresh, cacheInvalidate } from '../lib/simple-cache.ts'
 import { updateModsViaDownloadCenter } from '../lib/updateMods.ts'
 import { computeMissingDependencies } from '../lib/modDependencies.ts'
+import { collectMissingDepCandidates } from '../lib/missingDepsInstallPlan.ts'
+import { subscribeInstalledMods } from '../lib/installedResources.ts'
+import MissingDepsInstallDialog from '../components/MissingDepsInstallDialog.tsx'
 import { useMessageBox } from '../components/ui'
 import { Skeleton } from '../components/ui'
 import { getInstance, updateInstance, deleteInstance, setDefaultInstance, clearDefaultInstance, verifyResources, repairResources, getInstallProgress, getGameSettings, setGameSetting, getInstanceGroups, getMemoryRecommendation, type MemoryRecommendation } from '../api/instance.ts'
@@ -812,6 +815,9 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
     await loadMods()
   }, [instanceId, loadMods])
 
+  // 安装/更新完成后 quickInstall 会失效已安装索引并广播：刷新当前模组列表，避免停留在安装前结果。
+  useEffect(() => subscribeInstalledMods(instanceId, () => { void refreshMods() }), [instanceId, refreshMods])
+
   /**
    * 启禁 Mod 的实现是磁盘重命名（`{name}` ↔ `{name}.disabled`，见后端 `enable_mod`/
    * `disable_mod`），而以文件名为键的派生状态（已选集合、更新条目）不会自动跟着改。
@@ -901,6 +907,12 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
 
   /** 缺失依赖的模组数（顶部汇总横幅用），与筛选桶计数口径一致。 */
   const missingDepsCount = missingDepsMap.size
+  /** 缺失依赖一键补充（issue #582）：所有启用模组声明的缺失依赖按 modId 去重。 */
+  const missingDepCandidates = useMemo(
+    () => collectMissingDepCandidates(missingDepsMap.values()),
+    [missingDepsMap],
+  )
+  const [missingDepsDialogOpen, setMissingDepsDialogOpen] = useState(false)
 
   const depSearchSeqRef = useRef(0)
 
@@ -1232,6 +1244,13 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
                   {t('instanceDetail.mods.missingDepsShowOnly')}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setMissingDepsDialogOpen(true)}
+                className="anim-hover shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium hover:bg-amber-500/20"
+              >
+                {t('instanceDetail.mods.missingDepsInstallAll')}
+              </button>
             </div>
           )}
 
@@ -1350,6 +1369,15 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
           </Button>
         </DialogFooter>
       </Dialog>
+
+      <MissingDepsInstallDialog
+        open={missingDepsDialogOpen}
+        onClose={() => setMissingDepsDialogOpen(false)}
+        instanceId={instanceId}
+        gameVersion={gameVersion}
+        loader={loader}
+        candidates={missingDepCandidates}
+      />
 
       <VersionPickerDialog
         open={versionDialogMod !== null}
