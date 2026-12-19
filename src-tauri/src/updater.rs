@@ -690,6 +690,7 @@ pub(crate) fn take_auto_install(data_dir: &str, current_version: &str) -> AutoIn
         if let Err(e) = write_auto_install(&updates_dir, &state) {
             tauri_log!("updater", "auto install clear failed: {e}");
         }
+        cleanup_stale_update_packages(&updates_dir);
         return AutoInstallTake {
             status: "installed".into(),
             version: Some(version),
@@ -709,6 +710,7 @@ pub(crate) fn take_auto_install(data_dir: &str, current_version: &str) -> AutoIn
         if let Err(e) = write_auto_install(&updates_dir, &state) {
             tauri_log!("updater", "auto install clear failed: {e}");
         }
+        cleanup_stale_update_packages(&updates_dir);
         return AutoInstallTake {
             status: "installed".into(),
             version: Some(version),
@@ -789,6 +791,50 @@ pub(crate) fn clear_auto_install(data_dir: &str) {
     };
     if let Err(e) = write_auto_install(&updates_dir, &AutoInstallFile::default()) {
         tauri_log!("updater", "auto install clear failed: {e}");
+    }
+    cleanup_stale_update_packages(&updates_dir);
+}
+
+/// 清掉 updates 目录里已无人引用的更新包与签名（issue #564）。
+///
+/// 此前包只写不删：每次更新在 `updates/` 落一份 `qomicex-update-<ver>.zip`
+/// 与一份 `.sig`，多次更新后各历史版本堆积在目录里。只在版本已确认收敛的
+/// 点调用（更新完成通知与当前版本一致 / 待安装记录已装成或已作废清除）；
+/// 仍被磁盘上待安装记录引用的那个包保留。尽力而为：读不到目录或删不掉
+/// （被占用）只跳过，绝不影响启动与更新。
+fn cleanup_stale_update_packages(updates_dir: &Path) {
+    let keep_name = read_auto_install(updates_dir).pending.and_then(|p| {
+        Path::new(&p.package_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    });
+    let Ok(entries) = std::fs::read_dir(updates_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("qomicex-update-") {
+            continue;
+        }
+        let is_package = name.ends_with(".zip")
+            || name.ends_with(".apk")
+            || name.ends_with(".sig")
+            || name.ends_with(".qdtmp");
+        if !is_package {
+            continue;
+        }
+        if keep_name.as_deref() == Some(name.to_ascii_lowercase().as_str()) {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_file() && std::fs::remove_file(&path).is_ok() {
+            tauri_log!(
+                "updater",
+                "cleaned stale update package: {}",
+                path.display()
+            );
+        }
     }
 }
 
@@ -1068,7 +1114,15 @@ pub fn run_updater(
 /// 守卫通过（notice.version === 当前运行版本）后才展示，防误报。
 #[tauri::command]
 pub fn take_pending_update_notice(data_dir: String) -> Option<PendingUpdateNotice> {
-    take_pending_notice(&data_dir)
+    let notice = take_pending_notice(&data_dir)?;
+    // 更新确已落地（交接版本与运行版本一致，与前端守卫同口径）才清历史包：
+    // 装失败/手动开旧版时保留包，手动更新还能直接复用同一路径重下。
+    if same_version(&notice.version, env!("CARGO_PKG_VERSION")) {
+        if let Some(updates_dir) = updates_dir_of(&data_dir) {
+            cleanup_stale_update_packages(&updates_dir);
+        }
+    }
+    Some(notice)
 }
 
 /// 新进程启动后读取并删除「更新失败」交接文件（见 [`take_update_error`]）。
@@ -1349,10 +1403,12 @@ mod tests {
         assert_eq!(taken.status, "installed");
         assert!(taken.install.is_none(), "已装成不得再触发一次安装");
         assert!(!auto_install_state(&dir).has_pending, "记录必须被清掉");
+        assert!(!pkg.exists(), "已装成的更新包必须一并清理（#564）");
         // 再取一次已是 none，不会在后续启动重复触发
         assert_eq!(take_auto_install(&dir, "9.9.9").status, "none");
 
         // 归一化比较：带 v 前缀 / 空白同样识别为已装成
+        std::fs::write(&pkg, b"zip").unwrap();
         stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "v9.9.9", None, None).unwrap();
         assert_eq!(take_auto_install(&dir, " 9.9.9 ").status, "installed");
 
@@ -1432,10 +1488,9 @@ mod tests {
             .filter_map(|e| e.ok())
             .map(|e| e.file_name())
             .collect();
-        assert_eq!(
-            leftovers,
-            vec![std::ffi::OsString::from("qomicex-update-9.9.9.zip")],
-            "只应剩更新包本体"
+        assert!(
+            leftovers.is_empty(),
+            "记录清掉后更新包本体也应一并清理（#564），got {leftovers:?}"
         );
 
         let _ = std::fs::remove_dir_all(&data_dir);
@@ -1529,12 +1584,53 @@ mod tests {
         assert_eq!(taken.status, "installed");
         assert!(taken.install.is_none(), "旧记录不得触发一次降级安装");
         assert!(!auto_install_state(&dir).has_pending);
+        assert!(!pkg.exists(), "被取代的旧包必须清理（#564）");
 
         // 记录仍比当前新（1.0.0 → 当前 0.9.0）时照常放行
+        std::fs::write(&pkg, b"zip").unwrap();
         stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "1.0.0", None, None).unwrap();
         assert_eq!(take_auto_install(&dir, "0.9.0").status, "ready");
 
         // 版本号无法解析时保守放行（不因解析失败吞掉已下载好的更新）
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    /// 清理（#564）：历史版本的 zip/.sig 与半截下载 .qdtmp 全删；仍被待安装
+    /// 记录引用的包保留；同目录的 updater 本体与其它文件不动。
+    #[test]
+    fn cleanup_removes_stale_packages_but_keeps_pending() {
+        let data_dir = temp_data_dir("cleanup");
+        let updates_dir = data_dir.join("updates");
+        let pkg = fake_package(&updates_dir);
+        for name in [
+            "qomicex-update-0.1.0-alpha1.0.zip",
+            "qomicex-update-0.1.0-alpha1.0.sig",
+            "qomicex-update-0.1.0-release1.0.zip",
+            "qomicex-update-0.1.0-release1.0.sig",
+            "qomicex-update-9.9.9.zip.qdtmp",
+            "unrelated.txt",
+        ] {
+            std::fs::write(updates_dir.join(name), b"x").unwrap();
+        }
+        std::fs::write(updates_dir.join(UPDATER_EXE), b"exe").unwrap();
+        let dir = data_dir.to_string_lossy().to_string();
+        stage_auto_install(&dir, &pkg.to_string_lossy(), "sig", "9.9.9", None, None).unwrap();
+
+        cleanup_stale_update_packages(&updates_dir);
+
+        assert!(pkg.exists(), "待安装记录引用的包必须保留");
+        for name in [
+            "qomicex-update-0.1.0-alpha1.0.zip",
+            "qomicex-update-0.1.0-alpha1.0.sig",
+            "qomicex-update-0.1.0-release1.0.zip",
+            "qomicex-update-0.1.0-release1.0.sig",
+            "qomicex-update-9.9.9.zip.qdtmp",
+        ] {
+            assert!(!updates_dir.join(name).exists(), "历史残留必须清掉: {name}");
+        }
+        assert!(updates_dir.join("unrelated.txt").exists());
+        assert!(updates_dir.join(UPDATER_EXE).exists());
+
         let _ = std::fs::remove_dir_all(&data_dir);
     }
 
@@ -1730,6 +1826,7 @@ mod tests {
             !auto_install_path(&updates_dir).exists(),
             "收敛后 updates 目录不留记录文件"
         );
+        assert!(!pkg.exists(), "收敛后更新包本体也清理掉（#564）");
         // 再启动一次仍是 none：不会每次启动都触发 updater
         assert_eq!(take_auto_install(&dir, "0.1.0-beta32.0").status, "none");
 
