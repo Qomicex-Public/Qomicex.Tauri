@@ -73,7 +73,7 @@ export default function ResourceInstallDialog({
   const [fallbackMode, setFallbackMode] = useState(false)
   /** 当前实例是否装有信雅互联（Sinytra Connector）。 */
   const [connectorDetected, setConnectorDetected] = useState(false)
-  const connectorProbeRef = useRef(new Map<string, Promise<boolean>>())
+  const connectorProbeRef = useRef(new Map<string, Promise<boolean | null>>())
   const [selectedVersion, setSelectedVersion] = useState<ResourceVersion | null>(null)
   const [deps, setDeps] = useState<ResolvedDependency[]>([])
   const [installedNames, setInstalledNames] = useState<Set<string>>(new Set())
@@ -90,13 +90,16 @@ export default function ResourceInstallDialog({
   const [installError, setInstallError] = useState<string | null>(null)
   const [loadStage, setLoadStage] = useState('')
 
-  /** 探测实例是否存在信雅互联（metadata 只取一次，结果按实例缓存到本次打开结束）。 */
-  const probeConnector = useCallback((id: string): Promise<boolean> => {
+  /** 探测实例是否存在信雅互联（metadata 只取一次，结果按实例缓存到本次打开结束）；失败返回 null 并允许下次重试。 */
+  const probeConnector = useCallback((id: string): Promise<boolean | null> => {
     let pending = connectorProbeRef.current.get(id)
     if (!pending) {
       pending = getModsMetadata(id)
-        .then((meta) => detectConnectorEnvironment(meta))
-        .catch(() => false)
+        .then((meta) => detectConnectorEnvironment(meta.filter((m) => m.active !== false)))
+        .catch(() => {
+          connectorProbeRef.current.delete(id)
+          return null
+        })
       connectorProbeRef.current.set(id, pending)
     }
     return pending
@@ -175,30 +178,39 @@ export default function ResourceInstallDialog({
       // 回退版本（其他加载器 / 信雅互联转译）必须由用户手动点选，不自动选中（#581/#583）。
       setSelectedVersion(fallback ? null : (list[0] ?? null))
     }
-    const cachedNative = versionCache.get(nativeKey)
-    if (cachedNative && cachedNative.length > 0) {
-      apply(cachedNative, false)
-      // 上一次拉取可能被本次切换取消，它不会复位 loading，这里补上。
-      setLoadingVersions(false)
-      return
-    }
     setLoadingVersions(true)
     let cancelled = false
     ;(async () => {
       try {
-        const nativeList = cachedNative ?? await loadVersionsCached(nativeKey, selectedInstance.gameVersion, loaderFilter)
+        const nativeList = await loadVersionsCached(nativeKey, selectedInstance.gameVersion, loaderFilter)
         if (cancelled) return
-        if (nativeList.length > 0 || !isMod) { apply(nativeList, false); return }
-        // 原生加载器无版本：检测信雅互联后查全量版本（无 loader 过滤），按加载器回退（#581/#583）。
-        const connector = await probeConnector(selectedInstance.id)
+        if (!isMod) { apply(nativeList, false); return }
+        const probe = instanceLoader && instanceLoader !== 'fabric'
+          ? await probeConnector(selectedInstance.id)
+          : null
         if (cancelled) return
+        if (probe === null && instanceLoader && instanceLoader !== 'fabric') {
+          notify(t('dialogs.resourceInstall.versionsLoadFailed'), 'error')
+        }
+        const connector = probe === true
         setConnectorDetected(connector)
+        if (nativeList.length > 0) {
+          if (!connector) { apply(nativeList, false); return }
+          // 原生版本存在且装了信雅互联：原生版本保持在前并默认选中，同时追加 Fabric 版本供手动选择。
+          const fabricKey = versionCacheKey(resourceId, selectedInstance.gameVersion, 'fabric')
+          const fabricList = await loadVersionsCached(fabricKey, selectedInstance.gameVersion, 'fabric')
+          if (cancelled) return
+          const seen = new Set(nativeList.map(v => v.id))
+          apply([...nativeList, ...fabricList.filter(v => !seen.has(v.id))], false)
+          return
+        }
+        // 原生加载器无版本：查全量版本（无 loader 过滤），按加载器回退（#581/#583）。
         const allKey = versionCacheKey(resourceId, selectedInstance.gameVersion, '')
         const all = await loadVersionsCached(allKey, selectedInstance.gameVersion, undefined)
         if (cancelled) return
         apply(pickFallbackVersions(all, instanceLoader, connector), true)
       } catch { if (!cancelled) notify(t('dialogs.resourceInstall.versionsLoadFailed'), 'error') }
-      if (!cancelled) setLoadingVersions(false)
+      finally { if (!cancelled) setLoadingVersions(false) }
     })()
     return () => { cancelled = true }
   }, [selectedInstance, resourceId, source, category, notify, initialVersion, probeConnector, loadVersionsCached])
@@ -226,6 +238,8 @@ export default function ResourceInstallDialog({
     if (category !== 'mod') { setDeps([]); setDepVersionOptions({}); return }
     setLoadingDeps(true)
     setDepVersionOptions({})
+    setDepSelectedVersion({})
+    setDepPickerOpen(null)
     let cancelled = false
     // 按实际所选版本的 loader 解析依赖（回退到其他 loader / 信雅互联 Fabric 时不能再用实例 loader，#581/#584）。
     const depLoader = versionLoaderUsed(selectedVersion.loaders, selectedInstance.loader || '', connectorDetected) || undefined
@@ -330,7 +344,7 @@ export default function ResourceInstallDialog({
   }, [selectedInstance, selectedVersion, deps, installedByProjectId, depSelectedVersion, category, installedMain, resourceTitle, resourceIcon, resourceCnName, onClose, notify, t, lang])
 
   const instanceLoader = selectedInstance ? normalizeLoader(selectedInstance.loader) : ''
-  const hasTranslatedVersions = versions.some(
+  const allVersionsTranslated = versions.length > 0 && versions.every(
     v => describeVersionChoice(v.loaders, instanceLoader, connectorDetected).translated,
   )
   const selectedVersionInfo = selectedVersion
@@ -431,7 +445,7 @@ export default function ResourceInstallDialog({
             <div className="space-y-1.5">
               {fallbackMode && versions.length > 0 && (
                 <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-600">
-                  {hasTranslatedVersions
+                  {allVersionsTranslated
                     ? t('dialogs.resourceInstall.connectorNotice')
                     : t('dialogs.resourceInstall.fallbackNotice')}
                 </p>

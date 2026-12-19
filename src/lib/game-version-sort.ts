@@ -6,6 +6,19 @@
  * `26.1` > `1.21`，`1.21.1` > `1.21`。用于版本下拉按新→旧排列。
  */
 export function compareGameVersions(a: string, b: string): number {
+  // 快照标识（24w14a）：年份、周数、字母分别比较；否则退化为按数字段解析的正式/预发布版本。
+  const snapshot = /^(\d{2})w(\d{2})([a-z])$/i
+  const sa = snapshot.exec(a.trim())
+  const sb = snapshot.exec(b.trim())
+  if (sa && sb) {
+    const ya = Number(sa[1])
+    const yb = Number(sb[1])
+    if (ya !== yb) return ya - yb
+    const wa = Number(sa[2])
+    const wb = Number(sb[2])
+    if (wa !== wb) return wa - wb
+    return sa[3].toLowerCase().localeCompare(sb[3].toLowerCase())
+  }
   const parse = (v: string) => {
     const [core, ...rest] = v.trim().split(/[-+]/)
     const nums = core.split('.').map((part) => parseInt(part, 10) || 0)

@@ -47,6 +47,7 @@ try {
     collectMissingDepCandidates,
     missingDepSlugCandidates,
     missingDepProjectKey,
+    projectMatchesModId,
     planMissingDepsInstall,
   } = require(join(outDir, 'missingDepsInstallPlan.js'))
 
@@ -125,6 +126,13 @@ try {
   check('未找到行资源名为空串', plan.rows[4].resourceName, '')
   check('无兼容版本行不带给下载地址', plan.rows[3].downloadUrl, '')
 
+  // ---- 3b. 搜索结果身份校验 ----
+  check('slug 精确匹配', projectMatchesModId({ slug: 'curios', name: 'Curios API' }, 'curios'), true)
+  check('标题归一匹配', projectMatchesModId({ slug: 'geckolib', name: 'GeckoLib' }, 'geckolib'), true)
+  check('下划线/连字符互通', projectMatchesModId({ slug: 'epicfight-awaken' }, 'epicfight_awaken'), true)
+  check('无关首项被拒绝', projectMatchesModId({ slug: 'wom-plus', name: 'WOM Plus' }, 'wom'), false)
+  check('英文名关键词匹配', projectMatchesModId({ slug: 'x', name: 'Fabric API' }, 'fabric-api', 'Fabric API'), true)
+
   // ---- 4. 安装清单 ----
   check('只有待安装项进入下载清单', plan.installable.length, 1)
   check('下载项字段', plan.installable[0], {
@@ -169,6 +177,24 @@ try {
   )
   check('空 URL 不进入下载清单', noUrlPlan.installable, [])
   check('空 URL 记为不可用', noUrlPlan.rows[0].status, 'unavailable')
+
+  // 已安装查询失败时保留未知状态，不把现有依赖当成待安装。
+  const lookupFailedPlan = planMissingDepsInstall([
+    { modId: 'curios', project: { id: 'P3', source: 'modrinth', name: 'Curios' }, version: null, lookupFailed: true },
+  ], new Set())
+  check('查询失败记为 lookup-failed', lookupFailedPlan.rows[0].status, 'lookup-failed')
+  check('查询失败不进入下载清单', lookupFailedPlan.installable, [])
+
+  // 已按本地 modId 判定已安装（无远程 id）的依赖不进下载清单。
+  const localInstalled = planMissingDepsInstall([
+    {
+      modId: 'geckolib', project: { id: 'P4', source: 'modrinth', name: 'GeckoLib' },
+      version: { id: 'V4', versionNumber: '4.0', url: 'https://cdn/g.jar', fileName: 'g.jar' },
+      installed: true, installedVersion: '4.0',
+    },
+  ], new Set())
+  check('本地 modId 已安装不进下载清单', localInstalled.installable, [])
+  check('本地已安装状态为 installed', localInstalled.rows[0].status, 'installed')
 
   console.log(`\n✓ missingDepsInstallPlan: ${checks} 项断言通过`)
 } finally {

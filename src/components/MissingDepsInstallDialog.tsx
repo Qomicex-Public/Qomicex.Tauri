@@ -3,19 +3,21 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, Circle, RotateCw, TriangleAlert } from 'lucide-react'
-import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Button, useMessageBox } from './ui'
+import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Skeleton, cn, useMessageBox } from './ui'
+import { ContentTransition } from './ContentTransition.tsx'
 import { useI18n } from '../i18n/index.tsx'
 import { getResourceVersions, resolveResourceSlug, searchResources } from '../api/resource.ts'
 import { lookupChineseEntry } from '../api/mcmod.ts'
 import { getModsMetadata, getInstalledFileNames } from '../api/instance-files.ts'
-import { installedResourceKey, loadInstalledMods } from '../lib/installedResources.ts'
-import { quickInstallViaDownloadCenter, quickInstallViaDownloadCenterForFolder } from '../lib/quickInstall.ts'
+import { installedResourceKey } from '../lib/installedResources.ts'
+import { quickInstallViaDownloadCenterForFolder } from '../lib/quickInstall.ts'
 import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
-import { cn } from '../lib/utils.ts'
 import {
   missingDepProjectKey,
   missingDepSlugCandidates,
+  normalizeProjectName,
   planMissingDepsInstall,
+  projectMatchesModId,
   type MissingDepCandidate,
   type MissingDepsInstallPlan,
   type MissingDepProject,
@@ -78,12 +80,8 @@ function compatibleVersions(versions: ResourceVersion[], loader?: string): Resou
   })
 }
 
-/** slug 精确解析（Modrinth 优先，CurseForge 兜底），未命中返回 null。 */
-async function resolveProjectBySlug(
-  modId: string,
-  gameVersion?: string,
-  loader?: string,
-): Promise<MissingDepProject | null> {
+/** slug 精确解析（Modrinth 优先，CurseForge 兜底）；不按实例版本/加载器过滤，兼容性交给版本查询判定。 */
+async function resolveProjectBySlug(modId: string): Promise<MissingDepProject | null> {
   const slugs = missingDepSlugCandidates(modId)
   for (const source of ['modrinth', 'curseforge'] as const) {
     for (const slug of slugs) {
@@ -91,21 +89,22 @@ async function resolveProjectBySlug(
         source,
         slug,
         category: 'mod',
-        gameVersion: gameVersion || undefined,
-        loader: loader || undefined,
       }).catch(() => null)
-      if (found) return { id: found.id, source: found.source, name: found.title || found.slug || modId }
+      if (found) {
+        return {
+          id: found.id,
+          source: found.source,
+          name: found.title || found.slug || modId,
+          slug: found.slug,
+        }
+      }
     }
   }
   return null
 }
 
-/** 英文名/关键词搜索兜底：Modrinth 优先，无结果再 CurseForge。 */
-async function searchProjectByKeyword(
-  modId: string,
-  gameVersion?: string,
-  loader?: string,
-): Promise<MissingDepProject | null> {
+/** 英文名/关键词搜索兜底；只接受身份与缺失 modId 一致的候选，避免误配无关结果。 */
+async function searchProjectByKeyword(modId: string): Promise<MissingDepProject | null> {
   const { cnName } = await lookupChineseEntry(modId).catch(() => ({ cnName: null, mcmodId: null }))
   const keyword = englishNameFromCn(cnName) || modId
   for (const source of ['modrinth', 'curseforge'] as const) {
@@ -113,14 +112,21 @@ async function searchProjectByKeyword(
       const res = await searchResources({
         category: 'mod',
         keyword,
-        pageSize: 1,
+        pageSize: 5,
         source,
-        gameVersion: gameVersion || undefined,
-        loader: loader || undefined,
       })
-      const first = res.items[0]
-      if (res.total > 0 && first) {
-        return { id: first.id, source: first.source || source, name: first.title || modId }
+      const match = res.items.find((item) => projectMatchesModId(
+        { slug: item.slug, name: item.title },
+        modId,
+        keyword,
+      ))
+      if (match) {
+        return {
+          id: match.id,
+          source: match.source || source,
+          name: match.title || modId,
+          slug: match.slug,
+        }
       }
     } catch {
       // 搜索失败按未找到处理，继续下一个来源
@@ -129,18 +135,71 @@ async function searchProjectByKeyword(
   return null
 }
 
+interface InstalledIndex {
+  keys: Set<string>
+  versions: Map<string, string>
+  modIds: Set<string>
+  modVersions: Map<string, string>
+  lookupFailed: boolean
+}
+
+async function loadInstalledIndex(instanceId: string): Promise<InstalledIndex> {
+  const keys = new Set<string>()
+  const versions = new Map<string, string>()
+  const modIds = new Set<string>()
+  const modVersions = new Map<string, string>()
+  let meta
+  try {
+    meta = await getModsMetadata(instanceId)
+  } catch {
+    return { keys, versions, modIds, modVersions, lookupFailed: true }
+  }
+  for (const m of meta) {
+    if (m.modrinthId) {
+      const key = installedResourceKey('modrinth', m.modrinthId)
+      keys.add(key)
+      versions.set(key, m.version)
+    }
+    if (m.curseForgeId != null && m.curseForgeId > 0) {
+      const key = installedResourceKey('curseforge', String(m.curseForgeId))
+      keys.add(key)
+      versions.set(key, m.version)
+    }
+    const ids = [m.modId, ...(m.providesIds ?? [])]
+    for (const id of ids) {
+      const norm = normalizeProjectName(id ?? '')
+      if (!norm) continue
+      modIds.add(norm)
+      modVersions.set(norm, m.version)
+    }
+  }
+  return { keys, versions, modIds, modVersions, lookupFailed: false }
+}
+
 async function resolveOne(
   candidate: MissingDepCandidate,
   gameVersion: string | undefined,
   loader: string | undefined,
-  installedVersions: ReadonlyMap<string, string>,
+  installed: InstalledIndex,
 ): Promise<MissingDepResolution> {
   const base = { modId: candidate.modId, versionRanges: candidate.versionRanges }
   const loaderKey = (loader ?? '').trim().toLowerCase() || undefined
   try {
-    let project = await resolveProjectBySlug(candidate.modId, gameVersion, loaderKey)
-    if (!project) project = await searchProjectByKeyword(candidate.modId, gameVersion, loaderKey)
+    let project = await resolveProjectBySlug(candidate.modId)
+    if (!project) project = await searchProjectByKeyword(candidate.modId)
     if (!project) return { ...base, project: null, version: null }
+
+    const normModId = normalizeProjectName(candidate.modId)
+    const installedByModId = installed.modIds.has(normModId)
+    if (installedByModId) {
+      return {
+        ...base,
+        project,
+        version: null,
+        installed: true,
+        installedVersion: installed.modVersions.get(normModId) ?? '',
+      }
+    }
 
     let versions: ResourceVersion[]
     try {
@@ -151,8 +210,8 @@ async function resolveOne(
         loaderKey,
       )
     } catch {
-      // 版本查询失败按未解析提示，不能误报成「无兼容版本」
-      return { ...base, project: null, version: null }
+      // 版本查询失败：保留已解析的项目，避免误报成「项目不存在」。
+      return { ...base, project, version: null, lookupFailed: true }
     }
     const latest = sortByPublishedDesc(compatibleVersions(versions, loader))[0]
     const file = latest?.downloads?.[0]
@@ -164,47 +223,34 @@ async function resolveOne(
           fileName: file.fileName,
         }
       : null
+    const projectKey = missingDepProjectKey(project.source, project.id)
     return {
       ...base,
       project,
       version,
-      installedVersion: installedVersions.get(missingDepProjectKey(project.source, project.id)),
+      installed: installed.keys.has(projectKey),
+      installedVersion: installed.versions.get(projectKey),
     }
   } catch {
     return { ...base, project: null, version: null }
   }
 }
 
-/** 读取实例已安装模组的远程身份 + 版本（loadInstalledMods 失败时用 metadata 兜底）。 */
-async function loadInstalledIndex(instanceId: string): Promise<{
-  keys: Set<string>
-  versions: Map<string, string>
-}> {
-  const keys = new Set<string>()
-  const versions = new Map<string, string>()
-  const installed = await loadInstalledMods(instanceId).catch(() => null)
-  if (installed) {
-    for (const [key, entry] of installed) {
-      keys.add(key)
-      versions.set(key, entry.version)
-    }
-  }
-  if (keys.size === 0) {
-    const meta = await getModsMetadata(instanceId).catch(() => [])
-    for (const m of meta) {
-      if (m.modrinthId) {
-        const key = installedResourceKey('modrinth', m.modrinthId)
-        keys.add(key)
-        versions.set(key, m.version)
-      }
-      if (m.curseForgeId != null && m.curseForgeId > 0) {
-        const key = installedResourceKey('curseforge', String(m.curseForgeId))
-        keys.add(key)
-        versions.set(key, m.version)
-      }
-    }
-  }
-  return { keys, versions }
+function MissingDepsSkeleton() {
+  return (
+    <div className="space-y-1.5">
+      {Array.from({ length: 4 }).map((_, i) => (
+        <Skeleton key={i} className="flex items-center gap-2 rounded-lg border border-border/60 bg-background px-3 py-2">
+          <div className="h-3.5 w-3.5 shrink-0 rounded-full bg-foreground/10" />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="h-3 w-2/5 rounded bg-foreground/10" />
+            <div className="h-2.5 w-3/5 rounded bg-foreground/10" />
+          </div>
+          <div className="h-3 w-12 rounded bg-foreground/10" />
+        </Skeleton>
+      ))}
+    </div>
+  )
 }
 
 export default function MissingDepsInstallDialog({
@@ -241,17 +287,36 @@ export default function MissingDepsInstallDialog({
     setLoading(true)
     ;(async () => {
       try {
-        const { keys, versions } = await loadInstalledIndex(instanceId)
+        const installed = await loadInstalledIndex(instanceId)
         if (!isCurrent()) return
-        const resolutions = await mapWithConcurrency(currentCandidates, 4, (c) =>
-          resolveOne(c, gameVersion, loader, versions),
-        )
-        if (!isCurrent()) return
-        setPlan(planMissingDepsInstall(resolutions, keys))
+        if (installed.lookupFailed) {
+          setPlan(planMissingDepsInstall(
+            currentCandidates.map((c) => ({
+              modId: c.modId,
+              versionRanges: c.versionRanges,
+              project: null,
+              version: null,
+              lookupFailed: true,
+            })),
+            new Set(),
+          ))
+        } else {
+          const resolutions = await mapWithConcurrency(currentCandidates, 4, (c) =>
+            resolveOne(c, gameVersion, loader, installed),
+          )
+          if (!isCurrent()) return
+          setPlan(planMissingDepsInstall(resolutions, installed.keys))
+        }
       } catch {
         if (!isCurrent()) return
         setPlan(planMissingDepsInstall(
-          currentCandidates.map((c) => ({ modId: c.modId, versionRanges: c.versionRanges, project: null, version: null })),
+          currentCandidates.map((c) => ({
+            modId: c.modId,
+            versionRanges: c.versionRanges,
+            project: null,
+            version: null,
+            lookupFailed: true,
+          })),
           new Set(),
         ))
       }
@@ -289,39 +354,6 @@ export default function MissingDepsInstallDialog({
       setStarting(false)
       onClose()
     } catch (batchError) {
-      // 整批启动失败（通常是个别 URL/会话拒绝）：回退逐项启动，单个失败不阻塞其余。
-      let success = 0
-      let failed = 0
-      for (const item of installable) {
-        try {
-          await quickInstallViaDownloadCenter({
-            instanceId,
-            gameVersion: gameVersion || '',
-            resourceTitle: item.name,
-            deps: [],
-            main: { url: item.url, fileName: item.fileName, category: item.category, name: item.name },
-            taskName,
-            t,
-            lang,
-          })
-          success += 1
-        } catch {
-          failed += 1
-        }
-      }
-      if (success > 0) {
-        if (failed === 0) {
-          notify(t('instanceDetail.mods.missingDepsStarted', { count: success }), 'success')
-          setStarting(false)
-          onClose()
-          return
-        }
-        const msg = t('instanceDetail.mods.missingDepsPartialFailed', { success, failed })
-        setError(msg)
-        notify(msg, 'error')
-        setStarting(false)
-        return
-      }
       const reason = batchError instanceof Error ? batchError.message : String(batchError)
       const msg = t('instanceDetail.mods.missingDepsInstallFailed', { error: reason })
       setError(msg)
@@ -335,6 +367,7 @@ export default function MissingDepsInstallDialog({
       case 'pending': return t('instanceDetail.mods.missingDepsStatusPending')
       case 'installed': return t('instanceDetail.mods.missingDepsStatusInstalled')
       case 'unavailable': return t('instanceDetail.mods.missingDepsStatusUnavailable')
+      case 'lookup-failed': return t('instanceDetail.mods.missingDepsStatusLookupFailed')
       default: return t('instanceDetail.mods.missingDepsStatusNotFound')
     }
   }
@@ -348,60 +381,60 @@ export default function MissingDepsInstallDialog({
         </DialogTitle>
       </DialogHeader>
       <DialogBody className="space-y-3">
-        {loading ? (
-          <div className="flex items-center gap-2 rounded-lg border border-dashed border-border/60 p-4 text-xs text-muted-foreground">
-            <RotateCw className="h-3.5 w-3.5 animate-spin" />
-            {t('instanceDetail.mods.missingDepsLoading')}
-          </div>
-        ) : plan && plan.rows.length > 0 ? (
-          <div ref={listRef} className="max-h-[320px] space-y-1.5 overflow-y-auto pr-1">
-            {plan.rows.map((row) => {
-              const pending = row.status === 'pending'
-              const installed = row.status === 'installed'
-              const displayName = row.resourceName || row.modId
-              return (
-                <div
-                  key={row.modId}
-                  data-key={row.modId}
-                  className={cn(
-                    'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs',
-                    pending ? 'border-border/60 bg-background'
-                      : installed ? 'border-emerald-500/30 bg-emerald-500/5'
-                      : 'border-amber-500/30 bg-amber-500/5',
-                  )}
-                >
-                  {pending ? (
-                    <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                  ) : installed ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                  ) : (
-                    <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{displayName}</div>
-                    <div className="truncate text-[11px] text-muted-foreground">
-                      {row.modId}
-                      {row.versionNumber ? ` · ${row.versionNumber}` : ''}
-                      {row.versionRanges.length > 0
-                        ? ` · ${t('instanceDetail.mods.missingDepsVersionRange', { range: row.versionRanges.join(' / ') })}`
-                        : ''}
+        <ContentTransition
+          loading={loading}
+          skeleton={<MissingDepsSkeleton />}
+        >
+          {plan && plan.rows.length > 0 ? (
+            <div ref={listRef} className="max-h-[320px] space-y-1.5 overflow-y-auto pr-1">
+              {plan.rows.map((row) => {
+                const pending = row.status === 'pending'
+                const installed = row.status === 'installed'
+                const displayName = row.resourceName || row.modId
+                return (
+                  <div
+                    key={row.modId}
+                    data-key={row.modId}
+                    className={cn(
+                      'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs',
+                      pending ? 'border-border/60 bg-background'
+                        : installed ? 'border-emerald-500/30 bg-emerald-500/5'
+                        : 'border-amber-500/30 bg-amber-500/5',
+                    )}
+                  >
+                    {pending ? (
+                      <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    ) : installed ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                    ) : (
+                      <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium">{displayName}</div>
+                      <div className="truncate text-[11px] text-muted-foreground">
+                        {row.modId}
+                        {row.versionNumber ? ` · ${row.versionNumber}` : ''}
+                        {row.versionRanges.length > 0
+                          ? ` · ${t('instanceDetail.mods.missingDepsVersionRange', { range: row.versionRanges.join(' / ') })}`
+                          : ''}
+                      </div>
                     </div>
+                    <span className={cn(
+                      'shrink-0 tabular-nums',
+                      pending ? 'text-amber-500' : installed ? 'text-emerald-500' : 'text-muted-foreground',
+                    )}>
+                      {statusLabel(row.status)}
+                    </span>
                   </div>
-                  <span className={cn(
-                    'shrink-0 tabular-nums',
-                    pending ? 'text-amber-500' : installed ? 'text-emerald-500' : 'text-muted-foreground',
-                  )}>
-                    {statusLabel(row.status)}
-                  </span>
-                </div>
-              )
-            })}
-          </div>
-        ) : (
-          <div className="rounded-lg border border-dashed border-border/60 p-4 text-center text-xs text-muted-foreground">
-            {t('instanceDetail.mods.missingDepsNoneResolvable')}
-          </div>
-        )}
+                )
+              })}
+            </div>
+          ) : (
+            <div className="rounded-lg border border-dashed border-border/60 p-4 text-center text-xs text-muted-foreground">
+              {t('instanceDetail.mods.missingDepsNoneResolvable')}
+            </div>
+          )}
+        </ContentTransition>
 
         {!loading && plan && plan.installable.length === 0 && plan.rows.length > 0 && (
           <p className="text-xs text-muted-foreground">{t('instanceDetail.mods.missingDepsNoneResolvable')}</p>

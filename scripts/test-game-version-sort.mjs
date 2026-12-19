@@ -46,6 +46,7 @@ try {
   check('新大版本在前', desc(['1.20.1', '26.1', '1.21.5']), ['26.1', '1.21.5', '1.20.1'])
   check('多段数字更大', compareGameVersions('1.21.1', '1.21') > 0, true)
   check('正式版大于同号预发布', compareGameVersions('1.21.5', '1.21.5-pre1') > 0, true)
+  check('快照按年份周数排序', desc(['24w14a', '24w10a', '24w14b']), ['24w14b', '24w14a', '24w10a'])
   check('相等返回 0', compareGameVersions('1.21.5', '1.21.5'), 0)
 
   console.log(`game-version-sort: ${checks} checks passed`)

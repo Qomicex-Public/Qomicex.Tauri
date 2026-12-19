@@ -26,6 +26,7 @@ import { cacheGet, cacheSet, cacheFresh, cacheInvalidate } from '../lib/simple-c
 import { updateModsViaDownloadCenter } from '../lib/updateMods.ts'
 import { computeMissingDependencies } from '../lib/modDependencies.ts'
 import { collectMissingDepCandidates } from '../lib/missingDepsInstallPlan.ts'
+import { subscribeInstalledMods } from '../lib/installedResources.ts'
 import MissingDepsInstallDialog from '../components/MissingDepsInstallDialog.tsx'
 import { useMessageBox } from '../components/ui'
 import { Skeleton } from '../components/ui'
@@ -814,6 +815,9 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
     await loadMods()
   }, [instanceId, loadMods])
 
+  // 安装/更新完成后 quickInstall 会失效已安装索引并广播：刷新当前模组列表，避免停留在安装前结果。
+  useEffect(() => subscribeInstalledMods(instanceId, () => { void refreshMods() }), [instanceId, refreshMods])
+
   /**
    * 启禁 Mod 的实现是磁盘重命名（`{name}` ↔ `{name}.disabled`，见后端 `enable_mod`/
    * `disable_mod`），而以文件名为键的派生状态（已选集合、更新条目）不会自动跟着改。
@@ -1243,7 +1247,7 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
               <button
                 type="button"
                 onClick={() => setMissingDepsDialogOpen(true)}
-                className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium transition-colors hover:bg-amber-500/20"
+                className="anim-hover shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium hover:bg-amber-500/20"
               >
                 {t('instanceDetail.mods.missingDepsInstallAll')}
               </button>

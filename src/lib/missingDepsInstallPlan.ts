@@ -58,10 +58,43 @@ export function missingDepSlugCandidates(modId: string): string[] {
   return hyphen === raw ? [raw] : [raw, hyphen]
 }
 
+/** 归一化资源标识：小写、下划线/空白/符号转连字符并合并。 */
+export function normalizeProjectName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+/**
+ * 搜索结果是否确实对应缺失的 mod id。
+ *
+ * 模糊搜索可能返回无关首项（如 `wom` → `wom-plus`）；只接受 slug/标题与
+ * modId、slug 候选或搜索关键词（mcmod 英文名）归一后完全一致的候选。
+ */
+export function projectMatchesModId(
+  project: { slug?: string; name?: string },
+  modId: string,
+  keyword?: string,
+): boolean {
+  const accepted = new Set<string>()
+  for (const value of [modId, ...missingDepSlugCandidates(modId), keyword ?? '']) {
+    const norm = normalizeProjectName(value)
+    if (norm) accepted.add(norm)
+  }
+  for (const value of [project.slug ?? '', project.name ?? '']) {
+    const norm = normalizeProjectName(value)
+    if (norm && accepted.has(norm)) return true
+  }
+  return false
+}
+
 export interface MissingDepProject {
   id: string
   source: string
   name: string
+  slug?: string
 }
 
 export interface MissingDepVersion {
@@ -81,10 +114,14 @@ export interface MissingDepResolution {
   version: MissingDepVersion | null
   /** 已安装时该资源的本地版本号（仅展示；来自实例 metadata） */
   installedVersion?: string
+  /** 已按本地 modId 或远程项目 id 判定为已安装 */
+  installed?: boolean
+  /** 版本查询或已安装模组查询失败：保留项目身份但状态显示为查询失败 */
+  lookupFailed?: boolean
 }
 
-/** 待安装 / 已安装 / 资源已解析但无可用版本 / 未找到（含请求失败） */
-export type MissingDepStatus = 'pending' | 'installed' | 'unavailable' | 'not-found'
+/** 待安装 / 已安装 / 资源已解析但无可用版本 / 未找到 / 查询失败 */
+export type MissingDepStatus = 'pending' | 'installed' | 'unavailable' | 'not-found' | 'lookup-failed'
 
 /** 每个缺失依赖的展示与状态行。 */
 export interface MissingDepRow {
@@ -101,7 +138,7 @@ export interface MissingDepRow {
   fileName: string
 }
 
-/** 交给 `quickInstallViaDownloadCenter` 的条目（category 统一 mods）。 */
+/** 交给批安装的条目（category 统一 mods）。 */
 export interface MissingDepInstallItem {
   modId: string
   url: string
@@ -125,8 +162,12 @@ export function missingDepProjectKey(source: string, projectId: string): string 
 }
 
 function statusOf(res: MissingDepResolution, installedKeys: ReadonlySet<string>): MissingDepStatus {
+  if (res.installed) return 'installed'
+  if (res.project && installedKeys.has(missingDepProjectKey(res.project.source, res.project.id))) {
+    return 'installed'
+  }
+  if (res.lookupFailed) return 'lookup-failed'
   if (!res.project) return 'not-found'
-  if (installedKeys.has(missingDepProjectKey(res.project.source, res.project.id))) return 'installed'
   if (res.version && res.version.url) return 'pending'
   return 'unavailable'
 }
@@ -134,6 +175,7 @@ function statusOf(res: MissingDepResolution, installedKeys: ReadonlySet<string>)
 /**
  * 生成展示行与安装清单。
  * 同一个远程工程被多个 modId 解析到时只下载一次；已安装的不进入下载清单。
+ * `submittedKeys` 是本次已成功启动的任务 key，判定为已提交（不再进入安装清单）。
  */
 export function planMissingDepsInstall(
   resolutions: readonly MissingDepResolution[],
@@ -147,9 +189,10 @@ export function planMissingDepsInstall(
     const status = statusOf(res, installedKeys)
     const project = res.project
     const version = res.version
+    const projectKey = project ? missingDepProjectKey(project.source, project.id) : ''
     const shownVersion =
-      project && installedKeys.has(missingDepProjectKey(project.source, project.id))
-        ? (res.installedVersion ?? '')
+      status === 'installed'
+        ? (res.installedVersion ?? version?.versionNumber ?? '')
         : (version?.versionNumber ?? '')
     rows.push({
       modId: res.modId,
@@ -163,7 +206,6 @@ export function planMissingDepsInstall(
       fileName: status === 'pending' ? version?.fileName ?? '' : '',
     })
     if (status !== 'pending' || !project || !version) continue
-    const projectKey = missingDepProjectKey(project.source, project.id)
     if (seenProjects.has(projectKey)) continue
     seenProjects.add(projectKey)
     installable.push({
