@@ -226,7 +226,7 @@ export function computeMissingDependencies(
 ): Map<string, ModDependency[]> {
   // Connector 只在 Forge/NeoForge 实例里运行；Fabric 等其他加载器维持原判定。
   const loaderKey = loader?.trim().toLowerCase() ?? ''
-  const connectorLoader = loaderKey === 'forge' || loaderKey === 'neoforge'
+  const connectorLoader = loaderKey === 'forge' || loaderKey === 'neoforge' || loaderKey === 'cleanroom'
   // ① 启用中的模组才有资格「提供」依赖（严格口径）
   const enabled = mods.filter((m) => m.active)
 
@@ -249,8 +249,9 @@ export function computeMissingDependencies(
    */
   const enabledStems = enabled.map((m) => fileStemLower(m.fileName))
 
-  // FFAPI 只有在启用时才提供 Fabric 环境（禁用 = 不会加载）；且只有 Forge/NeoForge
-  // 实例会跑 Connector。不能检测 Connector 自己的 mod id：它的 jar 没有模组元数据。
+  // FFAPI 只有在启用时才提供 Fabric 环境（禁用 = 不会加载）；且只有 Forge/NeoForge 实例会跑 Connector。
+  // Cleanroom 是 Forge 兼容分支，Connector 在 1.20.1 也支持 Forge，故一并纳入。
+  // 不能检测 Connector 自己的 mod id：它的 jar 没有模组元数据。
   const ffapiPresent =
     connectorLoader && enabled.some((m) => FFAPI_MOD_IDS.has(m.modId?.trim().toLowerCase() ?? ''))
 

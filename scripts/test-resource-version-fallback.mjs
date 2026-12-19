@@ -137,12 +137,38 @@ try {
     describeVersionChoice([], 'forge', false),
     { loaderLabel: '', isOtherLoader: false, translated: false },
   )
+  check(
+    '支持列表中的兼容加载器不标回退',
+    describeVersionChoice(['fabric'], 'quilt', false, ['quilt', 'fabric']),
+    { loaderLabel: 'fabric', isOtherLoader: false, translated: false },
+  )
+  check(
+    '不在支持列表的加载器仍标回退',
+    describeVersionChoice(['forge'], 'quilt', false, ['quilt', 'fabric']),
+    { loaderLabel: 'forge', isOtherLoader: true, translated: false },
+  )
+  check(
+    '支持列表含 fabric 时允许回退 fabric',
+    pickFallbackVersions(
+      [v('q', ['quilt']), v('f', ['fabric']), v('fg', ['forge'])],
+      'quilt',
+      false,
+      ['quilt', 'fabric'],
+    ).map((x) => x.id),
+    ['f', 'fg'],
+  )
+  check(
+    'NeoForge 1.20.1 支持 Forge',
+    pickFallbackVersions([v('f', ['forge'])], 'neoforge', false, ['neoforge', 'forge']).map((x) => x.id),
+    ['f'],
+  )
 
   // ---- 4. 依赖查询 loader ----
   check('原生版本用实例 loader', versionLoaderUsed(['neoforge'], 'neoforge', false), 'neoforge')
   check('回退到 forge 用版本声明的 loader', versionLoaderUsed(['forge'], 'neoforge', false), 'forge')
   check('Connector 回退到 fabric', versionLoaderUsed(['fabric'], 'neoforge', true), 'fabric')
   check('多 loader 版本优先实例 loader', versionLoaderUsed(['fabric', 'forge'], 'forge', true), 'forge')
+  check('支持列表里的兼容加载器被采用', versionLoaderUsed(['fabric'], 'quilt', false, ['quilt', 'fabric']), 'fabric')
   check('无声明时退回实例 loader', versionLoaderUsed([], 'forge', false), 'forge')
   check('无声明且实例 loader 为空 → 空串', versionLoaderUsed(undefined, '', false), '')
 

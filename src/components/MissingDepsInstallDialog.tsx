@@ -10,6 +10,7 @@ import { getResourceVersions, resolveResourceSlug, searchResources } from '../ap
 import { lookupChineseEntry } from '../api/mcmod.ts'
 import { getModsMetadata, getInstalledFileNames } from '../api/instance-files.ts'
 import { installedResourceKey } from '../lib/installedResources.ts'
+import { supportedModLoaders } from '../lib/supportedLoaders.ts'
 import { quickInstallViaDownloadCenterForFolder } from '../lib/quickInstall.ts'
 import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
 import {
@@ -71,11 +72,17 @@ function sortByPublishedDesc(versions: ResourceVersion[]): ResourceVersion[] {
 }
 
 /** 命中实例 loader 的版本（空 loaders 视为通用；不静默装错误 loader 的版本）。 */
-function compatibleVersions(versions: ResourceVersion[], loader?: string): ResourceVersion[] {
+function compatibleVersions(versions: ResourceVersion[], loader?: string, supported: readonly string[] = []): ResourceVersion[] {
   const want = (loader ?? '').trim().toLowerCase()
+  const allowed = new Set<string>()
+  if (want) allowed.add(want)
+  for (const l of supported) {
+    const norm = l.trim().toLowerCase()
+    if (norm) allowed.add(norm)
+  }
   return versions.filter((v) => {
     const list = (v.loaders ?? []).map((l) => l.trim().toLowerCase()).filter(Boolean)
-    return list.length === 0 || !want || list.includes(want)
+    return list.length === 0 || allowed.size === 0 || list.some((l) => allowed.has(l))
   })
 }
 
@@ -132,6 +139,7 @@ interface InstalledIndex {
   enabledModVersions: Map<string, string>
   disabledModIds: Set<string>
   disabledModVersions: Map<string, string>
+  meta?: Awaited<ReturnType<typeof getModsMetadata>>
   lookupFailed: boolean
 }
 
@@ -183,7 +191,7 @@ async function loadInstalledIndex(instanceId: string): Promise<InstalledIndex> {
   }
   return {
     keys, versions, enabledModIds, enabledModVersions,
-    disabledModIds, disabledModVersions, lookupFailed: false,
+    disabledModIds, disabledModVersions, meta, lookupFailed: false,
   }
 }
 
@@ -191,6 +199,7 @@ async function resolveOne(
   candidate: MissingDepCandidate,
   gameVersion: string | undefined,
   loader: string | undefined,
+  supportedLoaders: readonly string[],
   installed: InstalledIndex,
 ): Promise<MissingDepResolution> {
   const base = { modId: candidate.modId, versionRanges: candidate.versionRanges }
@@ -263,7 +272,7 @@ async function resolveOne(
         lookupFailedProject ??= project
         continue
       }
-      const latest = sortByPublishedDesc(compatibleVersions(versions, loader))[0]
+      const latest = sortByPublishedDesc(compatibleVersions(versions, loader, supportedLoaders))[0]
       const file = latest?.downloads?.[0]
       if (latest && file?.url) {
         return {
@@ -348,6 +357,11 @@ export default function MissingDepsInstallDialog({
       try {
         const installed = await loadInstalledIndex(instanceId)
         if (!isCurrent()) return
+        const supportedLoaders = supportedModLoaders(
+          loader,
+          gameVersion,
+          installed.meta ?? [],
+        )
         if (installed.lookupFailed) {
           setPlan(planMissingDepsInstall(
             currentCandidates.map((c) => ({
@@ -361,7 +375,7 @@ export default function MissingDepsInstallDialog({
           ))
         } else {
           const resolutions = await mapWithConcurrency(currentCandidates, 4, (c) =>
-            resolveOne(c, gameVersion, loader, installed),
+            resolveOne(c, gameVersion, loader, supportedLoaders, installed),
           )
           if (!isCurrent()) return
           setPlan(planMissingDepsInstall(resolutions, installed.keys))

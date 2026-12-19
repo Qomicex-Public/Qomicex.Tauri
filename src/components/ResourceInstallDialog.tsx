@@ -26,6 +26,7 @@ import {
   versionCacheKey,
   versionLoaderUsed,
 } from '../lib/resourceVersionFallback.ts'
+import { hasConnector, supportedModLoaders } from '../lib/supportedLoaders.ts'
 import { useMessageBox } from './ui'
 import { useI18n } from '../i18n/index.tsx'
 import type { GameInstance, ModMetadata, ResourceVersion, ResolvedDependency } from '../types/index.ts'
@@ -73,7 +74,9 @@ export default function ResourceInstallDialog({
   const [fallbackMode, setFallbackMode] = useState(false)
   /** 当前实例是否装有信雅互联（Sinytra Connector）。 */
   const [connectorDetected, setConnectorDetected] = useState(false)
-  const connectorProbeRef = useRef(new Map<string, Promise<boolean | null>>())
+  /** 当前实例可接受的加载器（实例 loader 在前，含兼容回退与 Connector）。 */
+  const [supportedLoaders, setSupportedLoaders] = useState<string[]>([])
+  const connectorProbeRef = useRef(new Map<string, Promise<{ connector: boolean; supported: string[] } | null>>())
   const [selectedVersion, setSelectedVersion] = useState<ResourceVersion | null>(null)
   const [deps, setDeps] = useState<ResolvedDependency[]>([])
   const [installedNames, setInstalledNames] = useState<Set<string>>(new Set())
@@ -90,12 +93,22 @@ export default function ResourceInstallDialog({
   const [installError, setInstallError] = useState<string | null>(null)
   const [loadStage, setLoadStage] = useState('')
 
-  /** 探测实例是否存在信雅互联（metadata 只取一次，结果按实例缓存到本次打开结束）；失败返回 null 并允许下次重试。 */
-  const probeConnector = useCallback((id: string): Promise<boolean | null> => {
+  /** 探测实例加载器兼容环境（metadata 只取一次，结果按实例缓存到本次打开结束）；失败返回 null 并允许下次重试。 */
+  const probeEnvironment = useCallback((
+    id: string,
+    loader: string,
+    gameVersion: string,
+  ): Promise<{ connector: boolean; supported: string[] } | null> => {
     let pending = connectorProbeRef.current.get(id)
     if (!pending) {
       pending = getModsMetadata(id)
-        .then((meta) => detectConnectorEnvironment(meta.filter((m) => m.active !== false)))
+        .then((meta) => {
+          const enabled = meta.filter((m) => m.active !== false)
+          return {
+            connector: detectConnectorEnvironment(enabled) || hasConnector(meta),
+            supported: supportedModLoaders(loader, gameVersion, meta),
+          }
+        })
         .catch(() => {
           connectorProbeRef.current.delete(id)
           return null
@@ -111,6 +124,7 @@ export default function ResourceInstallDialog({
     connectorProbeRef.current.clear()
     setFallbackMode(false)
     setConnectorDetected(false)
+    setSupportedLoaders([])
     setSelectedInstance(null)
     setFixedInstance(false)
     setInstalledMain(null)
@@ -156,7 +170,7 @@ export default function ResourceInstallDialog({
 
   // on instance change, fetch versions filtered by gameVersion + loader
   useEffect(() => {
-    if (!selectedInstance) { setVersions([]); setFallbackMode(false); setConnectorDetected(false); return }
+    if (!selectedInstance) { setVersions([]); setFallbackMode(false); setConnectorDetected(false); setSupportedLoaders([]); return }
     // 从详情页固定版本安装：无需再拉取/重选版本列表
     if (initialVersion) return
     const isMod = category === 'mod'
@@ -172,6 +186,7 @@ export default function ResourceInstallDialog({
     setDepVersionOptions({})
     setFallbackMode(false)
     setConnectorDetected(false)
+    setSupportedLoaders([])
     const apply = (list: ResourceVersion[], fallback: boolean) => {
       setVersions(list)
       setFallbackMode(fallback)
@@ -185,40 +200,52 @@ export default function ResourceInstallDialog({
         const nativeList = await loadVersionsCached(nativeKey, selectedInstance.gameVersion, loaderFilter)
         if (cancelled) return
         if (!isMod) { apply(nativeList, false); return }
-        const probe = instanceLoader && instanceLoader !== 'fabric'
-          ? await probeConnector(selectedInstance.id)
+        const env = instanceLoader
+          ? await probeEnvironment(selectedInstance.id, instanceLoader, selectedInstance.gameVersion)
           : null
         if (cancelled) return
-        if (probe === null && instanceLoader && instanceLoader !== 'fabric') {
+        if (env === null && instanceLoader) {
           notify(t('dialogs.resourceInstall.versionsLoadFailed'), 'error')
         }
-        const connector = probe === true
+        const connector = env?.connector ?? false
+        const supported = env?.supported ?? (instanceLoader ? [instanceLoader] : [])
         setConnectorDetected(connector)
-        if (nativeList.length > 0) {
-          if (!connector) { apply(nativeList, false); return }
-          // 原生版本存在且装了信雅互联：原生版本保持在前并默认选中，同时追加 Fabric 版本供手动选择。
-          const fabricKey = versionCacheKey(resourceId, selectedInstance.gameVersion, 'fabric')
-          let fabricList: ResourceVersion[] = []
+        setSupportedLoaders(supported)
+        // 逐个兼容加载器查询：实例 loader 在前，其余支持加载器依次追加（去重）；附加查询失败不影响已有列表。
+        const merged: ResourceVersion[] = [...nativeList]
+        const seenIds = new Set(merged.map(v => v.id))
+        for (const loader of supported) {
+          if (loader === instanceLoader) continue
           try {
-            fabricList = await loadVersionsCached(fabricKey, selectedInstance.gameVersion, 'fabric')
+            const list = await loadVersionsCached(
+              versionCacheKey(resourceId, selectedInstance.gameVersion, loader),
+              selectedInstance.gameVersion,
+              loader,
+            )
+            if (cancelled) return
+            for (const v of list) {
+              if (seenIds.has(v.id)) continue
+              seenIds.add(v.id)
+              merged.push(v)
+            }
           } catch {
-            // Fabric 附加查询失败不影响原生版本：仍应用原生列表并保持默认选择。
+            // 兼容加载器查询失败不影响原生版本与已合并结果
           }
-          if (cancelled) return
-          const seen = new Set(nativeList.map(v => v.id))
-          apply([...nativeList, ...fabricList.filter(v => !seen.has(v.id))], false)
+        }
+        if (merged.length > 0) {
+          apply(merged, nativeList.length === 0)
           return
         }
-        // 原生加载器无版本：查全量版本（无 loader 过滤），按加载器回退（#581/#583）。
+        // 所有兼容加载器都没有版本：查全量版本（无 loader 过滤），按支持列表回退（#581/#583）。
         const allKey = versionCacheKey(resourceId, selectedInstance.gameVersion, '')
         const all = await loadVersionsCached(allKey, selectedInstance.gameVersion, undefined)
         if (cancelled) return
-        apply(pickFallbackVersions(all, instanceLoader, connector), true)
+        apply(pickFallbackVersions(all, instanceLoader, connector, supported), true)
       } catch { if (!cancelled) notify(t('dialogs.resourceInstall.versionsLoadFailed'), 'error') }
       finally { if (!cancelled) setLoadingVersions(false) }
     })()
     return () => { cancelled = true }
-  }, [selectedInstance, resourceId, source, category, notify, initialVersion, probeConnector, loadVersionsCached])
+  }, [selectedInstance, resourceId, source, category, notify, initialVersion, probeEnvironment, loadVersionsCached])
 
   // 本资源在该实例里的已安装文件：安装时作为旧版本清理掉（先下载成功再删）。
   // 只有模组有可靠的远程 id；其它类型拿不到身份时不做猜测。
@@ -247,7 +274,7 @@ export default function ResourceInstallDialog({
     setDepPickerOpen(null)
     let cancelled = false
     // 按实际所选版本的 loader 解析依赖（回退到其他 loader / 信雅互联 Fabric 时不能再用实例 loader，#581/#584）。
-    const depLoader = versionLoaderUsed(selectedVersion.loaders, selectedInstance.loader || '', connectorDetected) || undefined
+    const depLoader = versionLoaderUsed(selectedVersion.loaders, selectedInstance.loader || '', connectorDetected, supportedLoaders) || undefined
     ;(async () => {
       try {
         const resolved = await getResourceDependencies(
@@ -296,7 +323,7 @@ export default function ResourceInstallDialog({
       if (!cancelled) setLoadingDeps(false)
     })()
     return () => { cancelled = true }
-  }, [selectedInstance, selectedVersion, source, resourceId, notify, connectorDetected])
+  }, [selectedInstance, selectedVersion, source, resourceId, notify, connectorDetected, supportedLoaders])
 
   useEffect(() => {
     if (!depPickerOpen) return
@@ -311,15 +338,25 @@ export default function ResourceInstallDialog({
     if (!selectedInstance || !selectedVersion) return
     setStarting(true)
     setInstallError(null)
-    // 提交前复核信雅互联状态：探测后到提交前 Connector 被禁用/移除时，转译版本不再可加载。
+    // 提交前复核加载器兼容环境：探测后到提交前 Connector/Kilt 被禁用或移除时，回退版本不再可加载。
     if (category === 'mod') {
       const loader = normalizeLoader(selectedInstance.loader)
-      if (loader && loader !== 'fabric') {
+      if (loader) {
         const fresh = await getModsMetadata(selectedInstance.id)
-          .then((meta) => detectConnectorEnvironment(meta.filter((m) => m.active !== false)))
-          .catch(() => connectorDetected)
-        if (fresh !== connectorDetected) {
-          setConnectorDetected(fresh)
+          .then((meta) => {
+            const enabled = meta.filter((m) => m.active !== false)
+            return {
+              connector: detectConnectorEnvironment(enabled) || hasConnector(meta),
+              supported: supportedModLoaders(loader, selectedInstance.gameVersion, meta),
+            }
+          })
+          .catch(() => ({ connector: connectorDetected, supported: supportedLoaders }))
+        if (
+          fresh.connector !== connectorDetected ||
+          fresh.supported.join(',') !== supportedLoaders.join(',')
+        ) {
+          setConnectorDetected(fresh.connector)
+          setSupportedLoaders(fresh.supported)
           setInstallError(t('dialogs.resourceInstall.connectorChanged'))
           setStarting(false)
           return
@@ -361,14 +398,14 @@ export default function ResourceInstallDialog({
       setInstallError(errMsg)
       setStarting(false)
     }
-  }, [selectedInstance, selectedVersion, deps, installedByProjectId, depSelectedVersion, category, installedMain, resourceTitle, resourceIcon, resourceCnName, onClose, notify, t, lang, connectorDetected])
+  }, [selectedInstance, selectedVersion, deps, installedByProjectId, depSelectedVersion, category, installedMain, resourceTitle, resourceIcon, resourceCnName, onClose, notify, t, lang, connectorDetected, supportedLoaders])
 
   const instanceLoader = selectedInstance ? normalizeLoader(selectedInstance.loader) : ''
   const allVersionsTranslated = versions.length > 0 && versions.every(
-    v => describeVersionChoice(v.loaders, instanceLoader, connectorDetected).translated,
+    v => describeVersionChoice(v.loaders, instanceLoader, connectorDetected, supportedLoaders).translated,
   )
   const selectedVersionInfo = selectedVersion
-    ? describeVersionChoice(selectedVersion.loaders, instanceLoader, connectorDetected)
+    ? describeVersionChoice(selectedVersion.loaders, instanceLoader, connectorDetected, supportedLoaders)
     : null
 
   return (
@@ -482,7 +519,7 @@ export default function ResourceInstallDialog({
                   <SelectOption value="" disabled>{t('dialogs.resourceInstall.noVersions')}</SelectOption>
                 ) : (
                   versions.map(v => {
-                    const info = describeVersionChoice(v.loaders, instanceLoader, connectorDetected)
+                    const info = describeVersionChoice(v.loaders, instanceLoader, connectorDetected, supportedLoaders)
                     const tags = [
                       info.loaderLabel,
                       info.translated ? t('dialogs.resourceInstall.translatedBadge') : '',

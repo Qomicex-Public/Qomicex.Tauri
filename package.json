@@ -54,6 +54,7 @@
     "test:sidebar-order": "node scripts/test-sidebar-order.mjs",
     "test:game-version-sort": "node scripts/test-game-version-sort.mjs",
     "test:resource-version-fallback": "node scripts/test-resource-version-fallback.mjs",
+    "test:supported-loaders": "node scripts/test-supported-loaders.mjs",
     "test:missing-deps-install-plan": "node scripts/test-missing-deps-install-plan.mjs",
     "test:widget-schema": "node scripts/test-widget-schema.mjs",
     "test:pr-policy": "node scripts/test-pr-policy.mjs"

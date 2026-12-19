@@ -48,6 +48,7 @@ import { useI18n } from '../i18n/index.tsx'
 import { ShareLinkDialog } from '../components/ShareLinkDialog.tsx'
 import { buildResourceShareUrl, normalizeShareSource, shareProjectId } from '../lib/share.ts'
 import { compareGameVersions } from '../lib/game-version-sort.ts'
+import { supportedModLoaders } from '../lib/supportedLoaders.ts'
 
 /** 资源详情 Markdown 正文与译文的统一排版。 */
 const MARKDOWN_PROSE_CLASS = 'prose max-w-none dark:prose-invert prose-headings:mt-5 prose-headings:mb-3 prose-headings:font-semibold prose-headings:text-foreground prose-h1:text-2xl prose-h2:text-xl prose-h3:text-lg prose-p:my-3 prose-p:leading-7 prose-ul:my-3 prose-ul:list-disc prose-ul:pl-5 prose-ol:my-3 prose-ol:pl-5 prose-li:my-1.5 prose-strong:text-foreground prose-code:rounded prose-code:bg-background prose-code:px-1 prose-code:py-0.5 prose-code:text-foreground prose-pre:whitespace-pre-wrap prose-pre:break-words prose-pre:rounded-xl prose-pre:border prose-pre:border-border/60 prose-pre:bg-background prose-a:text-primary hover:prose-a:text-primary/80 prose-img:max-w-full prose-img:h-auto prose-img:rounded-xl prose-img:border prose-img:border-border/60 prose-img:shadow-sm prose-hr:border-border/60 prose-blockquote:border-l-primary prose-blockquote:text-muted-foreground break-words [overflow-wrap:anywhere]'
@@ -641,12 +642,14 @@ export default function ResourceDetailPage() {
               const hasVersion = !inst.gameVersion || versionList.some(v => v.gameVersions.includes(inst.gameVersion))
               const hasLoader = (l: string) => versionList.some(v => v.loaders.length === 0 || v.loaders.includes(l))
               if (!urlGameVersion && inst.gameVersion && hasVersion) setSelectedGameVersion(inst.gameVersion)
-              // 自动匹配加载器：URL/实例指定加载器 → cleanroom 缺失回退 forge（forge 分支，兼容其 mod）→ 全部加载器兜底
+              // 自动匹配加载器：URL/实例指定加载器 → 实例支持的兼容加载器（Cleanroom→Forge、Quilt→Fabric、NeoForge 1.20.1→Forge 等）→ 全部加载器兜底
               const desired = (urlLoader || loader).toLowerCase()
-              if (hasLoader(desired)) {
+              const supported = supportedModLoaders(loader, inst.gameVersion)
+              const matched = supported.find((l) => hasLoader(l))
+              if (matched && hasLoader(desired)) {
                 if (!urlLoader) setSelectedLoader(loader)
               } else {
-                setSelectedLoader(desired === 'cleanroom' && hasLoader('forge') ? 'forge' : 'all')
+                setSelectedLoader(matched ?? 'all')
               }
             }
           }
