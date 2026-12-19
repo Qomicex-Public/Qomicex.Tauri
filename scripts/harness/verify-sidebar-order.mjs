@@ -58,13 +58,22 @@ try {
   await page.waitForSelector('#sidebar-nav', { timeout: 30000 })
   await dismissModals(page)
 
-  const opened = await page.evaluate(() => {
+  const opened = await page.evaluate(async () => {
     const el = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '外观')
-    if (!el) return false
+    if (!el) return { opened: false, minCard: 1 }
     el.click()
-    return true
+    let minCard = 1
+    const start = performance.now()
+    while (performance.now() - start < 450) {
+      const section = document.querySelector('[data-scroll-root] [data-setting-section]')
+      const card = section?.lastElementChild
+      if (card) minCard = Math.min(minCard, Number(getComputedStyle(card).opacity))
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    }
+    return { opened: true, minCard }
   })
-  if (!opened) throw new Error('找不到「外观」分类按钮')
+  if (!opened.opened) throw new Error('找不到「外观」分类按钮')
+  check('外观页切换有入场动画', opened.minCard < 0.99, `minCardOpacity=${opened.minCard.toFixed(2)}`)
   await page.waitForSelector('#sidebar-order', { timeout: 20000 })
   await dismissModals(page)
 
@@ -73,16 +82,29 @@ try {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
   const styleGrouped = await page.evaluate(() => {
-    const label = [...document.querySelectorAll('[data-scroll-root] div')].find((d) => (d.textContent || '').trim() === '侧边栏样式')
-    const section = label?.closest('[data-setting-section]')
-    return !!section && !!section.querySelector('.glass-surface')
+    const section = [...document.querySelectorAll('[data-scroll-root] [data-setting-section]')]
+      .find((s) => s.querySelector('h3')?.textContent?.trim() === '侧边栏样式')
+    const card = section?.querySelector(':scope > .glass-surface')
+    const row = card
+      ? [...card.querySelectorAll('.text-sm.font-medium')].find((d) => d.textContent?.trim() === '侧边栏样式')
+      : null
+    return !!section && !!card && !!row && card.contains(row)
   })
   check('侧边栏样式位于卡片分组内', styleGrouped, String(styleGrouped))
+
+  const glassUntransformed = await page.evaluate(() => {
+    const wrap = document.querySelector('[data-scroll-root] > div')
+    return !!wrap && wrap.style.transform === '' && !/animate-slide/.test(wrap.className) && !!wrap.querySelector('.glass-surface')
+  })
+  check('外观 tab 容器不对玻璃做 transform', glassUntransformed, String(glassUntransformed))
 
   check('默认顺序', same(await navHrefs(), DEFAULT), JSON.stringify(await navHrefs()))
   check('列出 7 个内置项', (await rows.count()) === 7, `${await rows.count()} 行`)
 
   // 下移：第 1 行应落到第 2 位
+  // 先滚到可见并等过滚动静默期（useAnimatedList 滚动后 150ms 内跳过 FLIP）
+  await rows.nth(0).scrollIntoViewIfNeeded()
+  await page.waitForTimeout(350)
   await rows.nth(0).locator('button').nth(1).click()
   const afterDown = ['/instances', '/', '/downloads', '/accounts', '/resource-center', '/connect', '/log-analysis']
   check('下移按钮生效', same(await navHrefs(), afterDown), JSON.stringify(await navHrefs()))
