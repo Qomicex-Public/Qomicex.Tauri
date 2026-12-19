@@ -543,7 +543,7 @@ impl JavaRuntimeStore {
         let mut results = Vec::new();
         let mut seen: Vec<String> = Vec::new();
         let mut found = Vec::new();
-        collect_files_recursive(&dir, 0, &mut found);
+        collect_files_recursive(&dir, 0, false, &mut found);
         for file in found {
             let is_java_exe = file
                 .file_name()
@@ -1961,7 +1961,7 @@ fn resolve_java_executable(p: &str) -> Option<String> {
     }
     let java_name: &str = if cfg!(windows) { "java.exe" } else { "java" };
     let mut found = Vec::new();
-    collect_files_recursive(path, 0, &mut found);
+    collect_files_recursive(path, 0, true, &mut found);
     found
         .into_iter()
         .find(|f| {
@@ -1986,7 +1986,12 @@ fn resolve_java_executable(p: &str) -> Option<String> {
 /// 只是不再向下递归）。
 const MAX_SCAN_DEPTH: usize = 8;
 
-fn collect_files_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn collect_files_recursive(
+    dir: &Path,
+    depth: usize,
+    follow_symlinks: bool,
+    out: &mut Vec<PathBuf>,
+) {
     if depth > MAX_SCAN_DEPTH {
         return;
     }
@@ -1997,12 +2002,20 @@ fn collect_files_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
+        let path = entry.path();
         if file_type.is_symlink() {
+            if !follow_symlinks {
+                continue;
+            }
+            if path.is_dir() {
+                collect_files_recursive(&path, depth + 1, true, out);
+            } else {
+                out.push(path);
+            }
             continue;
         }
-        let path = entry.path();
         if file_type.is_dir() {
-            collect_files_recursive(&path, depth + 1, out);
+            collect_files_recursive(&path, depth + 1, follow_symlinks, out);
         } else {
             out.push(path);
         }
@@ -2303,7 +2316,7 @@ fn set_executable_permissions(_root: &Path) {}
 fn find_java_executable(root: &Path) -> Option<String> {
     let java_name: &str = if cfg!(windows) { "java.exe" } else { "java" };
     let mut found = Vec::new();
-    collect_files_recursive(root, 0, &mut found);
+    collect_files_recursive(root, 0, false, &mut found);
     found
         .into_iter()
         .find(|p| {
@@ -2734,6 +2747,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn resolve_java_executable_follows_bin_java_symlink() {
+        use std::os::unix::fs::symlink;
+        let root =
+            std::env::temp_dir().join(format!("qomicex-java-link-input-{}", uuid::Uuid::new_v4()));
+        let java_home = root.join("jdk");
+        let bin = java_home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let real_java = root.join("real-java");
+        std::fs::write(&real_java, b"#!/bin/sh\n").unwrap();
+        let link = bin.join("java");
+        symlink(&real_java, &link).unwrap();
+        let found = resolve_java_executable(java_home.to_str().unwrap()).unwrap();
+        assert_eq!(Path::new(&found), link.as_path());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn set_executable_permissions_skips_escaping_symlinks() {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let parent =
@@ -2829,7 +2860,7 @@ mod tests {
         std::fs::write(dir.join("deep.txt"), b"").unwrap();
 
         let mut found = Vec::new();
-        collect_files_recursive(&root, 0, &mut found);
+        collect_files_recursive(&root, 0, false, &mut found);
         let names: Vec<String> = found
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
