@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, Circle, RotateCw, TriangleAlert } from 'lucide-react'
+import { Ban, CheckCircle2, Circle, RotateCw, TriangleAlert } from 'lucide-react'
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Skeleton, cn, useMessageBox } from './ui'
 import { ContentTransition } from './ContentTransition.tsx'
 import { useI18n } from '../i18n/index.tsx'
@@ -128,42 +128,63 @@ async function searchProjectByKeyword(modId: string, source: 'modrinth' | 'curse
 interface InstalledIndex {
   keys: Set<string>
   versions: Map<string, string>
-  modIds: Set<string>
-  modVersions: Map<string, string>
+  enabledModIds: Set<string>
+  enabledModVersions: Map<string, string>
+  disabledModIds: Set<string>
+  disabledModVersions: Map<string, string>
   lookupFailed: boolean
 }
 
 async function loadInstalledIndex(instanceId: string): Promise<InstalledIndex> {
   const keys = new Set<string>()
   const versions = new Map<string, string>()
-  const modIds = new Set<string>()
-  const modVersions = new Map<string, string>()
+  const enabledModIds = new Set<string>()
+  const enabledModVersions = new Map<string, string>()
+  const disabledModIds = new Set<string>()
+  const disabledModVersions = new Map<string, string>()
   let meta
   try {
     meta = await getModsMetadata(instanceId)
   } catch {
-    return { keys, versions, modIds, modVersions, lookupFailed: true }
+    return {
+      keys, versions, enabledModIds, enabledModVersions,
+      disabledModIds, disabledModVersions, lookupFailed: true,
+    }
   }
   for (const m of meta) {
+    // 只有启用中的模组才算「已安装」：禁用文件实例页仍会报缺失，需交还用户决定是否启用。
+    const enabled = m.active !== false
     if (m.modrinthId) {
       const key = installedResourceKey('modrinth', m.modrinthId)
-      keys.add(key)
-      versions.set(key, m.version)
+      if (enabled) {
+        keys.add(key)
+        versions.set(key, m.version)
+      }
     }
     if (m.curseForgeId != null && m.curseForgeId > 0) {
       const key = installedResourceKey('curseforge', String(m.curseForgeId))
-      keys.add(key)
-      versions.set(key, m.version)
+      if (enabled) {
+        keys.add(key)
+        versions.set(key, m.version)
+      }
     }
     const ids = [m.modId, ...(m.providesIds ?? [])]
     for (const id of ids) {
       const norm = normalizeLocalModId(id)
       if (!norm) continue
-      modIds.add(norm)
-      modVersions.set(norm, m.version)
+      if (enabled) {
+        enabledModIds.add(norm)
+        enabledModVersions.set(norm, m.version)
+      } else {
+        disabledModIds.add(norm)
+        disabledModVersions.set(norm, m.version)
+      }
     }
   }
-  return { keys, versions, modIds, modVersions, lookupFailed: false }
+  return {
+    keys, versions, enabledModIds, enabledModVersions,
+    disabledModIds, disabledModVersions, lookupFailed: false,
+  }
 }
 
 async function resolveOne(
@@ -195,18 +216,30 @@ async function resolveOne(
     // 都没有版本时仍返回首个已确认项目，状态显示为「无兼容版本」而非「未找到」。
     if (candidates.length === 0) return { ...base, project: null, version: null }
 
-    if (localModId && installed.modIds.has(localModId)) {
+    if (localModId && installed.enabledModIds.has(localModId)) {
       return {
         ...base,
         project: candidates[0],
         version: null,
         installed: true,
-        installedVersion: installed.modVersions.get(localModId) ?? '',
+        installedVersion: installed.enabledModVersions.get(localModId) ?? '',
+      }
+    }
+    if (localModId && installed.disabledModIds.has(localModId)) {
+      return {
+        ...base,
+        project: candidates[0],
+        version: null,
+        disabled: true,
+        installedVersion: installed.disabledModVersions.get(localModId) ?? '',
       }
     }
 
+    // 禁用模组不算已补齐：只允许启用中的文件满足依赖。
     let firstProject: MissingDepProject | null = null
     let lookupFailedProject: MissingDepProject | null = null
+    let disabledProject: MissingDepProject | null = null
+    let disabledVersion = ''
     for (const project of candidates) {
       firstProject ??= project
       const projectKey = missingDepProjectKey(project.source, project.id)
@@ -218,6 +251,10 @@ async function resolveOne(
           installed: true,
           installedVersion: installed.versions.get(projectKey),
         }
+      }
+      if (installed.disabledModIds.has(localModId) && !disabledProject) {
+        disabledProject = project
+        disabledVersion = installed.disabledModVersions.get(localModId) ?? ''
       }
       let versions: ResourceVersion[]
       try {
@@ -240,6 +277,9 @@ async function resolveOne(
           },
         }
       }
+    }
+    if (disabledProject) {
+      return { ...base, project: disabledProject, version: null, disabled: true, installedVersion: disabledVersion }
     }
     if (lookupFailedProject) {
       return { ...base, project: lookupFailedProject, version: null, lookupFailed: true }
@@ -385,6 +425,7 @@ export default function MissingDepsInstallDialog({
     switch (status) {
       case 'pending': return t('instanceDetail.mods.missingDepsStatusPending')
       case 'installed': return t('instanceDetail.mods.missingDepsStatusInstalled')
+      case 'disabled': return t('instanceDetail.mods.missingDepsStatusDisabled')
       case 'unavailable': return t('instanceDetail.mods.missingDepsStatusUnavailable')
       case 'lookup-failed': return t('instanceDetail.mods.missingDepsStatusLookupFailed')
       default: return t('instanceDetail.mods.missingDepsStatusNotFound')
@@ -409,6 +450,7 @@ export default function MissingDepsInstallDialog({
               {plan.rows.map((row) => {
                 const pending = row.status === 'pending'
                 const installed = row.status === 'installed'
+                const disabled = row.status === 'disabled'
                 const displayName = row.resourceName || row.modId
                 return (
                   <div
@@ -418,6 +460,7 @@ export default function MissingDepsInstallDialog({
                       'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs',
                       pending ? 'border-border/60 bg-background'
                         : installed ? 'border-emerald-500/30 bg-emerald-500/5'
+                        : disabled ? 'border-sky-500/30 bg-sky-500/5'
                         : 'border-amber-500/30 bg-amber-500/5',
                     )}
                   >
@@ -425,6 +468,8 @@ export default function MissingDepsInstallDialog({
                       <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                     ) : installed ? (
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                    ) : disabled ? (
+                      <Ban className="h-3.5 w-3.5 shrink-0 text-sky-500" />
                     ) : (
                       <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                     )}
@@ -440,7 +485,7 @@ export default function MissingDepsInstallDialog({
                     </div>
                     <span className={cn(
                       'shrink-0 tabular-nums',
-                      pending ? 'text-amber-500' : installed ? 'text-emerald-500' : 'text-muted-foreground',
+                      pending ? 'text-amber-500' : installed ? 'text-emerald-500' : disabled ? 'text-sky-500' : 'text-muted-foreground',
                     )}>
                       {statusLabel(row.status)}
                     </span>

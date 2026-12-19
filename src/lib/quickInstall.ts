@@ -193,6 +193,12 @@ export async function quickInstallViaDownloadCenterForFolder(
         { id: MAIN_STEP, status: 'active', percent: 0 },
       ]
     : [{ id: MAIN_STEP, status: 'active', percent: 0 }]
+  const started: string[] = []
+  // 子任务 ID 逐个登记：下载中心在批次启动过程中就能按真实子任务取消，不落到实例安装跟踪器。
+  const registerBatchTaskId = (taskId: string) => {
+    started.push(taskId)
+    updateTask(batchId, { batchTaskIds: [...started] })
+  }
   addTask({
     id: batchId,
     name: taskName,
@@ -211,7 +217,6 @@ export async function quickInstallViaDownloadCenterForFolder(
     batchTaskIds: [],
   })
 
-  const started: string[] = []
   const startOne = async (item: QuickInstallItem): Promise<string> => {
     const named = applyNaming(item)
     const { taskId } = await startResourceDownload(instanceId, named.url, named.fileName, named.category)
@@ -230,7 +235,7 @@ export async function quickInstallViaDownloadCenterForFolder(
 
   const depResults = await Promise.allSettled(deps.map(startOne))
   for (const r of depResults) {
-    if (r.status === 'fulfilled') started.push(r.value)
+    if (r.status === 'fulfilled') registerBatchTaskId(r.value)
   }
   const failedDeps = depResults.filter(r => r.status === 'rejected') as PromiseRejectedResult[]
   if (failedDeps.length > 0) {
@@ -244,9 +249,8 @@ export async function quickInstallViaDownloadCenterForFolder(
     for (const item of mains) {
       const id = await startOne(item)
       mainTaskIds.push(id)
-      started.push(id)
+      registerBatchTaskId(id)
     }
-    updateTask(batchId, { batchTaskIds: [...started] })
     // 批量安装不做删除：toDelete 恒为空（只新增，不清除用户已有文件）。
     void aggregate(batchId, instanceId, started.slice(0, depResults.length), mainTaskIds, steps, t, [], new Set(), releasePoolOnce)
     return batchId
@@ -350,6 +354,9 @@ async function aggregate(
       updateTask(batchId, { status: 'completed', progress: 100, completedAt: new Date().toISOString() })
     }
   } else {
+    // 部分子任务可能已落盘：失败也要让模组索引失效，避免页面继续显示安装前状态。
+    cacheInvalidate(`api-instance-${instanceId}-mods`)
+    invalidateInstalledMods(instanceId)
     updateTask(batchId, { status: 'failed', error: t('dialogs.common.downloadFailed') })
   }
   // 释放该实例的命名预留池：下载已全部结束，后续批次应重新以「已安装文件名」为基线。

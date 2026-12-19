@@ -311,6 +311,21 @@ export default function ResourceInstallDialog({
     if (!selectedInstance || !selectedVersion) return
     setStarting(true)
     setInstallError(null)
+    // 提交前复核信雅互联状态：探测后到提交前 Connector 被禁用/移除时，转译版本不再可加载。
+    if (category === 'mod') {
+      const loader = normalizeLoader(selectedInstance.loader)
+      if (loader && loader !== 'fabric') {
+        const fresh = await getModsMetadata(selectedInstance.id)
+          .then((meta) => detectConnectorEnvironment(meta.filter((m) => m.active !== false)))
+          .catch(() => connectorDetected)
+        if (fresh !== connectorDetected) {
+          setConnectorDetected(fresh)
+          setInstallError(t('dialogs.resourceInstall.connectorChanged'))
+          setStarting(false)
+          return
+        }
+      }
+    }
     const mainFile = selectedVersion.downloads[0]
     if (!mainFile) { setInstallError(t('dialogs.resourceInstall.noDownloadableFile')); setStarting(false); return }
     // 已安装的前置一律不重下、不删除（issue #249）。判定与清理口径见
@@ -346,7 +361,7 @@ export default function ResourceInstallDialog({
       setInstallError(errMsg)
       setStarting(false)
     }
-  }, [selectedInstance, selectedVersion, deps, installedByProjectId, depSelectedVersion, category, installedMain, resourceTitle, resourceIcon, resourceCnName, onClose, notify, t, lang])
+  }, [selectedInstance, selectedVersion, deps, installedByProjectId, depSelectedVersion, category, installedMain, resourceTitle, resourceIcon, resourceCnName, onClose, notify, t, lang, connectorDetected])
 
   const instanceLoader = selectedInstance ? normalizeLoader(selectedInstance.loader) : ''
   const allVersionsTranslated = versions.length > 0 && versions.every(

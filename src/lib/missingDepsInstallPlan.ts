@@ -119,14 +119,16 @@ export interface MissingDepResolution {
   version: MissingDepVersion | null
   /** 已安装时该资源的本地版本号（仅展示；来自实例 metadata） */
   installedVersion?: string
-  /** 已按本地 modId 或远程项目 id 判定为已安装 */
+  /** 已按本地 modId 或远程项目 id 判定为已安装（仅启用中的模组） */
   installed?: boolean
+  /** 提供方存在但被禁用：实例页仍判为缺失，不能算已安装 */
+  disabled?: boolean
   /** 版本查询或已安装模组查询失败：保留项目身份但状态显示为查询失败 */
   lookupFailed?: boolean
 }
 
-/** 待安装 / 已安装 / 资源已解析但无可用版本 / 未找到 / 查询失败 */
-export type MissingDepStatus = 'pending' | 'installed' | 'unavailable' | 'not-found' | 'lookup-failed'
+/** 待安装 / 已安装 / 已禁用 / 资源已解析但无可用版本 / 未找到 / 查询失败 */
+export type MissingDepStatus = 'pending' | 'installed' | 'disabled' | 'unavailable' | 'not-found' | 'lookup-failed'
 
 /** 每个缺失依赖的展示与状态行。 */
 export interface MissingDepRow {
@@ -171,6 +173,7 @@ function statusOf(res: MissingDepResolution, installedKeys: ReadonlySet<string>)
   if (res.project && installedKeys.has(missingDepProjectKey(res.project.source, res.project.id))) {
     return 'installed'
   }
+  if (res.disabled) return 'disabled'
   if (res.lookupFailed) return 'lookup-failed'
   if (!res.project) return 'not-found'
   if (res.version && res.version.url) return 'pending'
@@ -196,7 +199,7 @@ export function planMissingDepsInstall(
     const version = res.version
     const projectKey = project ? missingDepProjectKey(project.source, project.id) : ''
     const shownVersion =
-      status === 'installed'
+      status === 'installed' || status === 'disabled'
         ? (res.installedVersion ?? version?.versionNumber ?? '')
         : (version?.versionNumber ?? '')
     rows.push({

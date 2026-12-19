@@ -209,6 +209,17 @@ try {
   check('本地 modId 不把下划线与连字符混为一谈', normalizeLocalModId(' my_mod '), 'my_mod')
   check('下划线与连字符是两个 id', normalizeLocalModId('my_mod') !== normalizeLocalModId('my-mod'), true)
 
+  // 禁用提供方不算已补齐：只允许启用中的文件满足依赖。
+  const disabledInstalled = planMissingDepsInstall([
+    {
+      modId: 'geckolib', project: { id: 'P6', source: 'modrinth', name: 'GeckoLib' },
+      version: { id: 'V6', versionNumber: '4.0', url: 'https://cdn/g.jar', fileName: 'g.jar' },
+      disabled: true, installedVersion: '4.0',
+    },
+  ], new Set())
+  check('禁用模组记为 disabled', disabledInstalled.rows[0].status, 'disabled')
+  check('禁用模组不进入下载清单', disabledInstalled.installable, [])
+
   console.log(`\n✓ missingDepsInstallPlan: ${checks} 项断言通过`)
 } finally {
   rmSync(outDir, { recursive: true, force: true })
