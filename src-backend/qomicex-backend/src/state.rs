@@ -376,11 +376,9 @@ fn max_total_segments_for_concurrency(concurrency: usize) -> u32 {
     concurrency.saturating_mul(4).clamp(64, 512) as u32
 }
 
-/// 按设置构造下载管理器，并挂接 downloader 日志转发到 trace 体系。
-fn new_download_manager(settings: &SettingsResponse) -> Arc<DownloadManager> {
+/// 按设置解析下载器选项（与 [new_download_manager] 共用，便于单测断言各超时映射）。
+fn download_options_from_settings(settings: &SettingsResponse) -> DownloadOptions {
     let enable_http3 = settings.enable_http3.unwrap_or(false);
-    // 「下载线程数」= 全局同时下载的文件数上限（DownloadManager worker 级并发）。
-    // UI 允许 1-512，这里钳位免越界（Semaphore::new 负数会 panic）。
     let concurrency = settings.download_threads.clamp(1, 512) as usize;
     let max_total_segments = max_total_segments_for_concurrency(concurrency);
     // 「分片数」下拉框：-1=关闭（单段直传，不分片并行）、0=自动（引擎默认 16）、1-16=显式。
@@ -389,8 +387,20 @@ fn new_download_manager(settings: &SettingsResponse) -> Arc<DownloadManager> {
         Some(v) if v > 0 => v.clamp(1, 16) as u32,
         _ => DownloadOptions::default().max_segments,
     };
-    let options = DownloadOptions {
+    let defaults = DownloadOptions::default();
+    let (lo, hi) = settings::DOWNLOAD_TIMEOUT_RANGE;
+    let timeout_secs = settings.download_timeout.clamp(lo, hi);
+    let (timeout, watchdog_first_byte_timeout) = if timeout_secs > 0 {
+        let timeout = Duration::from_secs(timeout_secs as u64);
+        (timeout, defaults.watchdog_first_byte_timeout.min(timeout))
+    } else {
+        // 0 不关闭下载器看门狗：回退默认 60s TTFB / 20s 首字节守卫，避免坏源永久挂起。
+        (defaults.timeout, defaults.watchdog_first_byte_timeout)
+    };
+    DownloadOptions {
         user_agent: USER_AGENT.to_string(),
+        timeout,
+        watchdog_first_byte_timeout,
         max_segments,
         max_total_segments,
         // 关闭：enable_http3=false → 只建 h2 client，完全不用 HTTP/3，强制 HTTP/2。
@@ -409,14 +419,29 @@ fn new_download_manager(settings: &SettingsResponse) -> Arc<DownloadManager> {
         // 差异被 CDN 限速抖动淹没，不构成改路由的依据。）
         http1_parallel: settings.http1_parallel,
         h1_parallel_hosts: H1_PARALLEL_HOSTS.iter().map(|s| s.to_string()).collect(),
-        ..Default::default()
-    };
+        ..defaults
+    }
+}
+
+/// 按设置构造下载管理器，并挂接 downloader 日志转发到 trace 体系。
+fn new_download_manager(settings: &SettingsResponse) -> Arc<DownloadManager> {
+    // 「下载线程数」= 全局同时下载的文件数上限（DownloadManager worker 级并发）。
+    // UI 允许 1-512，这里钳位免越界（Semaphore::new 负数会 panic）。
+    let concurrency = settings.download_threads.clamp(1, 512) as usize;
+    let options = download_options_from_settings(settings);
+    let max_segments = options.max_segments;
+    let max_total_segments = options.max_total_segments;
+    let enable_http3 = options.enable_http3;
+    let timeout_s = options.timeout.as_secs();
+    let first_byte_timeout_s = options.watchdog_first_byte_timeout.as_secs();
     let dm = Arc::new(DownloadManager::new(options, concurrency));
     tracing::info!(
         concurrency,
         max_segments,
         max_total_segments,
         enable_http3,
+        timeout_s,
+        first_byte_timeout_s,
         http1_parallel = settings.http1_parallel,
         proxy_mode = %settings.proxy_mode,
         ignore_ssl_certs = settings.ignore_ssl_cert.unwrap_or(false),
@@ -605,6 +630,33 @@ mod tests {
         assert!(H1_PARALLEL_HOSTS.contains(&"cdn.modrinth.com"));
         assert!(H1_PARALLEL_HOSTS.contains(&"cdn-alt.modrinth.com"));
         assert!(H1_PARALLEL_HOSTS.contains(&"mod.mcimirror.top"));
+        let options = download_options_from_settings(&SettingsResponse::default());
+        assert!(options.host_needs_h1("cdn.modrinth.com"));
+        assert!(options.host_needs_h1("cdn-alt.modrinth.com"));
+        assert!(options.host_needs_h1("mod.mcimirror.top"));
+        assert!(!options.host_needs_h1("libraries.minecraft.net"));
+    }
+
+    #[test]
+    fn download_timeout_maps_to_engine_timeouts() {
+        let mut settings = SettingsResponse::default();
+        settings.download_timeout = 0;
+        let opts = download_options_from_settings(&settings);
+        assert_eq!(opts.timeout, Duration::from_secs(60));
+        assert_eq!(opts.watchdog_first_byte_timeout, Duration::from_secs(20));
+        assert_eq!(opts.watchdog_idle_timeout, Duration::from_secs(60));
+
+        settings.download_timeout = 15;
+        let opts = download_options_from_settings(&settings);
+        assert_eq!(opts.timeout, Duration::from_secs(15));
+        assert_eq!(opts.watchdog_first_byte_timeout, Duration::from_secs(15));
+        assert_eq!(opts.watchdog_idle_timeout, Duration::from_secs(60));
+
+        settings.download_timeout = 120;
+        let opts = download_options_from_settings(&settings);
+        assert_eq!(opts.timeout, Duration::from_secs(120));
+        assert_eq!(opts.watchdog_first_byte_timeout, Duration::from_secs(20));
+        assert_eq!(opts.watchdog_idle_timeout, Duration::from_secs(60));
     }
 
     #[test]
