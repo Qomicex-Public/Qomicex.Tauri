@@ -558,6 +558,7 @@ impl JavaRuntimeStore {
             if java_home.as_os_str().is_empty() {
                 continue;
             }
+            normalize_android_jre_layout(java_home);
             let options = JavaSearchOptions {
                 mode: JavaSearchMode::Custom,
                 custom_root_path: Some(java_home.to_string_lossy().into_owned()),
@@ -916,6 +917,7 @@ impl JavaDownloadService {
         for (archive_path, file_name) in &archives {
             extract_archive(archive_path, &PathBuf::from(&target_dir), file_name)?;
         }
+        normalize_android_jre_layout(&PathBuf::from(&target_dir));
         if self.is_cancelled(task_id) {
             return Ok(TaskExit::Cancelled);
         }
@@ -2190,6 +2192,76 @@ fn resolve_pkg_symlink_chain(root: &Path, relative: &Path) -> Result<PathBuf, St
     Ok(resolved)
 }
 
+/// Qomicex.Libraries 分发的 Android JRE 8（FCL 构建）把原生库放在
+/// `lib/<abi>/{jli,server}`，平台层按 JDK 17 布局查找 `lib/libjli.so`、
+/// `lib/server/libjvm.so`。两种布局都接受，缺失目标时补齐。
+fn normalize_android_jre_layout(dir: &Path) {
+    if !cfg!(any(target_os = "android", test)) {
+        return;
+    }
+    let lib = dir.join("lib");
+    let Ok(entries) = std::fs::read_dir(&lib) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let abi = entry.path();
+        if !abi.is_dir() {
+            continue;
+        }
+        let Some(abi_name) = abi.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !matches!(
+            abi_name,
+            "aarch64" | "arm" | "arm64" | "i686" | "x86" | "x86_64"
+        ) {
+            continue;
+        }
+        let server = abi.join("server");
+        if server.is_dir() && !lib.join("server").join("libjvm.so").exists() {
+            let _ = std::fs::create_dir_all(lib.join("server"));
+            for entry in std::fs::read_dir(&server).into_iter().flatten().flatten() {
+                let target = lib.join("server").join(entry.file_name());
+                if !target.exists() {
+                    publish_file(&entry.path(), &target);
+                }
+            }
+        }
+        let jli = abi.join("jli").join("libjli.so");
+        if jli.is_file() && !lib.join("libjli.so").exists() {
+            publish_file(&jli, &lib.join("libjli.so"));
+        }
+        for entry in std::fs::read_dir(&abi).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("so")
+                && name != "jvm.cfg"
+                && !name.ends_with(".properties")
+            {
+                continue;
+            }
+            let target = lib.join(&name);
+            if !target.exists() {
+                publish_file(&path, &target);
+            }
+        }
+    }
+}
+
+/// 复制到同目录临时文件后再发布，失败时删除临时文件，避免半成品被后续
+/// `exists()` 当作已完成目标；目标已存在时放弃发布，不覆盖已有文件。
+fn publish_file(source: &Path, target: &Path) {
+    let Some(file_name) = target.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let tmp = target.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    let copied = std::fs::copy(source, &tmp).is_ok();
+    if copied && !target.exists() && std::fs::rename(&tmp, target).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
 fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> Result<(), String> {
     std::fs::create_dir_all(target_dir).map_err(|e| e.to_string())?;
     let lower = file_name.to_ascii_lowercase();
@@ -2494,6 +2566,69 @@ struct JavaDownloadCatalogResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_jre_layout_aliases_jli_server_and_native_libs() {
+        let root =
+            std::env::temp_dir().join(format!("qomicex-android-jre-{}", uuid::Uuid::new_v4()));
+        let lib = root.join("lib");
+        let abi = lib.join("aarch64");
+        std::fs::create_dir_all(abi.join("jli")).unwrap();
+        std::fs::create_dir_all(abi.join("server")).unwrap();
+        std::fs::write(abi.join("jli/libjli.so"), b"jli").unwrap();
+        std::fs::write(abi.join("server/libjvm.so"), b"jvm").unwrap();
+        std::fs::write(abi.join("libjava.so"), b"java").unwrap();
+        std::fs::write(abi.join("jvm.cfg"), b"-server KNOWN").unwrap();
+        normalize_android_jre_layout(&root);
+        assert_eq!(std::fs::read(lib.join("libjli.so")).unwrap(), b"jli");
+        assert_eq!(std::fs::read(lib.join("server/libjvm.so")).unwrap(), b"jvm");
+        assert_eq!(std::fs::read(lib.join("libjava.so")).unwrap(), b"java");
+        assert_eq!(
+            std::fs::read(lib.join("jvm.cfg")).unwrap(),
+            b"-server KNOWN"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn android_jre_layout_walks_nested_download_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "qomicex-android-jre-nested-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let home = root.join("qomicex/8/android-arm64");
+        let lib = home.join("lib");
+        let abi = lib.join("aarch64");
+        std::fs::create_dir_all(abi.join("jli")).unwrap();
+        std::fs::create_dir_all(abi.join("server")).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(abi.join("jli/libjli.so"), b"jli").unwrap();
+        std::fs::write(abi.join("server/libjvm.so"), b"jvm").unwrap();
+        std::fs::write(home.join("bin/java"), b"#!/bin/sh\n").unwrap();
+        normalize_android_jre_layout(&home);
+        assert!(lib.join("libjli.so").is_file());
+        assert!(lib.join("server/libjvm.so").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn publish_file_does_not_overwrite_existing_target() {
+        let root = std::env::temp_dir().join(format!("qomicex-publish-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.so");
+        let target = root.join("target.so");
+        std::fs::write(&source, b"new").unwrap();
+        std::fs::write(&target, b"old").unwrap();
+        publish_file(&source, &target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files must be cleaned up");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn java_major_is_read_from_release_file() {
