@@ -72,7 +72,7 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 
 - Kotlin `object`，17 个方法全部 `@JvmStatic external`（Kotlin `object` 的普通 `external fun` 会带实例接收者，`RegisterNatives` 签名必须与静态方法一致）：
   `setupBridgeWindow` / `releaseBridgeWindow`、`sendKey` / `sendChar` / `sendCursorPos` / `sendCursorEnter` / `sendMouseButton` / `sendScroll` / `sendScreenSize`、`setGrabbing` / `setWindowAttrib`、`getContentScale` / `getClipboard` / `setClipboard`、`setGamepadButton` / `setGamepadAxis` / `resetGamepad`。
-- 加载方式：库不在 APK 的 `nativeLibraryDir`，而在应用数据根目录 `<ApplicationInfo.dataDir>/exec/libpojavexec.so`；`ExecBridge.install(appDataDir)` 用绝对路径 `System.load`。`QomicexApplication.onCreate` 在主进程与 `:game` 进程都尝试提前加载：首次安装时库尚未下载，主进程这次加载会失败且当前**不会**在下载完成后自动重试；主进程路径不实际消费 `ExecBridge`，真正绑定发生在 `:game` 进程（它在后端 `ensure_installed` 与 natives 链接完成之后才启动），因此 JVM 启动前 ART 侧 JNI 绑定已就绪。若后续主进程需要调用 `ExecBridge`，必须在下载完成后补一次显式 `ExecBridge.install` 重试。
+- 加载方式：库不在 APK 的 `nativeLibraryDir`，而在应用数据根目录 `<ApplicationInfo.dataDir>/exec/libpojavexec.so`；`ExecBridge.install(appDataDir)` 用绝对路径 `System.load`。`QomicexApplication.onCreate` 在主进程与 `:game` 进程都尝试提前加载：首次安装时库尚未下载，主进程这次加载会失败且当前**不会**在下载完成后自动重试；主进程路径不实际消费 `ExecBridge`，真正绑定发生在 `:game` 进程（它在后端 `ensure_installed` 完成后才启动），因此 JVM 启动前 ART 侧 JNI 绑定已就绪。若后续主进程需要调用 `ExecBridge`，必须在下载完成后补一次显式 `ExecBridge.install` 重试。
 - 线程与队列：`send*` 任意线程可调用，只入固定 8000 槽队列，渲染线程 `glfwPollEvents`（`pojavPumpEvents`）消费；满队列丢弃并累计计数；`setupBridgeWindow`/`releaseBridgeWindow` 在 UI 线程调用且必须早于 `glfwInit`；`getContentScale`/`getClipboard`/`setClipboard` 可能在渲染线程调用，`libpojavexec.so` 用缓存 `JavaVM*` 做 `AttachCurrentThread`。
 - 可选回调：`ExecBridge.onGrabStateChanged(grabbing)`、`onDirectInputEnable()` 存在时被调用，缺失则静默跳过；启动器据此切换触摸的绝对/相对鼠标模式。`ExecBridge.accessAndroidClipboard(action, copy)` 为可选 helper，C 侧优先调用，否则回退到 `ActivityThread.currentApplication()` + `ClipboardManager` 反射。
 - 手柄状态：`libpojavexec.so` 维护一份 `GLFWgamepadstate`（15 个按钮 + 6 个轴），`setGamepadButton`/`setGamepadAxis` 写对应下标、`resetGamepad` 清零；Android `KEYCODE_BUTTON_*` / `AXIS_*` 到 GLFW 索引的映射由启动器 Kotlin 层负责。
@@ -84,7 +84,7 @@ GL4ES 还需注册 `set_getmainfbsize`，否则窗口尺寸查询失效。
 - 产物由 Qomicex.Libraries 的 `workflow/build-pojavexec.sh` 按 ABI 构建，经 Release `pojavexec-<version>` 与索引 `pojavexec/index.json` 分发；启动器从 `/api/pojavexec?os=android&arch=<arch>` 读取清单，按当前 ABI 选择资产。
 - 下载由后端 `services/pojavexec.rs` 完成：复用已有文件时会校验清单声明的大小与 SHA1；新下载文件流式校验 SHA1（当前不在下载路径重复校验清单大小），先写入 `.tmp` 临时目录；安装时若目标已存在会先删除旧文件再 `rename` 新文件，两步之间目标文件短暂不存在，且 `rename` 失败不会恢复旧文件（不是原子替换）；失败返回含期望/实际 SHA1 的可读错误。渲染器目录 `renderers.rs` 采用同样的“已有文件校验大小、新下载校验 SHA1、先删旧目录再 rename”流程。
 - 启动前 `endpoints/instance.rs` 先 `ensure_installed`，失败清进度并返回 `POJAVEXEC_UNAVAILABLE`，不进入 JVM。
-- 游戏 JVM 内 GLFW 替身会调用 `System.loadLibrary("pojavexec")`。为避免在 Android 上对同一 `.so` 的绝对路径加载与 soname 加载产生第二份动态库实例（bionic 的 JVM/native 状态会分叉，`runtimeJavaVMPtr` 永远为空），启动前由 `pojavexec::link_into_natives` 把 `<QOMICEX_HOME>/exec/libpojavexec.so` 符号链接到实例 `versions/<versionDirName>/<versionDirName>-natives/libpojavexec.so`，让 JVM 经 `java.library.path` 加载时命中同一文件、复用 ART 已加载的库。
+- 游戏 JVM 内 GLFW 替身会调用 `System.loadLibrary("pojavexec")`。为避免在 Android 上对同一 `.so` 的绝对路径加载与 soname 加载产生第二份动态库实例（bionic 的 JVM/native 状态会分叉，`runtimeJavaVMPtr` 永远为空），`GameService` 在启动 JVM 前把 `<ApplicationInfo.dataDir>/exec` 追加到最后一个 `-Djava.library.path=` 参数，使 `System.loadLibrary("pojavexec")` 直接命中 `ExecBridge.install` 已用绝对路径加载的同一文件。不能在 gameDir 的 natives 目录创建符号链接：Android 公有存储（FUSE）拒绝 `symlink`，会导致公有游戏目录无法启动；复制 `.so` 则会引入第二份实例。另有公有游戏目录时，`GameService` 先把其中的 natives 复制到 `<ApplicationInfo.dataDir>/natives` 并改写 `java.library.path` 及相关 `-D` 目录参数，绕过 Android 链接器 `classloader-namespace` 无法访问共享存储的限制。
 - 桌面平台不请求清单、不下载，`ensure_installed` 返回 `Ok(None)`/空列表。
 
 ### 渲染器预载与运行环境
@@ -168,8 +168,8 @@ Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥�
 ## 影响
 
 - `Qomicex.Platform`：新增 EGL 桥与窗口层 FFI；`jvm_launch.rs` 按 `-Dqomicex.renderer=` 派生渲染器 env、启动前预载渲染器库、按 `plan.cwd` 切实例目录，并把 `LD_LIBRARY_PATH` 组装扩展到渲染器目录；`plan.rs` 不变（`renderer_library` 保持占位）
-- 主仓后端：启动时先确保 `libpojavexec.so` 安装并链接到实例 natives，再按所选渲染器拼 `JavaOptions.extra_jvm_args`、`extra_libraries` 与 `remove_libraries`（均为 core 既有字段，不改 core）；新增 `/api/pojavexec`、`/api/pojavexec/status` 与兼容库 x64/`classifierKeep` 展开
-- 主仓 Android：`src-tauri/gen/android` 的 `MainActivity` 增加全屏 `SurfaceView` 覆盖层并在游戏运行时显示；`IGameService` 增加 `setSurface` / `surfaceChanged` / `surfaceDestroyed` 及输入转发方法；`GameService` 转发到平台 EGL 桥与 `ExecBridge`；新增 `com.qomicex.platform.ExecBridge` 契约与 `QomicexApplication` 双进程预加载；渲染器选择 UI 与缺失提示
+- 主仓后端：启动时先确保 `libpojavexec.so` 安装到 `{BaseDir}/exec`，再按所选渲染器拼 `JavaOptions.extra_jvm_args`、`extra_libraries` 与 `remove_libraries`（均为 core 既有字段，不改 core）；新增 `/api/pojavexec`、`/api/pojavexec/status` 与兼容库 x64/`classifierKeep` 展开
+- 主仓 Android：`src-tauri/gen/android` 的 `MainActivity` 增加全屏 `SurfaceView` 覆盖层并在游戏运行时显示；`IGameService` 增加 `setSurface` / `surfaceChanged` / `surfaceDestroyed` 及输入转发方法；`GameService` 转发到平台 EGL 桥与 `ExecBridge`，并把私有 `exec` 目录追加到 `java.library.path`、把公有游戏目录 natives 暂存到私有目录；新增 `com.qomicex.platform.ExecBridge` 契约与 `QomicexApplication` 双进程预加载；渲染器选择 UI 与缺失提示；release R8 保留 `com.qomicex.platform.PlatformBridge` 的静态 JNI 方法及 native 方法声明，避免 `startJvm` 被裁剪后 JNI 抛 `NoSuchMethodError`
 - APK 体积：渲染器 `.so`（NG-GL4ES 约 10MB，按 abi 分别计）与 `libpojavexec.so` 均不随 APK 分发，改为按 ABI 在线下载并校验
 - 桌面：无行为变化，`renderer_library` 仍为 `None`，构建产物不新增 `.so`
 
@@ -177,7 +177,7 @@ Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥�
 
 - 新增 `services/lwjgl.rs` 与 `/api/lwjgl/status`、`/api/lwjgl/download`：按当前平台（Android / Linux arm64·loongarch64 / FreeBSD 等）预下载 `legacy`、`3.3.3`、`3.4.1`、`3.4.3` 四桶 LWJGL 兼容库到启动器数据目录 `{BaseDir}/QML/Runtime/lwjgl`，与 Java 下载的 `QML/Runtime/Java` 同级。
 - 普通启动与联机建房前，`materialize_into_game_dir` 按当前实例 `adaptation.libraries` 把缓存复制到 `{gameDir}/libraries`；缓存缺失时继续走既有缺失检查与网络补全，不改变启动兜底。
-- 新增 `POST /api/pojavexec/download`；`libpojavexec.so` 仍固定落盘 `{BaseDir}/exec/libpojavexec.so`，启动时由既有 `link_into_natives` 软链到实例 natives。
+- 新增 `POST /api/pojavexec/download`；`libpojavexec.so` 仍固定落盘 `{BaseDir}/exec/libpojavexec.so`，启动时由 `GameService` 把 `<ApplicationInfo.dataDir>/exec` 追加到 JVM 的 `java.library.path`，不再向 gameDir natives 创建符号链接。
 - Android 初始化向导新增 LWJGL 与 POJAVEXEC 项及一键下载；FreeBSD 等桌面平台初始化页按 `/api/lwjgl/status.supported` 展示可选 LWJGL 下载，不阻断跳过。
 
 ## 风险与未决
@@ -192,7 +192,7 @@ Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥�
 ## 验收
 
 1. arm64 真机启动 Minecraft 1.20.1 进入主菜单，附截图；日志含 LWJGL 版本行与 OpenGL 版本行
-2. 网络与清单可用时移除渲染器 `.so` 或 `libpojavexec.so` 后启动：启动前自动重新下载、校验并链接，然后正常进入 JVM；网络/清单不可用或下载、SHA1 校验失败时：进程不启动且返回可读错误（`RENDERER_UNAVAILABLE` / `POJAVEXEC_UNAVAILABLE`）
+2. 网络与清单可用时移除渲染器 `.so` 或 `libpojavexec.so` 后启动：启动前自动重新下载、校验并加入库路径，然后正常进入 JVM；网络/清单不可用或下载、SHA1 校验失败时：进程不启动且返回可读错误（`RENDERER_UNAVAILABLE` / `POJAVEXEC_UNAVAILABLE`）
 3. 桌面构建产物无新增 `.so`，非 Android 目标的 `extra_jvm_args` 不含渲染器参数、`renderer_library` 仍为 `None`
 4. x86_64 模拟器端到端冒烟：Minecraft 1.20.1 进入主菜单，触摸点击可进入创建新世界界面；启动日志可见渲染器预载与 `LogGate` pid=0 日志
 
@@ -221,3 +221,4 @@ Zink 的落地与设备白名单、渲染器运行期切换。窗口/输入桥�
 | 2026-12-16 | v1.10 | 按 PR #565 评审修正：渲染器安装按目标目录串行化、建房渲染器准备移入后台任务、独立配置读写规范化与显式清空标记、`maxFps` 原子替换写入 | AI Agent |
 | 2026-12-17 | v1.11 | 补充初始化资源预下载：LWJGL 四桶缓存到 `QML/Runtime/lwjgl`、启动复制到 gameDir/libraries，POJAVEXEC 下载端点与 Android/桌面向导行为 | AI Agent |
 | 2026-12-17 | v1.12 | 补充 MobileGlues 插件渲染器发现（包名白名单 + 官方签名 SHA-256）与启动 env/UI 接入 | AI Agent |
+| 2026-12-19 | v1.13 | 修复 Android 启动：release R8 保留 `PlatformBridge` JNI 静态方法与 native 方法；`libpojavexec.so` 不再符号链接到实例 natives，改由 `GameService` 把私有 exec 目录追加到 `java.library.path` 并暂存公有目录 natives，兼容公有游戏目录 FUSE | AI Agent |
