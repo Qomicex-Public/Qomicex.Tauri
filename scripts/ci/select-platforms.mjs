@@ -77,10 +77,10 @@ function linux(id, arch) {
     bundles: linuxBundles,
     artifact: `qomicex-launcher-linux-${arch}`,
     artifact_paths: [
-      `${appRelease}/bundle/**/*.AppImage`,
-      `${appRelease}/bundle/**/*.AppImage.sig`,
-      `${appRelease}/bundle/**/*.deb`,
-      `${appRelease}/bundle/**/*.rpm`,
+      `${appRelease}/bundle/appimage/*.AppImage`,
+      `${appRelease}/bundle/appimage/*.AppImage.sig`,
+      `${appRelease}/bundle/deb/*.deb`,
+      `${appRelease}/bundle/rpm/*.rpm`,
     ].join('\n'),
   })
 }
