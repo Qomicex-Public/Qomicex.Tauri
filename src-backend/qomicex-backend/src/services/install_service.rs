@@ -13,7 +13,7 @@
 //! 下载统一走 `DownloadManager`（pause/resume/cancel 由事件循环协作），
 //! 与源 `DownloadSession` 的语义对齐。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -218,7 +218,7 @@ pub async fn run_install_pipeline(
 
     check_cancel(handle)?;
     handle.set_status(InstallStatus::Downloading);
-    handle.set_stage("fetching-json");
+    handle.set_branch_stage("fetch-json", "fetching-json");
     handle.mark_step("fetch-json", "active");
 
     // === Phase 1: 版本清单 + 原始版本 JSON ===
@@ -241,6 +241,7 @@ pub async fn run_install_pipeline(
         .await
         .map_err(|e| format!("读取版本 JSON 失败: {e}"))?;
     handle.mark_step("fetch-json", "done");
+    handle.clear_branch("fetch-json");
 
     // === 修正版本 JSON 的 id 与版本目录一致 ===
     let mut node: Value =
@@ -273,7 +274,7 @@ pub async fn run_install_pipeline(
     // 扫描只做本地文件存在性检查，不占下载带宽；放在 installer 下载之前也不会
     // 拖慢整体（下载才是耗时大头）。
     handle.mark_step("game-files", "active");
-    handle.set_stage("scanning-base");
+    handle.set_branch_stage("game-files", "scanning-base");
     check_cancel(handle)?;
     let base_miss: Vec<MissFileInfo> = install_core
         .locator()
@@ -309,8 +310,9 @@ pub async fn run_install_pipeline(
     let branch_installer = async move {
         let mut installer_path: Option<PathBuf> = None;
         if is_forge_like {
+            let _installer_branch = h_a.branch_guard("installer");
             h_a.mark_step("installer", "active");
-            h_a.set_stage("downloading-installer");
+            h_a.set_branch_stage("installer", "downloading-installer");
 
             let loader_type = if is_forge {
                 ModLoaderType::Forge
@@ -441,9 +443,10 @@ pub async fn run_install_pipeline(
             installer_path = Some(path);
         }
         if has_loader_phase {
+            let _loader_libs_branch = h_a.branch_guard("loader-libs");
             check_cancel(&h_a)?;
             h_a.mark_step("loader-libs", "active");
-            h_a.set_stage("scanning-loader-libs");
+            h_a.set_branch_stage("loader-libs", "scanning-loader-libs");
             let miss_libs = get_miss_loader_libraries(
                 loader_a.as_deref().unwrap_or(""),
                 lv_a.as_deref().unwrap_or(""),
@@ -458,7 +461,7 @@ pub async fn run_install_pipeline(
             let miss_libs = retain_unclaimed_libraries(miss_libs, &root_a, &base_keys_a);
 
             if !miss_libs.is_empty() {
-                h_a.set_stage("downloading-loader-libs");
+                h_a.set_branch_stage("loader-libs", "downloading-loader-libs");
                 let files: Vec<_> = miss_libs
                     .iter()
                     .map(|f| {
@@ -486,9 +489,10 @@ pub async fn run_install_pipeline(
     let vdn_b = version_dir_name.clone();
     let json_b = json_content.clone();
     let branch_base = async move {
+        let _game_files_branch = h_b.branch_guard("game-files");
         check_cancel(&h_b)?;
         if !base_miss.is_empty() {
-            h_b.set_stage("downloading-base");
+            h_b.set_branch_stage("game-files", "downloading-base");
             let files: Vec<_> = base_miss
                 .iter()
                 .map(|f| {
@@ -537,8 +541,9 @@ pub async fn run_install_pipeline(
         if addons_c.is_empty() {
             return Ok(());
         }
+        let _addons_branch = h_c.branch_guard("download-addons");
         h_c.mark_step("download-addons", "active");
-        h_c.set_stage("downloading-addons");
+        h_c.set_branch_stage("download-addons", "downloading-addons");
         let (all_additional_files, failed_addons) =
             resolve_addons(&core_addons, &addons_c, &gv_c, download_source_id).await;
 
@@ -567,7 +572,7 @@ pub async fn run_install_pipeline(
         }
 
         if !all_additional_files.is_empty() {
-            h_c.set_stage("downloading-additional-files");
+            h_c.set_branch_stage("download-addons", "downloading-additional-files");
             let content_root = addons_root(&root_c, &vdn_c, version_isolation);
             let files: Vec<_> = all_additional_files
                 .iter()
@@ -1853,6 +1858,126 @@ const DOWNLOAD_BATCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// 冷启动宽容超时：从调用到第一个事件到达的最长容忍时间。
 /// 覆盖 semaphore 等待（全局并发上限）+ probe 重试 + 首文件 TCP 建连。
 const COLD_START_TIMEOUT: Duration = Duration::from_secs(180);
+/// 纯排队兜底超时：所有未完成任务都在 Queued 时不计入 stall，只防派发器真死。
+const QUEUE_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Copy)]
+struct BatchTimeouts {
+    stall: Duration,
+    cold_start: Duration,
+    queue_wait: Duration,
+}
+
+impl BatchTimeouts {
+    const PRODUCTION: Self = Self {
+        stall: DOWNLOAD_BATCH_TIMEOUT,
+        cold_start: COLD_START_TIMEOUT,
+        queue_wait: QUEUE_WAIT_TIMEOUT,
+    };
+}
+
+/// 批次看门狗健康状态：区分真实活动、纯排队与冷启动。
+struct BatchHealth {
+    last_activity: Instant,
+    started: bool,
+    queued_only_since: Option<Instant>,
+    states: HashMap<u64, TaskState>,
+    all_pending_queued: bool,
+    pending_unfinished: usize,
+    pending_queued: usize,
+}
+
+impl BatchHealth {
+    fn new(ids: &[u64], now: Instant) -> Self {
+        let states = ids.iter().map(|id| (*id, TaskState::Queued)).collect();
+        Self {
+            last_activity: now,
+            started: false,
+            queued_only_since: None,
+            states,
+            all_pending_queued: !ids.is_empty(),
+            pending_unfinished: ids.len(),
+            pending_queued: ids.len(),
+        }
+    }
+
+    fn observe_state(&mut self, id: u64, state: TaskState, now: Instant) {
+        self.states.insert(id, state);
+        match state {
+            // 入队/暂停不是进展：不能把 120s stall 计时器提前武装。
+            TaskState::Queued | TaskState::Paused => {}
+            TaskState::Downloading
+            | TaskState::Completed
+            | TaskState::Failed
+            | TaskState::Cancelled => {
+                self.started = true;
+                self.last_activity = now;
+                self.all_pending_queued = false;
+                self.queued_only_since = None;
+            }
+        }
+    }
+
+    fn record_retry_activity(&mut self, id: u64, now: Instant, done_ids: &HashSet<u64>) {
+        self.states.insert(id, TaskState::Queued);
+        self.started = true;
+        self.last_activity = now;
+        self.queued_only_since = None;
+        self.refresh_pending(done_ids);
+    }
+
+    fn refresh_pending(&mut self, done_ids: &HashSet<u64>) {
+        let mut unfinished = 0usize;
+        let mut queued = 0usize;
+        for (id, state) in &self.states {
+            if done_ids.contains(id) {
+                continue;
+            }
+            unfinished += 1;
+            if *state == TaskState::Queued {
+                queued += 1;
+            }
+        }
+        self.pending_unfinished = unfinished;
+        self.pending_queued = queued;
+        self.all_pending_queued = unfinished > 0 && queued == unfinished;
+        if !self.all_pending_queued {
+            self.queued_only_since = None;
+        }
+    }
+
+    fn apply_poll(&mut self, outcome: PollOutcome, now: Instant) {
+        if outcome.active {
+            self.started = true;
+            self.last_activity = now;
+            self.queued_only_since = None;
+        }
+        self.pending_unfinished = outcome.pending_unfinished;
+        self.pending_queued = outcome.pending_queued;
+        self.all_pending_queued =
+            outcome.pending_unfinished > 0 && outcome.pending_queued == outcome.pending_unfinished;
+        if !self.all_pending_queued {
+            self.queued_only_since = None;
+        }
+    }
+
+    /// 纯排队返回排队时长并持续滚动 last_activity；非纯排队返回 None。
+    fn queue_elapsed(&mut self, now: Instant) -> Option<Duration> {
+        if self.all_pending_queued && self.pending_unfinished > 0 {
+            self.last_activity = now;
+            let since = *self.queued_only_since.get_or_insert(now);
+            Some(now.saturating_duration_since(since))
+        } else {
+            None
+        }
+    }
+}
+
+struct PollOutcome {
+    active: bool,
+    pending_unfinished: usize,
+    pending_queued: usize,
+}
 
 /// 批次是否已停滞：只做 duration 比较，不构造「过去的 Instant」。
 ///
@@ -1921,7 +2046,26 @@ pub(crate) async fn download_batch_with_mirrors(
     mgr: &DownloadManager,
     files: Vec<DownloadTarget>,
     step_id: Option<&str>,
+    extra_by_url: std::collections::HashMap<String, Vec<String>>,
+) -> Result<(), String> {
+    download_batch_with_mirrors_config(
+        handle,
+        mgr,
+        files,
+        step_id,
+        extra_by_url,
+        BatchTimeouts::PRODUCTION,
+    )
+    .await
+}
+
+async fn download_batch_with_mirrors_config(
+    handle: &InstallHandle,
+    mgr: &DownloadManager,
+    files: Vec<DownloadTarget>,
+    step_id: Option<&str>,
     mut extra_by_url: std::collections::HashMap<String, Vec<String>>,
+    timeouts: BatchTimeouts,
 ) -> Result<(), String> {
     if files.is_empty() {
         if let Some(sid) = step_id {
@@ -2102,6 +2246,7 @@ pub(crate) async fn download_batch_with_mirrors(
         total,
         mirrors_attached = attached_urls,
         plan = %plan.vanity_debug(),
+        step_id = ?step_id,
         "download_batch 开始"
     );
     if ids.is_empty() {
@@ -2114,6 +2259,10 @@ pub(crate) async fn download_batch_with_mirrors(
         return Ok(());
     }
     let id_set: HashSet<u64> = ids.iter().copied().collect();
+    // 批次自有分支由这里持有并在所有退出路径清理；已有外层守卫的分支（如
+    // download-files）不重复接管。
+    let branch = step_id.unwrap_or("default");
+    let _batch_branch = handle.ensure_branch_guard(branch);
     let mut done_ids: HashSet<u64> = HashSet::new();
     let mut failed: Option<String> = None;
     let mut failed_count: usize = 0;
@@ -2128,25 +2277,20 @@ pub(crate) async fn download_batch_with_mirrors(
     // 「正在重下」这一真实活动（见事件处理处注释）。
     let mut prog_raw: HashMap<u64, u64> = HashMap::new();
     let mut file_name: HashMap<u64, String> = HashMap::new();
-    let mut task_speed: HashMap<u64, u64> = HashMap::new();
+    // (最近一次 speed_bps, 最近更新时刻)：只用于选择 current_file，展示速度用聚合窗口。
+    let mut task_speed: HashMap<u64, (u64, Instant)> = HashMap::new();
+    let mut speed_window = SpeedWindow::default();
+    // 每任务上一次记录的原始下载计数：用于逐任务算新增传输量（重试清零后从 0 重新累计，仍计入重传字节）。
+    let mut speed_last_raw: HashMap<u64, u64> = HashMap::new();
     for (&id, name) in ids.iter().zip(file_names.iter()) {
         file_name.insert(id, name.clone());
     }
     let mut paused_now = false;
-    // Cold-start: no events from the downloader yet. The downloader needs
-    // time for semaphore scheduling, URL probing (HEAD + Range GET), and
-    // CurseForge CDN redirect resolution before the first Progress event
-    // arrives. Use a generous timeout here so a batch of small loader lib
-    // files doesn't time out while the first few are still being probed.
-    //
-    // Once any event arrives we flip `started` to true and switch to the
-    // shorter stall timeout, catching genuinely stuck downloads without
-    // penalizing cold start.
-    // 最近一次活动时刻。停顿判定只做 duration 比较（`now - last_activity`）：
-    // `Instant` 在 Linux 上允许负值、在 Windows 上相减会 panic，用「超时前一刻」
-    // 的 Instant 表示起点不可移植（#497）。
-    let mut last_activity = Instant::now();
-    let mut started = false;
+    // 冷启动（尚未出现 Downloading/Progress）给 COLD_START_TIMEOUT；纯排队
+    // （所有未完成任务都在 Queued）不计 stall，只走 QUEUE_WAIT_TIMEOUT 兜底。
+    // 最近一次活动时刻与排队/冷启动状态机。停顿判定只做 duration 比较：
+    // `Instant` 在 Linux 上允许负值、在 Windows 上相减会 panic（#497）。
+    let mut health = BatchHealth::new(&ids, Instant::now());
     // 上一次对账时间：主循环里按 1s 节流，与事件到达与否无关。
     let mut last_poll = Instant::now();
     // 批次进度累加器：吸收「分母随新任务增长」与「分子被重试清零」两处回退，
@@ -2173,72 +2317,88 @@ pub(crate) async fn download_batch_with_mirrors(
         }
         // 暂停期间挂起 stall 看门狗：暂停的任务不发事件，继续按“卡死”计时会误杀
         if paused_now {
-            last_activity = Instant::now();
+            let now = Instant::now();
+            health.last_activity = now;
+            if health.all_pending_queued {
+                health.queued_only_since = Some(now);
+            }
         }
 
-        let stall_limit = if started {
-            DOWNLOAD_BATCH_TIMEOUT
+        let now = Instant::now();
+        if let Some(elapsed) = health.queue_elapsed(now) {
+            if elapsed > timeouts.queue_wait {
+                let (counts, last_error_sample) =
+                    collect_batch_diagnostics(mgr, &ids, &done_ids, &file_name, &file_url).await;
+                let pending = ids.len() as u64 - done_ids.len() as u64;
+                tracing::warn!(
+                    done = done_ids.len() as u64 + pre_done,
+                    total,
+                    pending,
+                    states = ?counts,
+                    last_error = ?last_error_sample,
+                    timeout_s = timeouts.queue_wait.as_secs(),
+                    step_id = ?step_id,
+                    "下载批次排队超时"
+                );
+                for id in &ids {
+                    let _ = mgr.cancel(*id).await;
+                }
+                let timeout_msg = format!(
+                    "下载排队超时：{}s 内未获得执行名额，{} 个文件未完成（状态 {:?}）",
+                    timeouts.queue_wait.as_secs(),
+                    pending,
+                    counts
+                );
+                return Err(match last_error_sample {
+                    Some(e) => format!("{timeout_msg}；最近错误: {e}"),
+                    None => timeout_msg,
+                });
+            }
         } else {
-            COLD_START_TIMEOUT
-        };
-        if batch_stalled(Instant::now(), last_activity, stall_limit) {
-            // 超时前一并记录各任务状态分布与最近失败原因：只报"超时"没法区分
-            // 「全在排队」「全部卡在探测」「段重试耗尽」，线上只能靠它定位。
-            let mut counts: std::collections::BTreeMap<String, usize> =
-                std::collections::BTreeMap::new();
-            let mut last_error_sample: Option<String> = None;
-            for id in &ids {
-                if done_ids.contains(id) {
-                    continue;
+            let stall_limit = if health.started {
+                timeouts.stall
+            } else {
+                timeouts.cold_start
+            };
+            if batch_stalled(now, health.last_activity, stall_limit) {
+                // 超时前一并记录各任务状态分布与最近失败原因：只报"超时"没法区分
+                // 「全部卡在探测」「段重试耗尽」，线上只能靠它定位。
+                let (counts, last_error_sample) =
+                    collect_batch_diagnostics(mgr, &ids, &done_ids, &file_name, &file_url).await;
+                let pending = ids.len() as u64 - done_ids.len() as u64;
+                tracing::warn!(
+                    done = done_ids.len() as u64 + pre_done,
+                    total,
+                    pending,
+                    states = ?counts,
+                    last_error = ?last_error_sample,
+                    timeout_s = stall_limit.as_secs(),
+                    step_id = ?step_id,
+                    "下载批次无进展，判定超时"
+                );
+                for id in &ids {
+                    let _ = mgr.cancel(*id).await;
                 }
-                let key = match mgr.state(*id).await {
-                    Ok(state) => format!("{state:?}"),
-                    Err(_) => "gone".to_string(),
-                };
-                *counts.entry(key).or_default() += 1;
-                if last_error_sample.is_none() {
-                    if let Some(e) = mgr.last_error(*id).await {
-                        let name = file_name
-                            .get(id)
-                            .cloned()
-                            .unwrap_or_else(|| format!("#{id}"));
-                        let url = file_url.get(id).cloned().unwrap_or_default();
-                        last_error_sample = Some(format!("{name}（url={url}）: {e}"));
-                    }
-                }
+                // 已记录到具体失败原因时优先返回真因（Failed 事件可能已被广播竞态吞掉，
+                // 因此这里从 `failed` 读取而不是直接丢弃）；看门狗只在无失败但卡死时兜底。
+                let timeout_msg = format!(
+                    "下载超时：{}s 内无进展，{} 个文件未完成（状态 {:?}）",
+                    stall_limit.as_secs(),
+                    pending,
+                    counts
+                );
+                return Err(failed
+                    .clone()
+                    .or_else(|| last_error_sample.map(|e| format!("{timeout_msg}；最近错误: {e}")))
+                    .unwrap_or(timeout_msg));
             }
-            let pending = ids.len() as u64 - done_ids.len() as u64;
-            tracing::warn!(
-                done = done_ids.len() as u64 + pre_done,
-                total,
-                pending,
-                states = ?counts,
-                last_error = ?last_error_sample,
-                timeout_s = stall_limit.as_secs(),
-                "下载批次无进展，判定超时"
-            );
-            for id in &ids {
-                let _ = mgr.cancel(*id).await;
-            }
-            // 已记录到具体失败原因时优先返回真因（Failed 事件可能已被广播竞态吞掉，
-            // 因此这里从 `failed` 读取而不是直接丢弃）；看门狗只在无失败但卡死时兜底。
-            let timeout_msg = format!(
-                "下载超时：{}s 内无进展，{} 个文件未完成（状态 {:?}）",
-                stall_limit.as_secs(),
-                pending,
-                counts
-            );
-            return Err(failed
-                .clone()
-                .or_else(|| last_error_sample.map(|e| format!("{timeout_msg}；最近错误: {e}")))
-                .unwrap_or(timeout_msg));
         }
 
         tokio::select! {
             ev = rx.recv() => match ev {
                 Ok(DownloadEvent::Progress { id, downloaded, total: t, speed_bps, .. })
                     if id_set.contains(&id) => {
-                        started = true;
+                        health.started = true;
                         // 活跃判定用**原始上报值**，与展示用的高水位分开：
                         // 下载器流式路径重试时会把 downloaded 打回 0 再涨回来
                         // （engine.rs::run_streamed 重试前 stats.downloaded.store(0)）。
@@ -2248,7 +2408,8 @@ pub(crate) async fn download_batch_with_mirrors(
                         // 只要字节数发生变化就说明在传数据，必须续命。
                         let prev_raw = prog_raw.entry(id).or_insert(downloaded);
                         if *prev_raw != downloaded {
-                            last_activity = Instant::now();
+                            health.last_activity = Instant::now();
+                            health.queued_only_since = None;
                             *prev_raw = downloaded;
                         }
                         // 展示用高水位：只增不减，吸收重试清零（「200/300 跳回 100/300」）。
@@ -2261,14 +2422,14 @@ pub(crate) async fn download_batch_with_mirrors(
                         }
                         e.1 = e.1.max(e.0);
                         if speed_bps > 0 {
-                            task_speed.insert(id, speed_bps);
+                            task_speed.insert(id, (speed_bps, Instant::now()));
                         }
                     }
                 Ok(DownloadEvent::StateChanged { id, state, detail, .. })
                     if id_set.contains(&id) => {
-                        last_activity = Instant::now();
-                        started = true;
+                        let now = Instant::now();
                         let mut retried = false;
+                        let mut effective_state = state;
                         if state == TaskState::Failed {
                             // 广播事件可能落后于轮询：该任务已被 poll_task_states
                             // 重新入队时，这条 Failed 是**过期事件**，按它记失败会把
@@ -2285,18 +2446,20 @@ pub(crate) async fn download_batch_with_mirrors(
                                     )
                                     .await;
                                 }
-                                Ok(_) => {
-                                    last_activity = Instant::now();
-                                    continue;
+                                Ok(actual) => {
+                                    effective_state = actual;
                                 }
                                 // 任务已被移除：没有可对账的对象，按事件记录。
                                 Err(_) => {}
                             }
                         }
-                        if !retried {
+                        if retried {
+                            health.record_retry_activity(id, now, &done_ids);
+                        } else {
+                            health.observe_state(id, effective_state, now);
                             apply_terminal_state(
                                 id,
-                                state,
+                                effective_state,
                                 detail,
                                 &mut done_ids,
                                 &mut prog,
@@ -2329,9 +2492,10 @@ pub(crate) async fn download_batch_with_mirrors(
         // 都能把终态任务计入 done，并用真实字节数续命看门狗。
         if last_poll.elapsed() >= Duration::from_secs(1) {
             last_poll = Instant::now();
-            if poll_task_states(
+            let outcome = poll_task_states(
                 mgr,
                 &id_set,
+                &mut health.states,
                 &mut done_ids,
                 &mut prog,
                 &mut prog_raw,
@@ -2343,11 +2507,8 @@ pub(crate) async fn download_batch_with_mirrors(
                 &mut dest_retries,
                 &mut auto_retries,
             )
-            .await
-            {
-                started = true;
-                last_activity = Instant::now();
-            }
+            .await;
+            health.apply_poll(outcome, Instant::now());
         }
 
         let done = done_ids.len() as u64 + pre_done;
@@ -2358,38 +2519,58 @@ pub(crate) async fn download_batch_with_mirrors(
         // 在途文件的部分完成度已经包含在 `inflight` 里，无需再与历史高水位之外的口径对齐；
         // BatchProgress 仍负责吸收重试清零带来的回退。
         let pct_in = batch_pct.observe(done, total, inflight);
-        // Current file: the active (not-yet-completed) task whose last speed
-        // was highest. If everything is done, clear so the UI shows the final
-        // "completed" state without a stale file name.
+        let now = Instant::now();
+        // 逐任务处理计数回落再汇总新增传输量：单个任务重试清零不会抵消其他任务的新增量，
+        // 重传字节也会计入速度；展示进度仍用 prog 高水位。
+        let mut transferred_delta = 0u64;
+        for (&id, &current) in &prog_raw {
+            let prev = *speed_last_raw.get(&id).unwrap_or(&current);
+            let delta = if current >= prev {
+                current - prev
+            } else {
+                // 重试把计数清零/回落：从 0 重新开始的那部分算作新增传输。
+                current
+            };
+            transferred_delta = transferred_delta.saturating_add(delta);
+            speed_last_raw.insert(id, current);
+        }
+        speed_window.record_delta(now, transferred_delta);
+        let aggregate_speed = if paused_now {
+            0.0
+        } else {
+            speed_window.bps(now)
+        };
+        // Current file: 活跃（未完成、3s 内有更新）且速度最高的任务；全部完成后清空。
+        let recent_cutoff = Duration::from_secs(3);
         let current_file = if done >= total {
             String::new()
         } else {
             task_speed
                 .iter()
-                .filter(|(id, _)| !done_ids.contains(id))
-                .max_by_key(|(_, &spd)| spd)
+                .filter(|(id, (speed, at))| {
+                    !done_ids.contains(id) && *speed > 0 && at.elapsed() <= recent_cutoff
+                })
+                .max_by(|a, b| a.1 .0.cmp(&b.1 .0).then(a.1 .1.cmp(&b.1 .1)))
                 .and_then(|(id, _)| file_name.get(id).cloned())
                 .unwrap_or_default()
         };
-        let current_speed = task_speed.values().max().copied().unwrap_or(0) as f64;
+        let current_file_progress = if done >= total { 0.0 } else { pct_in * 100.0 };
 
         handle.update(|f| {
             f.set_file_batch_done(batch_slot, done as i32);
-            f.current_file = current_file;
-            // 当前批次（文件）的真实下载进度 0-100；批次结束清 0（阶段即将切换）
-            f.current_file_progress = if done >= total { 0.0 } else { pct_in * 100.0 };
             // 字节比例写入本批次对应步骤并重算合成总进度
             let pct = if done >= total { 100.0 } else { pct_in * 100.0 };
             if let Some(sid) = step_id {
                 f.set_step_percent(sid, pct);
             }
-            // 批次冷启动（HEAD/Range 探测期）task_speed 为空：保留上一批次速度，
-            // 避免批次切换瞬间速度掉 0 让 UI 闪回 "—"；有真实事件后照常覆盖。
-            if !task_speed.is_empty() {
-                f.speed = current_speed;
-            }
+            let current_file_for_branch = current_file.clone();
+            let branch_speed = if done >= total { 0.0 } else { aggregate_speed };
+            f.update_branch(branch, |bp| {
+                bp.current_file = current_file_for_branch;
+                bp.current_file_progress = current_file_progress;
+                bp.speed = branch_speed;
+            });
             if paused_now {
-                f.speed = 0.0;
                 f.stage = "paused".to_string();
             }
         });
@@ -2466,6 +2647,72 @@ struct BatchProgress {
     high_water: f64,
 }
 
+/// 批次级聚合吞吐窗口：高水位字节差 / 1s 窗口，带 EWMA 平滑。
+#[derive(Default)]
+struct SpeedWindow {
+    samples: VecDeque<(Instant, u64)>,
+    ema: f64,
+}
+
+impl SpeedWindow {
+    fn record(&mut self, now: Instant, bytes: u64) {
+        if let Some((_, prev)) = self.samples.back() {
+            if bytes < *prev {
+                self.samples.clear();
+                self.ema = 0.0;
+            }
+        }
+        if let Some((at, value)) = self.samples.back_mut() {
+            if now.saturating_duration_since(*at) < Duration::from_millis(100) {
+                *value = bytes;
+                return;
+            }
+        }
+        self.samples.push_back((now, bytes));
+        while self.samples.len() > 2
+            && now.saturating_duration_since(self.samples[0].0) > Duration::from_secs(4)
+        {
+            self.samples.pop_front();
+        }
+    }
+
+    /// 按累计新增传输字节推进窗口（调用方已保证 bytes 单调递增）。
+    fn record_delta(&mut self, now: Instant, delta: u64) {
+        let total = self
+            .samples
+            .back()
+            .map_or(0, |(_, v)| *v)
+            .saturating_add(delta);
+        self.record(now, total);
+    }
+
+    fn bps(&mut self, now: Instant) -> f64 {
+        let Some(&(_, current)) = self.samples.back() else {
+            return 0.0;
+        };
+        let baseline = self
+            .samples
+            .iter()
+            .rev()
+            .find(|(at, _)| now.saturating_duration_since(*at) >= Duration::from_secs(1))
+            .copied();
+        let Some((at, old)) = baseline else {
+            return self.ema;
+        };
+        let dt = now.saturating_duration_since(at).as_secs_f64();
+        if dt <= 0.0 {
+            return self.ema;
+        }
+        let instant = current.saturating_sub(old) as f64 / dt;
+        self.ema = if self.ema <= 0.0 {
+            instant
+        } else {
+            self.ema * 0.7 + instant * 0.3
+        };
+        self.ema
+    }
+}
+
 impl BatchProgress {
     /// 记录一次采样并返回单调化后的百分比（0.0-1.0）。
     fn observe(&mut self, done: u64, total: u64, inflight: f64) -> f64 {
@@ -2507,7 +2754,7 @@ async fn auto_retry_failed(
     reason: Option<&str>,
     dest_retries: &mut HashMap<u64, u32>,
     auto_retries: &mut HashMap<u64, u32>,
-    task_speed: &mut HashMap<u64, u64>,
+    task_speed: &mut HashMap<u64, (u64, Instant)>,
 ) -> bool {
     let Some(reason) = reason else {
         return false;
@@ -2554,7 +2801,7 @@ fn apply_terminal_state(
     detail: Option<String>,
     done_ids: &mut HashSet<u64>,
     prog: &mut HashMap<u64, (u64, u64)>,
-    task_speed: &mut HashMap<u64, u64>,
+    task_speed: &mut HashMap<u64, (u64, Instant)>,
     failed: &mut Option<String>,
     failed_count: &mut usize,
     file_name: &HashMap<u64, String>,
@@ -2614,18 +2861,21 @@ fn apply_terminal_state(
 async fn poll_task_states(
     mgr: &DownloadManager,
     id_set: &HashSet<u64>,
+    states: &mut HashMap<u64, TaskState>,
     done_ids: &mut HashSet<u64>,
     prog: &mut HashMap<u64, (u64, u64)>,
     prog_raw: &mut HashMap<u64, u64>,
-    task_speed: &mut HashMap<u64, u64>,
+    task_speed: &mut HashMap<u64, (u64, Instant)>,
     failed: &mut Option<String>,
     failed_count: &mut usize,
     file_name: &HashMap<u64, String>,
     file_url: &HashMap<u64, String>,
     dest_retries: &mut HashMap<u64, u32>,
     auto_retries: &mut HashMap<u64, u32>,
-) -> bool {
+) -> PollOutcome {
     let mut active = false;
+    let mut pending_unfinished = 0usize;
+    let mut pending_queued = 0usize;
     for &id in id_set {
         if done_ids.contains(&id) {
             continue;
@@ -2646,7 +2896,24 @@ async fn poll_task_states(
             }
             e.1 = e.1.max(e.0);
         }
+        let prev_state = states.get(&id).copied().unwrap_or(TaskState::Queued);
+        let mut latest = prev_state;
+        let mut state_ok = false;
         if let Ok(state) = mgr.state(id).await {
+            state_ok = true;
+            latest = state;
+            states.insert(id, state);
+            if matches!(prev_state, TaskState::Queued | TaskState::Paused)
+                && matches!(
+                    state,
+                    TaskState::Downloading
+                        | TaskState::Completed
+                        | TaskState::Failed
+                        | TaskState::Cancelled
+                )
+            {
+                active = true;
+            }
             if matches!(
                 state,
                 TaskState::Completed | TaskState::Failed | TaskState::Cancelled
@@ -2664,31 +2931,388 @@ async fn poll_task_states(
                     .await
                     {
                         active = true;
-                        continue;
+                        latest = TaskState::Queued;
+                        states.insert(id, TaskState::Queued);
+                    } else {
+                        apply_terminal_state(
+                            id,
+                            state,
+                            detail,
+                            done_ids,
+                            prog,
+                            task_speed,
+                            failed,
+                            failed_count,
+                            file_name,
+                            file_url,
+                        );
+                        active = true;
                     }
+                } else {
+                    apply_terminal_state(
+                        id,
+                        state,
+                        detail,
+                        done_ids,
+                        prog,
+                        task_speed,
+                        failed,
+                        failed_count,
+                        file_name,
+                        file_url,
+                    );
+                    active = true;
                 }
-                apply_terminal_state(
-                    id,
-                    state,
-                    detail,
-                    done_ids,
-                    prog,
-                    task_speed,
-                    failed,
-                    failed_count,
-                    file_name,
-                    file_url,
-                );
-                active = true;
+            }
+        }
+        if !done_ids.contains(&id) {
+            pending_unfinished += 1;
+            if state_ok && latest == TaskState::Queued {
+                pending_queued += 1;
             }
         }
     }
-    active
+    PollOutcome {
+        active,
+        pending_unfinished,
+        pending_queued,
+    }
+}
+
+async fn collect_batch_diagnostics(
+    mgr: &DownloadManager,
+    ids: &[u64],
+    done_ids: &HashSet<u64>,
+    file_name: &HashMap<u64, String>,
+    file_url: &HashMap<u64, String>,
+) -> (std::collections::BTreeMap<String, usize>, Option<String>) {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut last_error_sample: Option<String> = None;
+    for id in ids {
+        if done_ids.contains(id) {
+            continue;
+        }
+        let key = match mgr.state(*id).await {
+            Ok(state) => format!("{state:?}"),
+            Err(_) => "gone".to_string(),
+        };
+        *counts.entry(key).or_default() += 1;
+        if last_error_sample.is_none() {
+            if let Some(e) = mgr.last_error(*id).await {
+                let name = file_name
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("#{id}"));
+                let url = file_url.get(id).cloned().unwrap_or_default();
+                last_error_sample = Some(format!("{name}（url={url}）: {e}"));
+            }
+        }
+    }
+    (counts, last_error_sample)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qomicex_downloader::DownloadOptions;
+
+    #[derive(Clone)]
+    enum TestReply {
+        Static(Vec<u8>),
+        GatedStatic {
+            data: Vec<u8>,
+            gate: Arc<tokio::sync::Notify>,
+        },
+        HoldBody,
+    }
+
+    async fn spawn_test_http(reply: TestReply) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind mock http");
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    match reply {
+                        TestReply::Static(data) => {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes()).await;
+                            let _ = stream.write_all(&data).await;
+                            let _ = stream.flush().await;
+                        }
+                        TestReply::GatedStatic { data, gate } => {
+                            gate.notified().await;
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes()).await;
+                            let _ = stream.write_all(&data).await;
+                            let _ = stream.flush().await;
+                        }
+                        TestReply::HoldBody => {
+                            let _ = stream
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                            let _ = stream.flush().await;
+                            tokio::time::sleep(Duration::from_secs(3600)).await;
+                        }
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}/file"), handle)
+    }
+
+    fn run_batch_in_tracker(
+        mgr: Arc<DownloadManager>,
+        files: Vec<DownloadTarget>,
+        timeouts: BatchTimeouts,
+    ) -> (
+        tokio::sync::oneshot::Receiver<Result<(), String>>,
+        crate::services::install_tracker::InstallTracker,
+    ) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tracker =
+            crate::services::install_tracker::InstallTracker::new(crate::test_support::core());
+        tracker.start(
+            "batch-test".to_string(),
+            "install",
+            move |handle| async move {
+                let result = download_batch_with_mirrors_config(
+                    &handle,
+                    mgr.as_ref(),
+                    files,
+                    Some("test-step"),
+                    HashMap::new(),
+                    timeouts,
+                )
+                .await;
+                let _ = tx.send(result.clone());
+                result
+            },
+        );
+        (rx, tracker)
+    }
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "qmx-install-batch-{tag}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn speed_window_measures_one_second_rate_and_counts_retransmitted_bytes() {
+        let t0 = Instant::now();
+        let mut w = SpeedWindow::default();
+        assert_eq!(w.bps(t0), 0.0, "空样本返回 0");
+
+        w.record_delta(t0, 0);
+        assert_eq!(w.bps(t0 + Duration::from_millis(500)), 0.0);
+        w.record_delta(t0 + Duration::from_secs(1), 1000);
+        let bps = w.bps(t0 + Duration::from_secs(1));
+        assert!((bps - 1000.0).abs() < 1e-6, "1s 窗口速率={bps}");
+
+        // 重试清零后：逐任务增量把重传字节继续累计，EWMA 平滑到 0.7*1000+0.3*500。
+        w.record_delta(t0 + Duration::from_secs(2), 500);
+        let bps = w.bps(t0 + Duration::from_secs(2));
+        assert!((bps - 850.0).abs() < 1e-6, "重传速率={bps}");
+    }
+
+    /// 逐任务增量：A 清零、B 继续增长时，B 的新增量不被 A 的清零掩盖。
+    #[test]
+    fn speed_delta_per_task_does_not_hide_other_task_growth() {
+        let mut last: HashMap<u64, u64> = HashMap::new();
+        let mut delta_for = |raw: &HashMap<u64, u64>| -> u64 {
+            let mut transferred = 0u64;
+            for (&id, &current) in raw {
+                let prev = *last.get(&id).unwrap_or(&current);
+                let delta = if current >= prev {
+                    current - prev
+                } else {
+                    current
+                };
+                transferred = transferred.saturating_add(delta);
+                last.insert(id, current);
+            }
+            transferred
+        };
+        assert_eq!(delta_for(&HashMap::from([(1, 100), (2, 100)])), 0);
+        let delta = delta_for(&HashMap::from([(1, 0), (2, 250)]));
+        assert_eq!(delta, 150, "A 清零不应抵消 B 新增的 150 字节");
+    }
+
+    #[test]
+    fn queued_events_do_not_arm_stall_timer() {
+        let now = Instant::now();
+        let mut health = BatchHealth::new(&[1, 2], now);
+        let later = now + Duration::from_secs(5);
+        health.observe_state(1, TaskState::Queued, later);
+        assert!(!health.started, "Queued 事件不能置 started");
+        assert_eq!(health.last_activity, now, "Queued 事件不能刷新活动时刻");
+        assert!(health.all_pending_queued);
+
+        health.observe_state(2, TaskState::Downloading, later);
+        assert!(health.started);
+        assert_eq!(health.last_activity, later);
+        assert!(!health.all_pending_queued);
+    }
+
+    #[tokio::test]
+    async fn queued_batch_behind_busy_manager_does_not_timeout() {
+        use tokio::sync::Notify;
+        let dir = test_dir("busy");
+        let gate = Arc::new(Notify::new());
+        let (slow_url, slow_handle) = spawn_test_http(TestReply::GatedStatic {
+            data: vec![b'S'; 16],
+            gate: gate.clone(),
+        })
+        .await;
+        let (file_url, file_handle) = spawn_test_http(TestReply::Static(vec![b'B'; 32])).await;
+        let mgr = Arc::new(DownloadManager::new(DownloadOptions::default(), 1));
+        let slow_id = mgr.add(DownloadTask::new(slow_url, dir.join("slow.bin")));
+        for _ in 0..200 {
+            if matches!(mgr.state(slow_id).await, Ok(TaskState::Downloading)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(mgr.state(slow_id).await.unwrap(), TaskState::Downloading);
+
+        let dest = dir.join("batch.bin");
+        let timeouts = BatchTimeouts {
+            stall: Duration::from_millis(100),
+            cold_start: Duration::from_millis(100),
+            queue_wait: Duration::from_secs(3),
+        };
+        let (mut rx, _tracker) = run_batch_in_tracker(
+            mgr.clone(),
+            vec![DownloadTarget::new(file_url, dest.clone())],
+            timeouts,
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut rx)
+                .await
+                .is_err(),
+            "纯排队不应被 stall/冷启动超时误杀"
+        );
+        gate.notify_one();
+        let res = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("名额释放后批次应完成")
+            .expect("result channel closed");
+        assert!(res.is_ok(), "batch should succeed: {res:?}");
+        assert_eq!(std::fs::read(&dest).unwrap(), vec![b'B'; 32]);
+        for _ in 0..200 {
+            if matches!(mgr.state(slow_id).await, Ok(TaskState::Completed)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        mgr.shutdown().await;
+        slow_handle.abort();
+        file_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn started_task_stall_triggers_timeout() {
+        let dir = test_dir("stall");
+        let (url, handle) = spawn_test_http(TestReply::HoldBody).await;
+        let mgr = Arc::new(DownloadManager::new(DownloadOptions::default(), 2));
+        let timeouts = BatchTimeouts {
+            stall: Duration::from_millis(150),
+            cold_start: Duration::from_secs(1),
+            queue_wait: Duration::from_secs(2),
+        };
+        let (rx, _tracker) = run_batch_in_tracker(
+            mgr.clone(),
+            vec![DownloadTarget::new(url, dir.join("stall.bin"))],
+            timeouts,
+        );
+        let res = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("应触发 stall 超时")
+            .expect("result channel closed");
+        let err = res.expect_err("stall 应失败");
+        assert!(err.contains("下载超时"), "err={err}");
+        assert!(err.contains("Downloading"), "err={err}");
+        assert!(!err.contains("排队超时"), "err={err}");
+        mgr.shutdown().await;
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn all_queued_hits_queue_wait_timeout() {
+        use tokio::sync::Notify;
+        let dir = test_dir("queue-timeout");
+        let gate = Arc::new(Notify::new());
+        let (slow_url, slow_handle) = spawn_test_http(TestReply::GatedStatic {
+            data: vec![b'S'; 16],
+            gate: gate.clone(),
+        })
+        .await;
+        let (file_url, file_handle) = spawn_test_http(TestReply::Static(vec![b'Q'; 16])).await;
+        let mgr = Arc::new(DownloadManager::new(DownloadOptions::default(), 1));
+        let slow_id = mgr.add(DownloadTask::new(slow_url, dir.join("slow.bin")));
+        for _ in 0..200 {
+            if matches!(mgr.state(slow_id).await, Ok(TaskState::Downloading)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(mgr.state(slow_id).await.unwrap(), TaskState::Downloading);
+        let timeouts = BatchTimeouts {
+            stall: Duration::from_millis(100),
+            cold_start: Duration::from_millis(100),
+            queue_wait: Duration::from_millis(200),
+        };
+        let (rx, _tracker) = run_batch_in_tracker(
+            mgr.clone(),
+            vec![DownloadTarget::new(file_url, dir.join("queued.bin"))],
+            timeouts,
+        );
+        let res = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("应触发排队超时")
+            .expect("result channel closed");
+        let err = res.expect_err("排队超时应失败");
+        assert!(err.contains("下载排队超时"), "err={err}");
+        assert!(err.contains("Queued"), "err={err}");
+        assert!(!err.contains("无进展"), "err={err}");
+        gate.notify_one();
+        for _ in 0..200 {
+            if matches!(mgr.state(slow_id).await, Ok(TaskState::Completed)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        mgr.shutdown().await;
+        slow_handle.abort();
+        file_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #440 回归：隔离实例的 addons 落在版本目录，非隔离实例落在 gameDir 根。
     /// 前置写错位置时实例会「安装成功但缺 Fabric API」。

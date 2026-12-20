@@ -551,7 +551,7 @@ fn settings_path() -> PathBuf {
 /// CurseForge 版本拉取相关的取值范围。与前端 Settings 页面的 min/max 保持一致。
 pub const CF_FETCH_CONCURRENCY_RANGE: (i32, i32) = (1, 20);
 pub const CF_CACHE_TTL_SECONDS_RANGE: (i32, i32) = (0, 3600);
-/// 「下载超时」（秒）的取值范围：0 = 不设总超时；与前端 Settings 页面 min/max 一致。
+/// 「下载超时」（秒）的取值范围：0 = 回退默认 60s（不关闭下载器看门狗）；与前端 Settings 页面 min/max 一致。
 pub const DOWNLOAD_TIMEOUT_RANGE: (i32, i32) = (0, 120);
 /// issue #133 之前的默认值。该值从未影响任何行为，仅用于识别「用户没动过这一项」。
 const LEGACY_DEFAULT_DOWNLOAD_TIMEOUT: i32 = 15;
@@ -760,10 +760,10 @@ pub fn load_settings() -> SettingsResponse {
                 }
                 normalize_loaded_settings(&mut parsed);
                 migrate_translation_provider(&mut parsed);
-                // issue #133 一次性迁移：download_timeout 在旧版本里**从未被任何代码消费**
-                // （既没驱动前端请求超时，也没传给下载器），磁盘上的 15 只是当年那个同样
+                // issue #133 一次性迁移：download_timeout 在旧版本里当时从未被任何代码消费
+                // （现已接入下载管理器 TTFB/首字节守卫），磁盘上的 15 只是当年那个同样
                 // 没生效的默认值，不是用户的有效选择。提升为新默认值，否则老用户升级后
-                // 仍然踩着「15s 就报请求超时」的老问题。
+                // 仍会沿用旧默认 15s。
                 // 用显式标记而不是「值 == 15 就改」，否则用户日后主动选 15 会被每次启动改回。
                 if parsed.download_timeout_migrated != Some(true) {
                     if parsed.download_timeout == LEGACY_DEFAULT_DOWNLOAD_TIMEOUT {

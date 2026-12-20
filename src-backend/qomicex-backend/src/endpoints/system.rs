@@ -305,30 +305,38 @@ async fn put_settings(
     // 否则省略字段会让显式选择的 mymemory 在下次读取时被改回 index。
     body.translation_provider_migrated = Some(true);
 
-    settings::save_settings(&body)?;
-    state
-        .curseforge_fetch
-        .set_config(body.curseforge_fetch_config());
-    // 下载管理器相关的（HTTP/3 开关 / 下载线程数 / 分片数 / 代理 / 忽略 SSL）任一变化 →
-    // 热替换下载管理器（旧管理器进行中的任务被取消），使新值立即生效。
-    let rebuild_download_manager = {
-        let old = state.settings.read().await;
+    // 保存、比较、内存状态写入与管理器热替换放在同一把写锁内，串行化并发保存：
+    // 否则两个并发 PUT 会按不同顺序写设置与替换管理器，留下「设置 90 / 管理器 30」。
+    let rebuild_download_manager;
+    {
+        let mut settings_guard = state.settings.write().await;
+        let old = settings_guard.clone();
         // 开关从开切到关：立即还原已写入的系统状态（独显偏好 / 游戏模式）。
         if old.launch_hardware_boost.unwrap_or(true) && !body.launch_hardware_boost.unwrap_or(true)
         {
             crate::services::hardware::disable_boost();
         }
-        old.enable_http3.unwrap_or(false) != body.enable_http3.unwrap_or(false)
+        settings::save_settings(&body)?;
+        state
+            .curseforge_fetch
+            .set_config(body.curseforge_fetch_config());
+        // 下载管理器相关的（HTTP/3 开关 / 下载线程数 / 分片数 / 超时 / 代理 / 忽略 SSL）任一变化 →
+        // 热替换下载管理器（旧管理器进行中的任务被取消），使新值立即生效。
+        rebuild_download_manager = old.enable_http3.unwrap_or(false)
+            != body.enable_http3.unwrap_or(false)
             || old.download_threads != body.download_threads
             || old.file_chunk_threads != body.file_chunk_threads
+            || old.download_timeout != body.download_timeout
             || old.proxy_mode != body.proxy_mode
             || old.proxy_host != body.proxy_host
             || old.ignore_ssl_cert.unwrap_or(false) != body.ignore_ssl_cert.unwrap_or(false)
-            || old.http1_parallel != body.http1_parallel
-    };
-    *state.settings.write().await = body.clone();
-    if rebuild_download_manager {
-        state.replace_download_manager(&body);
+            || old.http1_parallel != body.http1_parallel;
+        *settings_guard = body.clone();
+        // 持锁替换：并发保存时最终安装的管理器必须对应最终保存的设置，而不是最后
+        // 写盘但更早拿到旧设置的请求。
+        if rebuild_download_manager {
+            state.replace_download_manager(&body);
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }

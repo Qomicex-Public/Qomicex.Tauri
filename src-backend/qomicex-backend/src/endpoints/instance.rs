@@ -1212,7 +1212,7 @@ async fn launch_instance(
     let tracker = state.launch_tracker.clone();
     let game_log = state.game_log.clone();
     let core = state.core.clone();
-    let download_manager = state.download_manager.load_full();
+    let download_manager = state.download_manager_snapshot().manager.clone();
     let game_dir = instance.game_dir.clone();
     let name = instance.name.clone();
     let game_version = instance.game_version.clone();
@@ -2127,7 +2127,7 @@ fn spawn_repair_task(
     miss_files: Vec<qomicex_core::models::installer::MissFileInfo>,
 ) {
     let tracker = state.install_tracker.clone();
-    let mgr = state.download_manager.load_full();
+    let mgr = state.download_manager_snapshot().manager.clone();
     // 用既有的 resource-completion 入口（kind = "resource"）：语义就是「补全本实例
     // 缺失的游戏资源」，与 install/modpack 区分，进度经 /install/progress 与 SSE
     // 的 installs 列表一并暴露（get_all_active 不筛 kind）。
@@ -2217,7 +2217,7 @@ async fn install_instance(
     };
 
     let tracker = state.install_tracker.clone();
-    let mgr = state.download_manager.load_full();
+    let mgr = state.download_manager_snapshot().manager.clone();
     let http_client = state.http_client.clone();
     let cf_api_key = state.curse_forge_api_key.clone();
     let inst_svc = state.instance.clone();
