@@ -2280,6 +2280,8 @@ async fn download_batch_with_mirrors_config(
     // (最近一次 speed_bps, 最近更新时刻)：只用于选择 current_file，展示速度用聚合窗口。
     let mut task_speed: HashMap<u64, (u64, Instant)> = HashMap::new();
     let mut speed_window = SpeedWindow::default();
+    // 每任务上一次记录的原始下载计数：用于逐任务算新增传输量（重试清零后从 0 重新累计，仍计入重传字节）。
+    let mut speed_last_raw: HashMap<u64, u64> = HashMap::new();
     for (&id, name) in ids.iter().zip(file_names.iter()) {
         file_name.insert(id, name.clone());
     }
@@ -2518,10 +2520,21 @@ async fn download_batch_with_mirrors_config(
         // BatchProgress 仍负责吸收重试清零带来的回退。
         let pct_in = batch_pct.observe(done, total, inflight);
         let now = Instant::now();
-        // 速度用各任务原始下载计数之和：重试清零会同步回落，SpeedWindow 重置基线后
-        // 继续按实际传输增量计算；展示进度仍用 prog 高水位。
-        let raw_bytes: u64 = prog_raw.values().sum();
-        speed_window.record(now, raw_bytes);
+        // 逐任务处理计数回落再汇总新增传输量：单个任务重试清零不会抵消其他任务的新增量，
+        // 重传字节也会计入速度；展示进度仍用 prog 高水位。
+        let mut transferred_delta = 0u64;
+        for (&id, &current) in &prog_raw {
+            let prev = *speed_last_raw.get(&id).unwrap_or(&current);
+            let delta = if current >= prev {
+                current - prev
+            } else {
+                // 重试把计数清零/回落：从 0 重新开始的那部分算作新增传输。
+                current
+            };
+            transferred_delta = transferred_delta.saturating_add(delta);
+            speed_last_raw.insert(id, current);
+        }
+        speed_window.record_delta(now, transferred_delta);
         let aggregate_speed = if paused_now {
             0.0
         } else {
@@ -2645,8 +2658,6 @@ impl SpeedWindow {
     fn record(&mut self, now: Instant, bytes: u64) {
         if let Some((_, prev)) = self.samples.back() {
             if bytes < *prev {
-                // 任务重试把 downloaded 打回 0：丢弃旧基线，按新基线重新计量，
-                // 避免用旧高水位把重传期间速度压成 0。
                 self.samples.clear();
                 self.ema = 0.0;
             }
@@ -2663,6 +2674,16 @@ impl SpeedWindow {
         {
             self.samples.pop_front();
         }
+    }
+
+    /// 按累计新增传输字节推进窗口（调用方已保证 bytes 单调递增）。
+    fn record_delta(&mut self, now: Instant, delta: u64) {
+        let total = self
+            .samples
+            .back()
+            .map_or(0, |(_, v)| *v)
+            .saturating_add(delta);
+        self.record(now, total);
     }
 
     fn bps(&mut self, now: Instant) -> f64 {
@@ -3101,23 +3122,44 @@ mod tests {
     }
 
     #[test]
-    fn speed_window_measures_one_second_rate_and_resets_on_retry() {
+    fn speed_window_measures_one_second_rate_and_counts_retransmitted_bytes() {
         let t0 = Instant::now();
         let mut w = SpeedWindow::default();
         assert_eq!(w.bps(t0), 0.0, "空样本返回 0");
 
-        w.record(t0, 0);
+        w.record_delta(t0, 0);
         assert_eq!(w.bps(t0 + Duration::from_millis(500)), 0.0);
-        w.record(t0 + Duration::from_secs(1), 1000);
+        w.record_delta(t0 + Duration::from_secs(1), 1000);
         let bps = w.bps(t0 + Duration::from_secs(1));
         assert!((bps - 1000.0).abs() < 1e-6, "1s 窗口速率={bps}");
 
-        // 重试把计数打回 0：重置基线，之后重新增长应按实际增量计速。
-        w.record(t0 + Duration::from_secs(2), 0);
-        assert_eq!(w.bps(t0 + Duration::from_secs(2)), 0.0);
-        w.record(t0 + Duration::from_secs(3), 500);
-        let bps = w.bps(t0 + Duration::from_secs(3));
-        assert!((bps - 500.0).abs() < 1e-6, "重传速率={bps}");
+        // 重试清零后：逐任务增量把重传字节继续累计，EWMA 平滑到 0.7*1000+0.3*500。
+        w.record_delta(t0 + Duration::from_secs(2), 500);
+        let bps = w.bps(t0 + Duration::from_secs(2));
+        assert!((bps - 850.0).abs() < 1e-6, "重传速率={bps}");
+    }
+
+    /// 逐任务增量：A 清零、B 继续增长时，B 的新增量不被 A 的清零掩盖。
+    #[test]
+    fn speed_delta_per_task_does_not_hide_other_task_growth() {
+        let mut last: HashMap<u64, u64> = HashMap::new();
+        let mut delta_for = |raw: &HashMap<u64, u64>| -> u64 {
+            let mut transferred = 0u64;
+            for (&id, &current) in raw {
+                let prev = *last.get(&id).unwrap_or(&current);
+                let delta = if current >= prev {
+                    current - prev
+                } else {
+                    current
+                };
+                transferred = transferred.saturating_add(delta);
+                last.insert(id, current);
+            }
+            transferred
+        };
+        assert_eq!(delta_for(&HashMap::from([(1, 100), (2, 100)])), 0);
+        let delta = delta_for(&HashMap::from([(1, 0), (2, 250)]));
+        assert_eq!(delta, 150, "A 清零不应抵消 B 新增的 150 字节");
     }
 
     #[test]

@@ -1001,7 +1001,7 @@ async fn download_target_files(
         .to_ascii_lowercase();
     let plan = crate::services::source_policy::SourcePlan::load();
     let cf_key = &state.curse_forge_api_key;
-    let mgr = state.download_manager.load_full();
+    let mgr = state.download_manager_snapshot().manager.clone();
     let version_isolation = inst
         .version_isolation
         .unwrap_or_else(crate::settings::get_global_version_isolation);

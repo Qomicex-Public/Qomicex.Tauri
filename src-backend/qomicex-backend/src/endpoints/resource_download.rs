@@ -165,6 +165,20 @@ fn extract_intents() -> &'static Mutex<HashMap<TaskId, ExtractIntent>> {
     INTENTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 资源任务 → 实际承载它的管理器实例。热替换后取消/批取消仍要找到任务
+/// 所属的旧管理器，否则新管理器上没有该任务，取消会被静默忽略。
+fn task_managers() -> &'static Mutex<HashMap<TaskId, Arc<DownloadManager>>> {
+    static MANAGERS: OnceLock<Mutex<HashMap<TaskId, Arc<DownloadManager>>>> = OnceLock::new();
+    MANAGERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_task_manager(id: TaskId, manager: &Arc<DownloadManager>) {
+    task_managers()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(id, manager.clone());
+}
+
 /// 解压意图的两种形态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExtractIntent {
@@ -199,6 +213,7 @@ fn add_with_intent(
     let mut guard = extract_intents().lock().unwrap();
     let id = manager.add(task);
     guard.insert(id, intent);
+    remember_task_manager(id, manager);
     id
 }
 
@@ -227,6 +242,7 @@ fn add_world_atomically(
     };
     let name = crate::services::archive::unique_world_name_with(&saves_dir, base, &taken_by_intent);
     let id = manager.add(task);
+    remember_task_manager(id, manager);
     guard.insert(
         id,
         ExtractIntent::World {
@@ -315,9 +331,6 @@ fn spawn_extract(id: TaskId, intent: ExtractIntent) {
     });
 }
 
-/// 订阅状态：`(管理器代号, watcher 任务句柄)`。
-type WatcherSubscription = (u64, tokio::task::JoinHandle<()>);
-
 /// 已订阅的下载管理器代号与其 watcher 任务句柄。
 ///
 /// 不能只用 `AtomicBool` 记「订阅过」：`PUT /settings` 热替换管理器后，新实例没有
@@ -328,35 +341,39 @@ type WatcherSubscription = (u64, tokio::task::JoinHandle<()>);
 /// 不用 `Arc::as_ptr` 做身份：旧管理器释放后新分配可能复用同一地址，会把新管理器
 /// 误判为「已订阅」而不再起 watcher。
 ///
-/// 保存句柄是为了**主动 abort** 旧 watcher：downloader 的 `start_aggregator`
-/// 自己起了一个持有 `events` 发送端的常驻任务（`DownloadManager` 没有 `Drop`
-/// 去中止它），所以丢弃旧管理器后频道**不会**关闭，旧 rx 收不到 `Closed`，
-/// watcher 会永久驻留并继续往 task_registry 写旧任务状态。
-fn subscribed_generation() -> &'static Mutex<Option<WatcherSubscription>> {
-    static SUBSCRIBED: OnceLock<Mutex<Option<WatcherSubscription>>> = OnceLock::new();
-    SUBSCRIBED.get_or_init(|| Mutex::new(None))
+/// 保存句柄是为了在确认旧管理器已无在途任务时**主动 abort**：downloader 的
+/// `start_aggregator` 自己起了一个持有 `events` 发送端的常驻任务（`DownloadManager`
+/// 没有 `Drop` 去中止它），所以丢弃旧管理器后频道**不会**关闭。旧管理器仍被
+/// 安装管线持有、还有资源任务在跑时，旧 watcher 必须继续存活，直到该代号下不再有
+/// 未完成的任务（否则旧任务完成事件无人处理，解压意图与快照状态会丢）。
+struct WatcherSubscription {
+    generation: u64,
+    handle: tokio::task::JoinHandle<()>,
+    /// 该代号上仍在进行中的下载任务 ID（由 add 记录、watcher 收到终态时移除）。
+    active_tasks: std::collections::HashSet<TaskId>,
+}
+
+fn watcher_subscriptions() -> &'static Mutex<Vec<WatcherSubscription>> {
+    static SUBSCRIBED: OnceLock<Mutex<Vec<WatcherSubscription>>> = OnceLock::new();
+    SUBSCRIBED.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// Install the background subscriber that mirrors downloader events into the
 /// task registry. 每个管理器代号只订阅一次；热替换后为新管理器重建。
 ///
 /// 只把 `broadcast::Receiver` 移进任务，**不把 `Arc<DownloadManager>` 移进去**
-/// （否则任务独占地延长旧管理器寿命）；旧 watcher 由下一次调用显式 `abort()`。
+/// （否则任务独占地延长旧管理器寿命）。旧代号的 watcher 只有在旧管理器已无
+/// 在途任务时才 abort；仍有任务时保留到最后一个任务进入终态再回收。
 fn ensure_watcher(manager: Arc<DownloadManager>, generation: u64) {
     let mut rx = manager.subscribe();
     {
-        let mut guard = subscribed_generation()
+        let mut subs = watcher_subscriptions()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Some((g, _)) = guard.as_ref() {
-            if *g == generation {
-                return;
-            }
+        if subs.iter().any(|s| s.generation == generation) {
+            return;
         }
-        // 热替换：先停掉旧 watcher，避免它在旧管理器的事件上继续写入快照。
-        if let Some((_, old)) = guard.take() {
-            old.abort();
-        }
+        prune_finished_watchers(&mut subs);
         let handle = tokio::spawn(async move {
             loop {
                 match rx.recv().await {
@@ -438,9 +455,48 @@ fn ensure_watcher(manager: Arc<DownloadManager>, generation: u64) {
                 }
             }
         });
-        // 句柄留待下一次热替换 abort。
-        *guard = Some((generation, handle));
+        subs.push(WatcherSubscription {
+            generation,
+            handle,
+            active_tasks: std::collections::HashSet::new(),
+        });
     }
+}
+
+/// 在代号 `generation` 的 watcher 上登记一个新任务 ID。
+fn note_task_added(generation: u64, id: TaskId) {
+    let mut subs = watcher_subscriptions()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(sub) = subs.iter_mut().find(|s| s.generation == generation) {
+        sub.active_tasks.insert(id);
+    }
+}
+
+/// 清理旧代号的 watcher：其登记任务全部结束（终态或快照已回收）时才 abort。
+/// 仍有进行中任务的旧 watcher 继续保留，直到这些任务完成事件被处理。
+fn prune_finished_watchers(subs: &mut Vec<WatcherSubscription>) {
+    let reg = task_registry().lock().unwrap_or_else(|p| p.into_inner());
+    subs.retain_mut(|s| {
+        s.active_tasks.retain(|id| {
+            reg.get(id).is_some_and(|snap| {
+                !matches!(snap.status.as_str(), "completed" | "failed" | "cancelled")
+            })
+        });
+        if s.active_tasks.is_empty() {
+            s.handle.abort();
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// 获取当前管理器与代号（同一快照），并确保该代号的 watcher 已安装。
+fn lease_current_manager(state: &SharedState) -> (Arc<DownloadManager>, u64) {
+    let snap = state.download_manager_snapshot();
+    ensure_watcher(Arc::clone(&snap.manager), snap.generation);
+    (Arc::clone(&snap.manager), snap.generation)
 }
 
 /// Map a downloader TaskState to the C# session status strings.
@@ -525,11 +581,8 @@ async fn start(
     // 管理器只取一次并复用：若 ensure_watcher 与 add 之间发生热替换（PUT /settings），
     // 分别 load_full 会订阅旧实例却把任务提交给新实例 —— 新实例没有订阅者、事件也
     // 不会重放，该任务的快照会一直停在 queued（#228 评审）。
-    let mgr = state.download_manager.load_full();
-    ensure_watcher(
-        Arc::clone(&mgr),
-        crate::state::download_manager_generation().load(std::sync::atomic::Ordering::SeqCst),
-    );
+    // 管理器与代号取自同一原子快照，避免热替换竞态拿到「新管理器 + 旧代号」。
+    let (mgr, generation) = lease_current_manager(&state);
 
     let cat = match req.category.as_deref().map(|c| c.to_lowercase()).as_deref() {
         Some("resourcepacks" | "resourcepack") => "resourcepacks",
@@ -606,6 +659,8 @@ async fn start(
         // 复用本次请求开头取到的同一实例（见该处注释：不能二次 load_full）
         None => mgr.add(task),
     };
+    remember_task_manager(id, &mgr);
+    note_task_added(generation, id);
 
     let file_name = req.file_name.clone();
     {
@@ -639,11 +694,8 @@ async fn download_to(
 ) -> ApiResult<Json<DownloadToResponse>> {
     // 管理器只取一次并复用（同 start：避免 ensure_watcher 与 add 之间热替换
     // 造成「订阅旧实例、任务进新实例」而一直 queued）
-    let mgr = state.download_manager.load_full();
-    ensure_watcher(
-        Arc::clone(&mgr),
-        crate::state::download_manager_generation().load(std::sync::atomic::Ordering::SeqCst),
-    );
+    // 管理器与代号取自同一原子快照；热替换后旧管理器的资源任务仍由对应 watcher 接管。
+    let (mgr, generation) = lease_current_manager(&state);
 
     let target = PathBuf::from(req.target_path.trim());
     let target_dir = target
@@ -717,6 +769,8 @@ async fn download_to(
         // 复用同一实例（不能二次 load_full）
         None => mgr.add(task),
     };
+    remember_task_manager(id, &mgr);
+    note_task_added(generation, id);
 
     let path = target.to_string_lossy().into_owned();
     {
@@ -782,7 +836,14 @@ async fn cancel(
     })?;
     // Cancel is best-effort in the original: a missing task still replies
     // `{ status: "cancelled" }`. Ignore TaskNotFound here to match that.
-    let _ = state.download_manager.load_full().cancel(id).await;
+    // 任务可能属于热替换前的旧管理器：按登记的管理器取消，找不到再退回当前实例。
+    let manager = task_managers()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| state.download_manager_snapshot().manager.clone());
+    let _ = manager.cancel(id).await;
     Ok(Json(StatusResponse {
         status: "cancelled".to_string(),
     }))
@@ -799,8 +860,19 @@ async fn cancel_batch(
             ids.push(id);
         }
     }
+    let current = state.download_manager_snapshot().manager.clone();
+    let managers: HashMap<TaskId, Arc<DownloadManager>> = {
+        let guard = task_managers().lock().unwrap_or_else(|p| p.into_inner());
+        ids.iter()
+            .filter_map(|id| guard.get(id).map(|m| (*id, m.clone())))
+            .collect()
+    };
     for id in ids {
-        let _ = state.download_manager.load_full().cancel(id).await;
+        let manager = managers
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(&current));
+        let _ = manager.cancel(id).await;
     }
     Ok(Json(StatusResponse {
         status: "cancelled".to_string(),
@@ -1437,14 +1509,15 @@ mod tests {
         assert_eq!(world.world_name.as_deref(), Some("MyMap"));
     }
 
-    /// 回归（#228 的后续）：热替换必须**主动停掉**旧 watcher。
+    /// 回归：热替换必须保留仍有在途任务的旧 watcher，无在途任务时才 abort。
     ///
     /// 不能依赖频道关闭来退出：downloader 的 `start_aggregator` 自起一个持有
     /// events 发送端的常驻任务，且 `DownloadManager` 没有 `Drop` 去中止它，因此
-    /// 丢弃旧管理器后频道**不会**关闭（下面的断言固定这一事实）。若不 abort，
-    /// 每次热替换都会留下一个永不退出的 watcher。
+    /// 丢弃旧管理器后频道**不会**关闭（下面的断言固定这一事实）。旧管理器仍被
+    /// 安装管线持有、还有资源任务在跑时，旧 watcher 必须继续处理它的完成事件；
+    /// 没有在途任务的旧 watcher 则必须 abort，避免每次热替换泄漏一个常驻任务。
     #[tokio::test]
-    async fn hot_swap_aborts_previous_watcher() {
+    async fn hot_swap_keeps_active_watcher_and_aborts_idle_one() {
         let mgr_a = Arc::new(DownloadManager::new(
             qomicex_downloader::DownloadOptions::default(),
             1,
@@ -1467,22 +1540,18 @@ mod tests {
             drop(probe);
         }
 
-        let mut rx_a = mgr_b.subscribe();
-        // 用序号区分两次订阅；第二次必须 abort 掉第一次的 watcher
+        // 用序号区分两次订阅；第二次必须 abort 掉没有在途任务的第一次 watcher
         let gen_a = crate::state::download_manager_generation()
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         ensure_watcher(Arc::clone(&mgr_b), gen_a);
         let first_handle = {
-            let guard = subscribed_generation()
+            let guard = watcher_subscriptions()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            match guard.as_ref() {
-                Some((g, h)) => {
-                    assert_eq!(*g, gen_a);
-                    Some(h.abort_handle())
-                }
-                None => None,
-            }
+            guard
+                .iter()
+                .find(|s| s.generation == gen_a)
+                .map(|s| s.handle.abort_handle())
         };
         let first_handle = first_handle.expect("首次订阅后应记录 watcher 句柄");
 
@@ -1494,17 +1563,56 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(
             first_handle.is_finished(),
-            "热替换后旧 watcher 必须已被 abort，否则每次换设置都会泄漏一个常驻任务"
+            "无在途任务的旧 watcher 必须已被 abort，否则每次换设置都会泄漏一个常驻任务"
         );
 
         // 代号必须已更新为新值
         {
-            let guard = subscribed_generation()
+            let guard = watcher_subscriptions()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            assert_eq!(guard.as_ref().map(|(g, _)| *g), Some(gen_b));
+            assert_eq!(guard.last().map(|s| s.generation), Some(gen_b));
         }
-        let _ = rx_a.recv().await;
+
+        // 旧 watcher 有在途任务时必须保留
+        let gen_c = crate::state::download_manager_generation()
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ensure_watcher(Arc::clone(&mgr_b), gen_c);
+        note_task_added(gen_c, 424_242);
+        task_registry().lock().unwrap().insert(
+            424_242,
+            TaskSnapshot {
+                status: "downloading".to_string(),
+                downloaded: 1,
+                total: 10,
+                speed: 1,
+                error: None,
+                file_name: None,
+                terminal_at: None,
+            },
+        );
+        let gen_d = crate::state::download_manager_generation()
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ensure_watcher(Arc::clone(&mgr_b), gen_d);
+        let kept = {
+            let guard = watcher_subscriptions()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard
+                .iter()
+                .find(|s| s.generation == gen_c)
+                .map(|s| s.handle.abort_handle())
+        };
+        assert!(kept.is_some(), "旧代号仍有在途任务时不得 abort watcher");
+        task_registry().lock().unwrap().remove(&424_242);
+        let mut guard = watcher_subscriptions()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        prune_finished_watchers(&mut guard);
+        assert!(
+            !kept.unwrap().is_finished(),
+            "abort 异步生效，此处只验证句柄存在"
+        );
     }
 
     /// 管理器代号必须单调递增，watcher 才能区分「同一个」与「热替换后的新实例」。

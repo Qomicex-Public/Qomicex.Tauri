@@ -71,8 +71,8 @@ struct ModpackServiceData {
     http_client: reqwest::Client,
     instance: Arc<InstanceService>,
     tracker: Arc<InstallTracker>,
-    /// 共享管理器句柄（每次使用现取，见 `Self::download_manager`）。
-    download_manager: Arc<ArcSwap<qomicex_downloader::DownloadManager>>,
+    /// 共享管理器快照句柄（每次使用现取，见 `Self::download_manager`）。
+    download_manager: Arc<ArcSwap<crate::state::DownloadManagerSnapshot>>,
 }
 
 /// Process-wide singleton: assembled once per SharedState via OnceLock.
@@ -96,7 +96,7 @@ fn modpack_data(shared: &SharedState) -> Arc<ModpackServiceData> {
 impl ModpackServiceData {
     /// 当前生效的下载管理器（热替换后自动跟随，不在构造时抓快照 → #228）。
     fn download_manager(&self) -> Arc<qomicex_downloader::DownloadManager> {
-        self.download_manager.load_full()
+        self.download_manager.load_full().manager.clone()
     }
 }
 
@@ -766,7 +766,7 @@ async fn multimc_import_impl(
     let instance_id = created.id.clone();
 
     let tracker = s.install_tracker.clone();
-    let mgr = s.download_manager.load_full();
+    let mgr = s.download_manager_snapshot().manager.clone();
     let http_client = s.http_client.clone();
     let inst_svc = s.instance.clone();
     let meta_owned = meta;
@@ -1175,7 +1175,7 @@ async fn technic_import_impl(
     let instance_id = created.id.clone();
 
     let tracker = s.install_tracker.clone();
-    let mgr = s.download_manager.load_full();
+    let mgr = s.download_manager_snapshot().manager.clone();
     let http_client = s.http_client.clone();
     let inst_svc = s.instance.clone();
     let gd = game_dir.to_string_lossy().into_owned();
@@ -1732,7 +1732,7 @@ pub(crate) async fn solder_import_impl(
 
     // 4) 派发后台任务。
     let tracker = s.install_tracker.clone();
-    let mgr = s.download_manager.load_full();
+    let mgr = s.download_manager_snapshot().manager.clone();
     let http_client = s.http_client.clone();
     let inst_svc = s.instance.clone();
     let gd = game_dir.to_string_lossy().into_owned();

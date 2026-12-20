@@ -193,7 +193,16 @@ pub(crate) async fn download_java_runtime(
         ));
     };
     let store = JavaRuntimeStore::new(core.clone());
-    let service = JavaDownloadService::new(core.clone(), store, Arc::new(ArcSwap::from(manager)));
+    let snapshot = crate::state::DownloadManagerSnapshot {
+        manager,
+        generation: crate::state::download_manager_generation()
+            .load(std::sync::atomic::Ordering::SeqCst),
+    };
+    let service = JavaDownloadService::new(
+        core.clone(),
+        store,
+        Arc::new(ArcSwap::from(Arc::new(snapshot))),
+    );
 
     // 各来源的错误都保留：只留最后一条会把 Adoptium 的 TLS 失败盖掉，
     // 用户只看到 Zulu 的镜像问题就判断不出根因。
@@ -628,10 +637,10 @@ impl JavaRuntimeStore {
 struct JavaDownloadService {
     core: Arc<GameCore>,
     store: Arc<JavaRuntimeStore>,
-    /// 共享的下载管理器句柄：**每次使用现取**，不能在构造时抓快照。
-    /// `PUT /settings` 会热替换管理器（代理 / HTTP3 / 线程数），抓快照会让
+    /// 共享的下载管理器快照句柄：**每次使用现取**，不能在构造时抓快照。
+    /// `PUT /settings` 会热替换管理器（代理 / HTTP3 / 线程数 / 超时），抓快照会让
     /// Java 下载永久沿用旧设置（#228）。
-    manager: Arc<ArcSwap<DownloadManager>>,
+    manager: Arc<ArcSwap<crate::state::DownloadManagerSnapshot>>,
     tasks: Mutex<HashMap<String, JavaDownloadTaskState>>,
 }
 
@@ -639,7 +648,7 @@ impl JavaDownloadService {
     fn new(
         core: Arc<GameCore>,
         store: Arc<JavaRuntimeStore>,
-        manager: Arc<ArcSwap<DownloadManager>>,
+        manager: Arc<ArcSwap<crate::state::DownloadManagerSnapshot>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             core,
@@ -651,7 +660,7 @@ impl JavaDownloadService {
 
     /// 当前生效的下载管理器（热替换后自动跟随）。
     fn manager(&self) -> Arc<DownloadManager> {
-        self.manager.load_full()
+        self.manager.load_full().manager.clone()
     }
 
     fn get_catalog(&self) -> JavaDownloadCatalogResponse {

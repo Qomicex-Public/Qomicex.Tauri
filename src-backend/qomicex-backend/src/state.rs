@@ -55,13 +55,16 @@ pub const USER_AGENT: &str = concat!("Qomicex.Launcher/", env!("CARGO_PKG_VERSIO
 pub struct AppState {
     /// 游戏核心（复用 qomicex-core-rust）。
     pub core: Arc<GameCore>,
-    /// 下载管理器（复用 qomicex-downloader）。用 `ArcSwap` 支持运行时热替换
-    /// （切换 HTTP/3 开关时重建并替换，旧管理器进行中的任务被取消）。
+    /// 下载管理器快照（管理器 + 代号）用 `ArcSwap` 支持运行时热替换
+    /// （切换 HTTP/3 开关/超时/线程数等时重建并替换，旧管理器进行中的任务被取消）。
+    ///
+    /// 管理器与代号必须一起发布与读取：分开读取会让资源下载在热替换竞态中
+    /// 拿到「新管理器 + 旧代号」，watcher 误判已订阅而直接返回。
     ///
     /// 外层再套 `Arc`：长驻服务（如 Java 下载）必须在**每次使用时**重新
     /// `load_full()`，而不能在初始化时抓一份快照 —— 否则热替换后那些链路
     /// 会永久停在旧管理器的设置上（#228）。
-    pub download_manager: Arc<ArcSwap<DownloadManager>>,
+    pub download_manager: Arc<ArcSwap<DownloadManagerSnapshot>>,
     /// 数据目录（AppPaths.BaseDir）。
     pub data_dir: PathBuf,
     /// CurseForge API Key。
@@ -135,6 +138,12 @@ pub struct AppState {
     pub scan_cache: Arc<VersionScanCache>,
     /// 配置与存档云同步（issue #403）。
     pub sync: Arc<crate::services::sync::service::SyncService>,
+}
+
+/// 下载管理器快照：管理器实例与其代号一起发布、一起读取。
+pub struct DownloadManagerSnapshot {
+    pub manager: Arc<DownloadManager>,
+    pub generation: u64,
 }
 
 impl AppState {
@@ -310,7 +319,10 @@ impl AppState {
 
         Self {
             core,
-            download_manager: Arc::new(ArcSwap::from(download_manager)),
+            download_manager: Arc::new(ArcSwap::from(Arc::new(DownloadManagerSnapshot {
+                manager: download_manager,
+                generation: download_manager_generation().load(std::sync::atomic::Ordering::SeqCst),
+            }))),
             data_dir: settings::resolve_base_dir(),
             curse_forge_api_key,
             http_client,
@@ -343,13 +355,25 @@ impl AppState {
         }
     }
 
-    /// 运行时重建并热替换下载管理器（切换 HTTP/3 开关时调用）。
+    /// 运行时重建并热替换下载管理器（切换 HTTP/3 开关、线程数、超时等时调用）。
     /// 旧管理器在无引用后释放，其进行中的任务被取消。
+    ///
+    /// 管理器与代号作为一个快照原子发布：读取方要么看到旧快照，要么看到新快照。
     pub fn replace_download_manager(&self, settings: &SettingsResponse) {
-        self.download_manager.store(new_download_manager(settings));
         // 递增代号：资源下载的 watcher 据此判断「当前管理器是否已有订阅者」。
         // 用单调递增而非 Arc 地址：地址会被复用。
-        download_manager_generation().fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let generation =
+            download_manager_generation().fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.download_manager
+            .store(Arc::new(DownloadManagerSnapshot {
+                manager: new_download_manager(settings),
+                generation,
+            }));
+    }
+
+    /// 当前下载管理器快照（管理器与代号原子成对）。
+    pub fn download_manager_snapshot(&self) -> Arc<DownloadManagerSnapshot> {
+        self.download_manager.load_full()
     }
 }
 
@@ -592,34 +616,42 @@ mod tests {
     #[tokio::test]
     async fn shared_download_manager_handle_follows_hot_swap() {
         let settings = SettingsResponse::default();
-        let shared: Arc<ArcSwap<DownloadManager>> =
-            Arc::new(ArcSwap::from(new_download_manager(&settings)));
+        let generation = download_manager_generation().load(std::sync::atomic::Ordering::SeqCst);
+        let shared: Arc<ArcSwap<DownloadManagerSnapshot>> =
+            Arc::new(ArcSwap::from(Arc::new(DownloadManagerSnapshot {
+                manager: new_download_manager(&settings),
+                generation,
+            })));
 
         // 模拟长驻服务持有共享句柄（修复后的形态）
         let service_handle = shared.clone();
         let before = service_handle.load_full();
 
-        // 热替换
-        let replacement = new_download_manager(&settings);
-        let replacement_ptr = Arc::as_ptr(&replacement) as usize;
+        // 热替换（管理器与代号同一快照）
+        let replacement = Arc::new(DownloadManagerSnapshot {
+            manager: new_download_manager(&settings),
+            generation: generation + 1,
+        });
+        let replacement_ptr = Arc::as_ptr(&replacement.manager) as usize;
         shared.store(replacement);
 
         let after = service_handle.load_full();
         assert_eq!(
-            Arc::as_ptr(&after) as usize,
+            Arc::as_ptr(&after.manager) as usize,
             replacement_ptr,
             "持有共享句柄的服务必须看到热替换后的新实例"
         );
+        assert_eq!(after.generation, generation + 1);
         assert_ne!(
-            Arc::as_ptr(&before) as usize,
-            Arc::as_ptr(&after) as usize,
+            Arc::as_ptr(&before.manager) as usize,
+            Arc::as_ptr(&after.manager) as usize,
             "替换前后应为不同实例"
         );
 
         // 对照：旧形态（初始化时抓快照）永远停在旧实例 —— 这正是被修的 bug
         let captured_snapshot = before.clone();
         assert_ne!(
-            Arc::as_ptr(&captured_snapshot) as usize,
+            Arc::as_ptr(&captured_snapshot.manager) as usize,
             replacement_ptr,
             "抓快照的形态看不到热替换（旧 bug 的机制）"
         );

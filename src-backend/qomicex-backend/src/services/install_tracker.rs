@@ -547,10 +547,9 @@ impl ProgressField {
             if let Some(bp) = best_file {
                 current_file = bp.current_file.clone();
                 current_file_progress = bp.current_file_progress;
-            } else {
-                current_file.clear();
-                current_file_progress = 0.0;
             }
+            // 无分支当前文件时保留 legacy current_file/current_file_progress，
+            // 让插件任务通过任务更新接口提交的提示仍能进入快照。
 
             // 活跃分支中步骤顺序最靠前者决定 stage；legacy finishing/completed
             // 仅在全部下载分支清空（branch_progress 为空）后才会被采用。

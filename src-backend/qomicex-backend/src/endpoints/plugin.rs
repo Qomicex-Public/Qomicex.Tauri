@@ -401,6 +401,8 @@ struct WasmInvokeRequest {
 struct PluginSession {
     session_id: String,
     download_id: TaskId,
+    /// 任务所属的下载管理器：热替换后取消仍要落到旧管理器上。
+    manager: Arc<DownloadManager>,
     url: String,
     target_path: String,
     status: String,
@@ -2068,7 +2070,7 @@ async fn download_start(
     }
 
     // Subscribe before adding so completion cannot race past the worker.
-    let manager = state.download_manager.load_full();
+    let manager = state.download_manager_snapshot().manager.clone();
     let download_id = manager.add(task);
 
     {
@@ -2081,6 +2083,7 @@ async fn download_start(
             PluginSession {
                 session_id: session_id.clone(),
                 download_id,
+                manager: Arc::clone(&manager),
                 url: req.url.clone(),
                 target_path: target_path.clone(),
                 status: "queued".to_string(),
@@ -2132,19 +2135,18 @@ async fn download_list() -> Json<Vec<serde_json::Value>> {
     Json(download_sessions_json())
 }
 
-async fn download_cancel(
-    State(state): State<SharedState>,
-    AxumPath(task_id): AxumPath<String>,
-) -> Json<StatusResponse> {
-    let download_id = {
+async fn download_cancel(AxumPath(task_id): AxumPath<String>) -> Json<StatusResponse> {
+    let download = {
         let guard = match sessions().lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        guard.get(&task_id).map(|s| s.download_id)
+        guard
+            .get(&task_id)
+            .map(|s| (s.download_id, Arc::clone(&s.manager)))
     };
-    if let Some(download_id) = download_id {
-        let _ = state.download_manager.load_full().cancel(download_id).await;
+    if let Some((download_id, manager)) = download {
+        let _ = manager.cancel(download_id).await;
     }
     update_session(&task_id, |s| {
         s.status = "cancelled".to_string();
@@ -2309,7 +2311,7 @@ async fn download_batch_start(
             },
         );
     }
-    let mgr = state.download_manager.load_full();
+    let mgr = state.download_manager_snapshot().manager.clone();
     let tracker2 = tracker.clone();
     let task_for_worker = task_id.clone();
     let step_for_worker = step_id.clone();

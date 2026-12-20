@@ -2602,7 +2602,7 @@ async fn ensure_adapted_artifacts(
     if miss.is_empty() {
         return Ok(());
     }
-    let manager = state.download_manager.load_full();
+    let manager = state.download_manager_snapshot().manager.clone();
     crate::endpoints::instance::download_missing_files(
         &manager,
         std::path::Path::new(&instance.game_dir),
