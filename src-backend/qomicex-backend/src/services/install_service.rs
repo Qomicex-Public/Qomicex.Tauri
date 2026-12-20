@@ -2544,10 +2544,11 @@ async fn download_batch_with_mirrors_config(
                 f.set_step_percent(sid, pct);
             }
             let current_file_for_branch = current_file.clone();
+            let branch_speed = if done >= total { 0.0 } else { aggregate_speed };
             f.update_branch(branch, |bp| {
                 bp.current_file = current_file_for_branch;
                 bp.current_file_progress = current_file_progress;
-                bp.speed = aggregate_speed;
+                bp.speed = branch_speed;
             });
             if paused_now {
                 f.stage = "paused".to_string();
