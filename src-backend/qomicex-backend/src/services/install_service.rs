@@ -1922,6 +1922,7 @@ impl BatchHealth {
         self.states.insert(id, TaskState::Queued);
         self.started = true;
         self.last_activity = now;
+        self.queued_only_since = None;
         self.refresh_pending(done_ids);
     }
 
@@ -1949,6 +1950,7 @@ impl BatchHealth {
         if outcome.active {
             self.started = true;
             self.last_activity = now;
+            self.queued_only_since = None;
         }
         self.pending_unfinished = outcome.pending_unfinished;
         self.pending_queued = outcome.pending_queued;
@@ -2257,6 +2259,10 @@ async fn download_batch_with_mirrors_config(
         return Ok(());
     }
     let id_set: HashSet<u64> = ids.iter().copied().collect();
+    // 批次自有分支由这里持有并在所有退出路径清理；已有外层守卫的分支（如
+    // download-files）不重复接管。
+    let branch = step_id.unwrap_or("default");
+    let _batch_branch = handle.ensure_branch_guard(branch);
     let mut done_ids: HashSet<u64> = HashSet::new();
     let mut failed: Option<String> = None;
     let mut failed_count: usize = 0;
@@ -2274,7 +2280,6 @@ async fn download_batch_with_mirrors_config(
     // (最近一次 speed_bps, 最近更新时刻)：只用于选择 current_file，展示速度用聚合窗口。
     let mut task_speed: HashMap<u64, (u64, Instant)> = HashMap::new();
     let mut speed_window = SpeedWindow::default();
-    let branch = step_id.unwrap_or("default");
     for (&id, name) in ids.iter().zip(file_names.iter()) {
         file_name.insert(id, name.clone());
     }
@@ -2513,8 +2518,10 @@ async fn download_batch_with_mirrors_config(
         // BatchProgress 仍负责吸收重试清零带来的回退。
         let pct_in = batch_pct.observe(done, total, inflight);
         let now = Instant::now();
-        let high_water_bytes: u64 = prog.values().map(|(downloaded, _)| *downloaded).sum();
-        speed_window.record(now, high_water_bytes);
+        // 速度用各任务原始下载计数之和：重试清零会同步回落，SpeedWindow 重置基线后
+        // 继续按实际传输增量计算；展示进度仍用 prog 高水位。
+        let raw_bytes: u64 = prog_raw.values().sum();
+        speed_window.record(now, raw_bytes);
         let aggregate_speed = if paused_now {
             0.0
         } else {
@@ -2636,10 +2643,14 @@ struct SpeedWindow {
 
 impl SpeedWindow {
     fn record(&mut self, now: Instant, bytes: u64) {
-        let bytes = self
-            .samples
-            .back()
-            .map_or(bytes, |(_, prev)| (*prev).max(bytes));
+        if let Some((_, prev)) = self.samples.back() {
+            if bytes < *prev {
+                // 任务重试把 downloaded 打回 0：丢弃旧基线，按新基线重新计量，
+                // 避免用旧高水位把重传期间速度压成 0。
+                self.samples.clear();
+                self.ema = 0.0;
+            }
+        }
         if let Some((at, value)) = self.samples.back_mut() {
             if now.saturating_duration_since(*at) < Duration::from_millis(100) {
                 *value = bytes;
@@ -3090,7 +3101,7 @@ mod tests {
     }
 
     #[test]
-    fn speed_window_measures_one_second_rate_and_keeps_high_water() {
+    fn speed_window_measures_one_second_rate_and_resets_on_retry() {
         let t0 = Instant::now();
         let mut w = SpeedWindow::default();
         assert_eq!(w.bps(t0), 0.0, "空样本返回 0");
@@ -3101,11 +3112,12 @@ mod tests {
         let bps = w.bps(t0 + Duration::from_secs(1));
         assert!((bps - 1000.0).abs() < 1e-6, "1s 窗口速率={bps}");
 
-        // 重试把字节打回 0 不得让高水位倒退。
-        w.record(t0 + Duration::from_secs(2), 50);
-        assert_eq!(w.samples.back().unwrap().1, 1000);
-        let bps = w.bps(t0 + Duration::from_secs(2));
-        assert!(bps >= 0.0);
+        // 重试把计数打回 0：重置基线，之后重新增长应按实际增量计速。
+        w.record(t0 + Duration::from_secs(2), 0);
+        assert_eq!(w.bps(t0 + Duration::from_secs(2)), 0.0);
+        w.record(t0 + Duration::from_secs(3), 500);
+        let bps = w.bps(t0 + Duration::from_secs(3));
+        assert!((bps - 500.0).abs() < 1e-6, "重传速率={bps}");
     }
 
     #[test]

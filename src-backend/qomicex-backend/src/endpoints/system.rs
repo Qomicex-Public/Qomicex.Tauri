@@ -321,6 +321,7 @@ async fn put_settings(
         old.enable_http3.unwrap_or(false) != body.enable_http3.unwrap_or(false)
             || old.download_threads != body.download_threads
             || old.file_chunk_threads != body.file_chunk_threads
+            || old.download_timeout != body.download_timeout
             || old.proxy_mode != body.proxy_mode
             || old.proxy_host != body.proxy_host
             || old.ignore_ssl_cert.unwrap_or(false) != body.ignore_ssl_cert.unwrap_or(false)

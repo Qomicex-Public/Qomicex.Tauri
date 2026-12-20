@@ -240,6 +240,31 @@ impl InstallHandle {
         }
     }
 
+    /// 若分支尚不存在则创建并返回守卫（批次自有分支，退出时清理）；已存在则返回
+    /// None（由外层分支守卫负责清理）。
+    pub fn ensure_branch_guard(&self, branch: &str) -> Option<BranchGuard> {
+        let created = {
+            let mut guard = self.0.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.branch_progress.contains_key(branch) {
+                false
+            } else {
+                guard
+                    .branch_progress
+                    .insert(branch.to_string(), BranchProgress::new());
+                true
+            }
+        };
+        if created {
+            self.broadcast();
+            Some(BranchGuard {
+                handle: self.clone(),
+                branch: branch.to_string(),
+            })
+        } else {
+            None
+        }
+    }
+
     /// 设置任务显示标题（前端自动补卡用；仅后端发起的任务需要）。
     pub fn set_title(&self, title: &str) {
         self.update(|f| f.title = Some(title.to_string()));
@@ -519,16 +544,12 @@ impl ProgressField {
                     best_file = Some(bp);
                 }
             }
-            if best_file.is_none() {
-                best_file = self.branch_progress.values().max_by(|a, b| {
-                    effective(a)
-                        .total_cmp(&effective(b))
-                        .then(a.updated_at.cmp(&b.updated_at))
-                });
-            }
             if let Some(bp) = best_file {
                 current_file = bp.current_file.clone();
                 current_file_progress = bp.current_file_progress;
+            } else {
+                current_file.clear();
+                current_file_progress = 0.0;
             }
 
             // 活跃分支中步骤顺序最靠前者决定 stage；legacy finishing/completed
@@ -1421,6 +1442,32 @@ mod tests {
         assert_eq!((f.completed_files, f.total_files), (210, 230));
         f.set_file_batch_done(3, 99);
         assert_eq!(f.completed_files, 216);
+    }
+
+    #[test]
+    fn ensure_branch_guard_cleans_only_owned_branch() {
+        let (tx, _rx) = broadcast::channel(8);
+        let handle = InstallHandle(Arc::new(InstallState::new(
+            "t".to_string(),
+            "install".to_string(),
+            InstallStatus::Downloading,
+            "",
+            tx,
+        )));
+        {
+            let guard = handle.ensure_branch_guard("download");
+            assert!(guard.is_some(), "首次应创建分支");
+            handle.branch_update("download", |bp| bp.current_file = "a.jar".to_string());
+            let snapshot = handle.snapshot();
+            assert_eq!(snapshot.current_file, "a.jar");
+        }
+        assert_eq!(handle.snapshot().current_file, "", "守卫离开后分支应清理");
+
+        // 已有外层分支守卫（外层已写入阶段创建分支）时不重复接管。
+        let outer = handle.branch_guard("download-files");
+        handle.set_branch_stage("download-files", "modpack-files");
+        assert!(handle.ensure_branch_guard("download-files").is_none());
+        drop(outer);
     }
 
     #[test]
