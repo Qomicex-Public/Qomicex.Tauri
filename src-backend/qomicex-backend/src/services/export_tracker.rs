@@ -78,6 +78,7 @@ fn format_ext(format: ExportFormat) -> &'static str {
         ExportFormat::CurseForge => "zip",
         ExportFormat::Modrinth => "mrpack",
         ExportFormat::Qomicex => "qmodpack",
+        ExportFormat::QomicexV2 => "qmodpack2",
     }
 }
 
@@ -122,6 +123,7 @@ impl ExportTaskManager {
         version_override: Option<String>,
         author_override: Option<String>,
         target_path: Option<String>,
+        qmodpack2_options: Option<crate::services::modpack_export::Qmodpack2Options>,
     ) -> String {
         let task_id = format!("{:x}", uuid::Uuid::new_v4());
         let task = Arc::new(Mutex::new(ExportTask {
@@ -171,7 +173,6 @@ impl ExportTaskManager {
         let base_dir = settings::resolve_base_dir();
         let target_c = target_path.clone();
         let task_id_c = task_id.clone();
-
         // 独立线程 + 独立 tokio runtime 执行导出：
         // 打包（Deflated 压缩）、落盘 fs::write、fs::copy 都是阻塞 CPU/IO，
         // 若跑在主 runtime 的 worker 上会冻结 HTTP 请求处理（复现：大包导出时
@@ -203,6 +204,7 @@ impl ExportTaskManager {
                     name_override.as_deref(),
                     version_override.as_deref(),
                     author_override.as_deref(),
+                    qmodpack2_options.as_ref(),
                     &mut progress,
                     &cancel,
                 )

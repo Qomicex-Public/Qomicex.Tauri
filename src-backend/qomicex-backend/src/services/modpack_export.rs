@@ -49,6 +49,26 @@ pub enum ExportFormat {
     /// mods 不打包本体（清单引用 CF/MR 下载源，安装时在线下载）；
     /// 反查失败/无来源的 mods 兜底进 overrides；非 mod 文件全打包（高压缩）。
     Qomicex,
+    /// Qomicex v2（`.qmodpack2`）：外层 STORED zip + `overrides/*.7z`（LZMA2 固实）
+    /// + 资源包无损优化 + 存档 SBK + 组件补丁链。
+    QomicexV2,
+}
+
+/// `.qmodpack2` 导出选项（供导出对话框的高级设置与导出前选项使用）。
+#[derive(Debug, Clone, Default)]
+pub struct Qmodpack2Options {
+    /// 存档走 SBK（默认 true）。
+    pub saves_sbk: bool,
+    /// 资源包无损优化（zip 重压 + oxipng + JSON/shader minify，默认 true）。
+    pub optimize_resourcepacks: bool,
+    /// 光影包 minify（默认 true）。
+    pub minify_shaderpacks: bool,
+    /// 跳过在线反查（所有 mod 直接打包，默认 false）。
+    pub no_lookup: bool,
+    /// 跳过导出后 verify 自检（默认 false）。
+    pub skip_verify: bool,
+    /// 手动指定的额外组件/补丁/库（`V2Meta` 的手工覆写部分；缺省字段由自动检测填充）。
+    pub meta: Option<crate::services::modpack_v2::V2Meta>,
 }
 
 /// 导出进度回调数据（阶段 + 百分比 + 当前文件）。
@@ -199,6 +219,7 @@ pub async fn build_export_zip<P: FnMut(ExportProgress)>(
     name_override: Option<&str>,
     version_override: Option<&str>,
     author_override: Option<&str>,
+    qmodpack2: Option<&Qmodpack2Options>,
     progress: &mut P,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
@@ -218,11 +239,33 @@ pub async fn build_export_zip<P: FnMut(ExportProgress)>(
         &mut content,
     )?;
 
-    let mod_jars: Vec<ContentEntry> = content
-        .iter()
-        .filter(|e| !e.is_dir && e.rel.starts_with("mods/") && e.rel.ends_with(".jar"))
-        .cloned()
-        .collect();
+    if format == ExportFormat::QomicexV2 {
+        return build_export_qmodpack2(
+            core,
+            cf_api_key,
+            instance,
+            &source_dir,
+            &content,
+            name_override,
+            version_override,
+            author_override,
+            qmodpack2.unwrap_or(&Qmodpack2Options {
+                saves_sbk: true,
+                optimize_resourcepacks: true,
+                minify_shaderpacks: true,
+                no_lookup: false,
+                skip_verify: false,
+                meta: None,
+            }),
+            progress,
+            cancelled,
+        )
+        .await;
+    }
+
+    // 反查候选集：mods/*.jar + resourcepacks/shaderpacks 的顶层文件
+    // （目录包与嵌套子目录无单一可哈希文件，不进候选集）。
+    let lookup_candidates = lookup_candidates(&content);
 
     // 清单加载器解析（CF/MR 限制 legacyfabric/babric、cleanroom→forge 最新版替代）
     let (export_loader, export_loader_version) =
@@ -232,7 +275,8 @@ pub async fn build_export_zip<P: FnMut(ExportProgress)>(
     //    导出不整体失败——离线/无 API key/限流时仍可打包）
     let resolved: HashMap<String, ResolvedMod> = match format {
         ExportFormat::CurseForge => {
-            match cf_reverse_lookup(core, cf_api_key, &mod_jars, progress, cancelled).await {
+            match cf_reverse_lookup(core, cf_api_key, &lookup_candidates, progress, cancelled).await
+            {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("[ModpackExport] CF fingerprint lookup skipped: {e}");
@@ -241,7 +285,7 @@ pub async fn build_export_zip<P: FnMut(ExportProgress)>(
             }
         }
         ExportFormat::Modrinth => {
-            match mr_reverse_lookup(core, &mod_jars, progress, cancelled).await {
+            match mr_reverse_lookup(core, &lookup_candidates, progress, cancelled).await {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("[ModpackExport] Modrinth hash lookup skipped: {e}");
@@ -249,18 +293,18 @@ pub async fn build_export_zip<P: FnMut(ExportProgress)>(
                 }
             }
         }
-        ExportFormat::Qomicex => {
-            // 双来源反查：Modrinth SHA1 优先（直链稳定），未命中的 mods
+        ExportFormat::Qomicex | ExportFormat::QomicexV2 => {
+            // 双来源反查：Modrinth SHA1 优先（直链稳定），未命中的文件
             // 再走 CurseForge fingerprint 兜底（best-effort，失败不影响导出）。
             let mut resolved: HashMap<String, ResolvedMod> =
-                match mr_reverse_lookup(core, &mod_jars, progress, cancelled).await {
+                match mr_reverse_lookup(core, &lookup_candidates, progress, cancelled).await {
                     Ok(r) => r,
                     Err(e) => {
                         eprintln!("[ModpackExport] Modrinth hash lookup skipped: {e}");
                         HashMap::new()
                     }
                 };
-            let unresolved: Vec<ContentEntry> = mod_jars
+            let unresolved: Vec<ContentEntry> = lookup_candidates
                 .iter()
                 .filter(|e| !resolved.contains_key(&e.rel))
                 .cloned()
@@ -291,6 +335,7 @@ pub async fn build_export_zip<P: FnMut(ExportProgress)>(
         current_file: None,
     });
     match format {
+        ExportFormat::QomicexV2 => unreachable!("QomicexV2 已在前面单独处理"),
         ExportFormat::CurseForge => {
             write_cf_manifest(
                 &mut zip,
@@ -342,10 +387,10 @@ pub async fn build_export_zip<P: FnMut(ExportProgress)>(
             // 反查命中的 mods 走 qmodpack.index.json files[]（不打包本体）；
             // 未命中的 mods 兜底进 overrides。非 mod 文件全打包（高压缩）。
             let resolved_rel: HashSet<&str> = resolved.keys().map(|s| s.as_str()).collect();
-            // 为清单收集已解析 mods 的 sha1 + size（CF 反查结果无哈希，需读文件）
+            // 为清单收集已解析文件的 sha1 + size（CF 反查结果无哈希，需读文件）
             let mut mod_sha1s: HashMap<String, String> = HashMap::new();
             let mut mod_sizes: HashMap<String, u64> = HashMap::new();
-            for e in &mod_jars {
+            for e in &lookup_candidates {
                 if !resolved.contains_key(&e.rel) {
                     continue;
                 }
@@ -394,6 +439,501 @@ pub async fn build_export_zip<P: FnMut(ExportProgress)>(
         .map_err(|e| format!("生成 zip 失败: {e}"))?
         .into_inner();
     Ok(bytes)
+}
+
+/// 构建 `.qmodpack2` 导出字节（v2）。
+///
+/// 收集/排除规则沿用 `content`（调用方已按 include_files 过滤）；额外 v2 排除规则在
+/// `modpack_v2::collect_v2_files` 中处理。反查复用 `mr_reverse_lookup`/`cf_reverse_lookup`。
+#[allow(clippy::too_many_arguments)]
+async fn build_export_qmodpack2<P: FnMut(ExportProgress)>(
+    core: &Arc<GameCore>,
+    cf_api_key: &str,
+    instance: &GameInstance,
+    source_dir: &Path,
+    content: &[ContentEntry],
+    name_override: Option<&str>,
+    version_override: Option<&str>,
+    author_override: Option<&str>,
+    opts: &Qmodpack2Options,
+    progress: &mut P,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    use crate::services::modpack_v2;
+
+    // 1. 构建元数据（自动检测 + 手工覆写合并）
+    let mut meta = modpack_v2::V2Meta::default();
+    let auto = auto_v2_meta(instance, source_dir);
+    meta.name = meta_override(name_override, &auto.name);
+    meta.version = meta_override(version_override, &auto.version);
+    let author = meta_override(author_override, &auto.raw_author);
+    meta.author = if author.trim().is_empty() {
+        None
+    } else {
+        Some(author)
+    };
+    meta.description = auto.description.clone();
+    meta.max_memory = auto.max_memory;
+    meta.jvm_args = auto.jvm_args.clone();
+    meta.components = auto.components.clone();
+    meta.icon = auto.icon.clone();
+    meta.patches = auto.patches.clone();
+    meta.libraries = auto.libraries.clone();
+    if let Some(manual) = &opts.meta {
+        // 手工高级设置：非空字段覆盖自动检测
+        if !manual.name.trim().is_empty() {
+            meta.name = manual.name.clone();
+        }
+        if !manual.version.trim().is_empty() {
+            meta.version = manual.version.clone();
+        }
+        if let Some(a) = manual.author.as_deref().filter(|s| !s.trim().is_empty()) {
+            meta.author = Some(a.trim().to_string());
+        }
+        if manual
+            .description
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            meta.description = manual.description.clone();
+        }
+        if manual.max_memory.is_some() {
+            meta.max_memory = manual.max_memory;
+        }
+        if !manual.jvm_args.is_empty() {
+            meta.jvm_args = manual.jvm_args.clone();
+        }
+        if !manual.components.is_empty() {
+            meta.components = manual.components.clone();
+        }
+        if !manual.patches.is_empty() {
+            meta.patches = manual.patches.clone();
+        }
+        if !manual.libraries.is_empty() {
+            meta.libraries = manual.libraries.clone();
+        }
+        if manual.icon.is_some() {
+            meta.icon = manual.icon.clone();
+        }
+    }
+    // 2. 反查适配：复用 mr/cf reverse lookup
+    struct CoreLookup<'a> {
+        core: &'a Arc<GameCore>,
+        cf_api_key: &'a str,
+    }
+    impl<'a> modpack_v2::V2Lookup for CoreLookup<'a> {
+        fn lookup<'b>(
+            &'b self,
+            _root: &'b Path,
+            units: &'b [modpack_v2::LookupUnit],
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            (
+                                HashMap<String, modpack_v2::V2LookupHit>,
+                                HashMap<String, modpack_v2::V2LookupHit>,
+                            ),
+                            String,
+                        >,
+                    > + Send
+                    + 'b,
+            >,
+        > {
+            Box::pin(async move {
+                let mut entries: Vec<ContentEntry> = Vec::new();
+                for u in units {
+                    entries.push(ContentEntry {
+                        rel: u.rel.clone(),
+                        abs: u.abs.clone(),
+                        is_dir: false,
+                    });
+                }
+                let mut noop = |_p: ExportProgress| {};
+                let cancel = AtomicBool::new(false);
+                let mut mr_hits: HashMap<String, modpack_v2::V2LookupHit> = HashMap::new();
+                let mut cf_hits: HashMap<String, modpack_v2::V2LookupHit> = HashMap::new();
+                // 反查候选过滤：mods/*.jar 与 resourcepacks/shaderpacks 单元
+                let cands: Vec<ContentEntry> = entries
+                    .into_iter()
+                    .filter(|e| {
+                        (e.rel.starts_with("mods/") && e.rel.ends_with(".jar"))
+                            || e.rel.starts_with("resourcepacks/")
+                            || e.rel.starts_with("shaderpacks/")
+                    })
+                    .collect();
+                if cands.is_empty() {
+                    return Ok((mr_hits, cf_hits));
+                }
+                let resolved_mr =
+                    match mr_reverse_lookup(self.core, &cands, &mut noop, &cancel).await {
+                        Ok(r) => r,
+                        Err(e) => {
+                            eprintln!("[ModpackExport] v2 Modrinth hash lookup skipped: {e}");
+                            HashMap::new()
+                        }
+                    };
+                let mut resolved_cf_entries: Vec<ContentEntry> = Vec::new();
+                for e in &cands {
+                    if let Some(m) = resolved_mr.get(&e.rel) {
+                        if let (Some(url), Some(sha1)) =
+                            (m.mr_download_url.clone(), m.mr_sha1.clone())
+                        {
+                            mr_hits.insert(
+                                e.rel.clone(),
+                                modpack_v2::V2LookupHit::from_mr(
+                                    url,
+                                    sha1,
+                                    m.mr_size.unwrap_or(0) as u64,
+                                    None,
+                                ),
+                            );
+                        }
+                    } else {
+                        resolved_cf_entries.push(e.clone());
+                    }
+                }
+                if !resolved_cf_entries.is_empty() {
+                    match cf_reverse_lookup(
+                        self.core,
+                        self.cf_api_key,
+                        &resolved_cf_entries,
+                        &mut noop,
+                        &cancel,
+                    )
+                    .await
+                    {
+                        Ok(cf) => {
+                            for (rel, m) in cf {
+                                if let (Some(pid), Some(fid)) = (m.cf_project_id, m.cf_file_id) {
+                                    // CF 指纹：对命中文件按 CurseForge 算法计算（与 API 一致）；
+                                    // 读文件失败则留空，写清单时省略 hash 字段（verify 要求十进制串）。
+                                    let fingerprint = resolved_cf_entries
+                                        .iter()
+                                        .find(|e| e.rel == rel)
+                                        .and_then(|e| std::fs::read(&e.abs).ok())
+                                        .map(|data| {
+                                            qomicex_core::util::murmurhash2::curse_forge_fingerprint(
+                                                &data,
+                                            )
+                                            .to_string()
+                                        })
+                                        .unwrap_or_default();
+                                    cf_hits.insert(
+                                        rel,
+                                        modpack_v2::V2LookupHit::from_cf(
+                                            pid as u64,
+                                            fid as u64,
+                                            None,
+                                            fingerprint,
+                                            None,
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[ModpackExport] v2 CF fingerprint lookup skipped: {e}");
+                        }
+                    }
+                }
+                Ok((mr_hits, cf_hits))
+            })
+        }
+    }
+
+    // 3. 准备输入文件列表（相对路径 + 绝对路径；排目录）
+    let mut all_files: Vec<(String, PathBuf)> = Vec::new();
+    for e in content {
+        if e.is_dir {
+            continue;
+        }
+        all_files.push((e.rel.clone(), e.abs.clone()));
+    }
+    all_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // 4. 打包
+    let lookup_impl = CoreLookup { core, cf_api_key };
+    let mut progress_cb = |stage: &'static str, action: String| {
+        let percent = match stage {
+            "lookup" => 10.0,
+            "preprocess" => 30.0,
+            "compress" => 70.0,
+            _ => 50.0,
+        };
+        progress(ExportProgress {
+            stage,
+            percent,
+            current_file: if action.is_empty() {
+                None
+            } else {
+                Some(action)
+            },
+        });
+    };
+    let pack_opts = modpack_v2::PackV2Options {
+        saves_sbk: opts.saves_sbk,
+        optimize_resourcepacks: opts.optimize_resourcepacks,
+        minify_shaderpacks: opts.minify_shaderpacks,
+        no_lookup: opts.no_lookup,
+    };
+    let bytes = modpack_v2::pack_v2(
+        source_dir,
+        &instance.name,
+        &all_files,
+        &meta,
+        &pack_opts,
+        if opts.no_lookup {
+            None
+        } else {
+            Some(&lookup_impl as &dyn modpack_v2::V2Lookup)
+        },
+        &mut progress_cb,
+        cancelled,
+    )
+    .await?;
+
+    // 5. 导出后 verify 自检（可跳过）
+    if !opts.skip_verify {
+        progress(ExportProgress {
+            stage: "verify",
+            percent: 95.0,
+            current_file: Some("校验整合包".to_string()),
+        });
+        if let Err(e) = modpack_v2::verify_bytes(&bytes) {
+            return Err(format!("导出后校验失败: {e}"));
+        }
+    }
+    progress(ExportProgress {
+        stage: "packing",
+        percent: 100.0,
+        current_file: None,
+    });
+    Ok(bytes)
+}
+
+/// 自动检测的 v2 元数据（从 `qomicex.json` + 实例目录 + 版本 JSON）。
+struct AutoV2Meta {
+    name: String,
+    version: String,
+    raw_author: String,
+    description: Option<String>,
+    max_memory: Option<u32>,
+    jvm_args: Vec<String>,
+    components: Vec<crate::services::modpack_v2::Component>,
+    icon: Option<(String, Vec<u8>)>,
+    patches: Vec<(String, String, Vec<u8>)>,
+    libraries: Vec<(String, Vec<u8>)>,
+}
+
+fn auto_v2_meta(instance: &GameInstance, source_dir: &Path) -> AutoV2Meta {
+    use crate::services::modpack_v2::{Component, ComponentSource};
+    let name = instance
+        .modpack_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&instance.name)
+        .to_string();
+    let version = instance
+        .modpack_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("1.0.0")
+        .to_string();
+    let raw_author = instance.modpack_author.clone().unwrap_or_default();
+    let description = instance
+        .modpack_summary
+        .clone()
+        .filter(|s| !s.trim().is_empty());
+
+    // 读 qomicex.json 的 jvmArgs / maxMemory（可能不存在）
+    let mut jvm_args: Vec<String> = Vec::new();
+    let mut max_memory: Option<u32> = None;
+    if let Ok(text) =
+        std::fs::read_to_string(source_dir.join(crate::services::instance_config::CONFIG_FILE))
+    {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(arr) = v.get("jvmArgs").and_then(|a| a.as_array()) {
+                jvm_args = arr
+                    .iter()
+                    .filter_map(|x| x.as_str())
+                    .map(str::to_string)
+                    .collect();
+            } else if let Some(s) = v.get("jvmArgs").and_then(|a| a.as_str()) {
+                jvm_args = split_jvm_args(s);
+            }
+            if let Some(m) = v.get("maxMemory").and_then(|m| m.as_u64()) {
+                max_memory = Some(m as u32);
+            }
+        }
+    }
+    if max_memory.is_none() && instance.max_memory > 0 {
+        max_memory = Some(instance.max_memory as u32);
+    }
+    if jvm_args.is_empty() {
+        if let Some(s) = instance
+            .jvm_args
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            jvm_args = split_jvm_args(s);
+        }
+    }
+
+    // icon：实例目录下的 icon.png（若有）
+    let mut icon: Option<(String, Vec<u8>)> = None;
+    let icon_path = source_dir.join("icon.png");
+    if let Ok(data) = std::fs::read(&icon_path) {
+        if !data.is_empty() {
+            icon = Some(("icon.png".to_string(), data));
+        }
+    }
+
+    // components：按实例 loader/gameVersion 生成
+    let mut components: Vec<Component> = Vec::new();
+    let gv = instance.game_version.trim();
+    if !gv.is_empty() {
+        components.push(Component {
+            uid: "net.minecraft".to_string(),
+            version: gv.to_string(),
+            source: ComponentSource::Remote,
+            patch: None,
+            dependency_only: None,
+        });
+    }
+    if let Some(lv) = instance
+        .loader
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let lower = lv.to_ascii_lowercase();
+        let uid = match lower.as_str() {
+            "neoforge" => "net.neoforged",
+            "forge" => "net.minecraftforge",
+            "fabric" => "net.fabricmc.fabric-loader",
+            "quilt" => "org.quiltmc.quilt-loader",
+            "liteloader" => "net.minecraft.liteloader",
+            "optifine" => "net.optifine",
+            other => other,
+        };
+        components.push(Component {
+            uid: uid.to_string(),
+            version: instance.loader_version.clone().unwrap_or_default(),
+            source: ComponentSource::Remote,
+            patch: None,
+            dependency_only: None,
+        });
+    }
+
+    // patches：实例目录下的 patches/*.json（作为 local 组件补丁）——仅收集，不自动挂组件
+    let mut patches: Vec<(String, String, Vec<u8>)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(source_dir.join("patches")) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") || !p.is_file() {
+                continue;
+            }
+            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if let Ok(data) = std::fs::read(&p) {
+                patches.push((stem.to_string(), format!("patches/{stem}.json"), data));
+            }
+        }
+    }
+
+    // libraries：实例版本 JSON 里 url 为空的库（启动器无法下载 → 内嵌）
+    let mut libraries: Vec<(String, Vec<u8>)> = Vec::new();
+    let shared_libraries = source_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("libraries"));
+    let mut seen_lib: HashSet<String> = HashSet::new();
+    if let Some(shared) = shared_libraries {
+        let version_json_path = source_dir.join(format!("{}.json", instance.name));
+        if let Ok(text) = std::fs::read_to_string(&version_json_path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(libs) = v.get("libraries").and_then(|l| l.as_array()) {
+                    for l in libs {
+                        let Some(maven_name) = l.get("name").and_then(|n| n.as_str()) else {
+                            continue;
+                        };
+                        let art_url = l
+                            .get("downloads")
+                            .and_then(|d| d.get("artifact"))
+                            .and_then(|a| a.get("url"))
+                            .and_then(|u| u.as_str())
+                            .unwrap_or("");
+                        if !art_url.is_empty() {
+                            continue;
+                        }
+                        let art_path = l
+                            .get("downloads")
+                            .and_then(|d| d.get("artifact"))
+                            .and_then(|a| a.get("path"))
+                            .and_then(|p| p.as_str())
+                            .map(String::from)
+                            .unwrap_or_else(|| {
+                                qomicex_core::util::lib_helper::maven_to_path(maven_name)
+                            });
+                        if art_path.is_empty() || !seen_lib.insert(art_path.clone()) {
+                            continue;
+                        }
+                        let cand =
+                            shared.join(art_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                        if let Ok(data) = std::fs::read(&cand) {
+                            libraries.push((art_path, data));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    AutoV2Meta {
+        name,
+        version,
+        raw_author,
+        description,
+        max_memory,
+        jvm_args,
+        components,
+        icon,
+        patches,
+        libraries,
+    }
+}
+
+fn split_jvm_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote: Option<char> = None;
+    for c in s.chars() {
+        if let Some(q) = in_quote {
+            if c == q {
+                in_quote = None;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => in_quote = Some(c),
+            ' ' | '\t' | '\n' | '\r' => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -463,6 +1003,11 @@ fn collect_export_tree(root: &Path, version_dir_name: &str) -> Result<Vec<Export
                 if EXCLUDED_DIRS.iter().any(|d| lower == *d) {
                     continue;
                 }
+                // 信雅互联（Sinytra Connector）生成的临时目录：不是正式模组文件，
+                // 所有导出格式与文件树一律跳过（其子树也不再递归）。
+                if lower == ".connector" && rel_dir.eq_ignore_ascii_case("mods") {
+                    continue;
+                }
                 let children = walk(&path, &rel, version_json, version_jar)?;
                 let size: u64 = children.iter().map(|c| c.size).sum();
                 let file_count: u64 = children.iter().map(|c| c.file_count).sum();
@@ -528,6 +1073,32 @@ fn flatten_tree(root: &Path, nodes: &[ExportTreeNode], out: &mut Vec<ContentEntr
             });
         }
     }
+}
+
+/// 反查候选集：`mods/*.jar` 与 `resourcepacks/`、`shaderpacks/` 的顶层文件。
+///
+/// 目录包（`resourcepacks/MyPack/...`）与嵌套子目录没有单一可哈希文件，
+/// 不进候选集，导出时整体落入 overrides。顺序与 `content` 一致。
+fn lookup_candidates(content: &[ContentEntry]) -> Vec<ContentEntry> {
+    const PACK_DIRS: &[&str] = &["resourcepacks/", "shaderpacks/"];
+    content
+        .iter()
+        .filter(|e| {
+            if e.is_dir {
+                return false;
+            }
+            if e.rel.starts_with("mods/") {
+                // 只认 mods 目录下的直接 .jar（嵌套子目录不算 mod）
+                return e.rel.ends_with(".jar") && !e.rel["mods/".len()..].contains('/');
+            }
+            PACK_DIRS.iter().any(|prefix| {
+                e.rel
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// 按包含白名单过滤内容条目：文件必须命中白名单；目录仅当其子树
@@ -975,6 +1546,10 @@ fn write_qml_index<W: Write + std::io::Seek>(
             );
             entry.insert("projectId".to_string(), serde_json::Value::from(pid));
             entry.insert("fileId".to_string(), serde_json::Value::from(fid));
+            // CF 反查只给 projectID:fileID，目标落盘路径以本地相对路径为准随条目写出，
+            // 安装端据此落盘（含 resourcepacks/shaderpacks 下的文件）而不是硬编码 mods/。
+            // `path` 字段写的就是本地相对路径（与 Modrinth 条目同语义）。
+            entry.insert("path".to_string(), serde_json::Value::String(path.clone()));
         } else {
             // 反查信息不全（理论不可达：resolved 必有其一）——跳过该条，文件已在 overrides
             continue;
@@ -1006,24 +1581,11 @@ fn write_qml_index<W: Write + std::io::Seek>(
     Ok(())
 }
 
-/// 已压缩/二进制格式（二次压缩无收益甚至变大）：QML 高压缩打包时用 Stored。
-fn is_already_compressed(rel: &str) -> bool {
-    const COMPRESSED_EXTS: &[&str] = &[
-        "zip", "jar", "mrpack", "qmodpack", "7z", "gz", "xz", "zst", "bz2", "png", "jpg", "jpeg",
-        "webp", "gif", "ico", "ogg", "mp3", "mp4", "flac", "wav",
-    ];
-    let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    COMPRESSED_EXTS.contains(&ext.as_str())
-}
-
-/// 写入 `overrides/` 内容目录；`skip_rels` 内的相对路径（mods 已入 files[]）跳过。
+/// 写入 `overrides/` 内容目录；`skip_rels` 内的是已入 files[] 的相对路径，跳过。
 /// 逐文件回调进度（阶段 `packing`，35→100）并在每个文件前检查取消标志。
 ///
-/// 写入 Qomicex 包的实例设置（脱敏）：只含可跨机器复用的字段
-/// （内存/JVM/版本隔离/校验开关），不含本机 Java 路径、分组与统计。
-///
-/// 落在 `overrides/qomicex.json`：导入时释放到 `versions/{name}`，读取时被逐键采纳；
-/// 不影响导出方本地设置（只读快照，不回写）。
+/// Qomicex 格式（`level9`）统一用 Deflated level 9：已压缩格式（png/zip 等）
+/// 也参与 deflate，不再用 Stored。
 fn write_instance_config_override<W: Write + std::io::Seek>(
     zip: &mut ZipWriter<W>,
     opts: &SimpleFileOptions,
@@ -1051,7 +1613,7 @@ fn write_overrides<W: Write + std::io::Seek, P: FnMut(ExportProgress)>(
     skip_rels: &HashSet<&str>,
     progress: &mut P,
     cancelled: &AtomicBool,
-    high_compression: bool,
+    level9: bool,
 ) -> Result<(), String> {
     let n = content.len().max(1) as f64;
     for (i, e) in content.iter().enumerate() {
@@ -1062,14 +1624,10 @@ fn write_overrides<W: Write + std::io::Seek, P: FnMut(ExportProgress)>(
         if skip_rels.contains(e.rel.as_str()) {
             continue;
         }
-        let file_opts = if high_compression && !e.is_dir {
-            if is_already_compressed(&e.rel) {
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)
-            } else {
-                SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Deflated)
-                    .compression_level(Some(9))
-            }
+        let file_opts = if level9 && !e.is_dir {
+            SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .compression_level(Some(9))
         } else {
             *opts
         };

@@ -75,7 +75,7 @@ export default function ImportDialog({ open, onClose, gameDir, versionIsolation 
       if (!paths?.length) return
       const reqId = ++parseReqIdRef.current
       const p = paths[0]
-      if (/\.(zip|mrpack|qmodpack)$/i.test(p)) {
+      if (/\.(zip|mrpack|qmodpack|qmodpack2)$/i.test(p)) {
         setSourcePath(p)
         setStep('parsing')
         setError('')
@@ -127,7 +127,7 @@ export default function ImportDialog({ open, onClose, gameDir, versionIsolation 
 
   const handleFileSelect = async () => {
     const { open } = await import('@tauri-apps/plugin-dialog')
-    const file = await open({ multiple: false, filters: [{ name: 'Modpack', extensions: ['zip', 'mrpack', 'qmodpack'] }] })
+    const file = await open({ multiple: false, filters: [{ name: 'Modpack', extensions: ['zip', 'mrpack', 'qmodpack', 'qmodpack2'] }] })
     if (typeof file !== 'string' || !file) return
     const reqId = ++parseReqIdRef.current
     setStep('parsing')

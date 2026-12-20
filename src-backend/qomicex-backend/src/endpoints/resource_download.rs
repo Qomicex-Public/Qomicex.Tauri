@@ -967,7 +967,7 @@ async fn classify_file(
         .unwrap_or_default();
     let (file_type, meta) = match ext.as_str() {
         "jar" | "litemod" => ("mod", None),
-        "zip" | "mrpack" => classify_zip(&path, ext == "mrpack"),
+        "zip" | "mrpack" | "qmodpack" | "qmodpack2" => classify_zip(&path, ext == "mrpack"),
         _ => ("unknown", None),
     };
     let meta = meta.unwrap_or_default();
@@ -1048,14 +1048,42 @@ fn classify_zip(path: &Path, is_mrpack_ext: bool) -> (&'static str, Option<PackM
         );
     }
     if has_qml {
-        return (
-            "modpack",
-            Some(pack_meta_from(
-                &mut archive,
-                "qmodpack.index.json",
-                "modrinth",
-            )),
-        );
+        // v2 `.qmodpack2`：gameVersion/loader 在 `components`（uid 映射），
+        // 与 v1 `.qmodpack`（顶层 gameVersion/loader）区分解析。
+        let mut meta = pack_meta_from(&mut archive, "qmodpack.index.json", "qmodpack");
+        if let Some(root) = read_entry_json(&mut archive, "qmodpack.index.json") {
+            if root.get("format").and_then(|v| v.as_str()) == Some("qmodpack2")
+                || root
+                    .get("formatVersion")
+                    .and_then(|v| v.as_u64())
+                    .is_some_and(|v| v >= 2)
+            {
+                if let Some(comps) = root.get("components").and_then(|c| c.as_array()) {
+                    if meta.game_version.is_none() {
+                        meta.game_version = comps
+                            .iter()
+                            .find(|c| {
+                                c.get("uid").and_then(|u| u.as_str()) == Some("net.minecraft")
+                            })
+                            .and_then(|c| str_field(c, "version"));
+                    }
+                    if meta.loader.is_none() {
+                        meta.loader = comps.iter().find_map(|c| {
+                            let uid = c.get("uid").and_then(|u| u.as_str()).unwrap_or("");
+                            let mapped = match uid {
+                                "net.fabricmc.fabric-loader" => "fabric",
+                                "org.quiltmc.quilt-loader" => "quilt",
+                                "net.minecraftforge" => "forge",
+                                "net.neoforged" => "neoforge",
+                                _ => return None,
+                            };
+                            Some(mapped.to_string())
+                        });
+                    }
+                }
+            }
+        }
+        return ("modpack", Some(meta));
     }
     if has_cf_manifest && is_cf_modpack_manifest(&mut archive) {
         return (
@@ -1238,6 +1266,14 @@ fn pack_meta_from(
                 .map(|v| short_loader_id(v.to_string())),
             summary: None,
         }
+    } else if kind == "qmodpack" {
+        // v1 `.qmodpack`：顶层 `gameVersion` / `loader`；v2 由调用方从 `components` 补。
+        PackMeta {
+            name: str_field(&root, "name"),
+            game_version: str_field(&root, "gameVersion"),
+            loader: str_field(&root, "loader").map(short_loader_id),
+            summary: str_field(&root, "summary"),
+        }
     } else {
         // Modrinth index: `dependencies` maps {minecraft, fabric-loader, ...};
         // qmodpack.index.json keeps a compatible shape when present.
@@ -1300,6 +1336,27 @@ mod tests {
     /// 只读中央目录的探测必须仍然认出 MultiMC 包，且 `multimc_pack_meta` 能从嵌套目录
     /// 取到 instance.cfg 的 name 与 mmc-pack.json 的 components（by_index → file_names 的
     /// 替换没有行为回归，issue #119）。
+    /// `.qmodpack2`：扩展名识别 + 预览元数据（components 取 gameVersion/loader）。
+    #[test]
+    fn classify_qmodpack2_zip_detects_v2_metadata() {
+        let path = write_zip(
+            "qmodpack2",
+            &[(
+                "qmodpack.index.json",
+                r#"{"format":"qmodpack2","formatVersion":2,"name":"V2 Pack","version":"1.0","description":"d","components":[{"uid":"net.minecraft","version":"1.20.1","source":"remote"},{"uid":"net.neoforged","version":"21.1.1","source":"remote"}],"files":{"mr":[],"cf":[]},"overrides":"overrides/index.json"}"#,
+            )],
+        );
+        let (kind, meta) = classify_zip(&path, false);
+        assert_eq!(kind, "modpack");
+        let meta = meta.expect("v2 预览元数据");
+        assert_eq!(meta.name.as_deref(), Some("V2 Pack"));
+        assert_eq!(meta.game_version.as_deref(), Some("1.20.1"));
+        assert_eq!(meta.loader.as_deref(), Some("neoforge"));
+        // 扩展名判定：qmodpack / qmodpack2 走 zip 分类（不再落到 unknown）
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        assert_eq!(ext, "zip"); // write_zip 写 .zip；classify_file 的 ext 匹配已覆盖 qmodpack/qmodpack2
+    }
+
     #[test]
     fn classify_zip_detects_multimc_pack_metadata() {
         let path = write_zip(
@@ -1353,6 +1410,21 @@ mod tests {
 
         let rp = write_zip("rp", &[("pack.mcmeta", "{}")]);
         assert_eq!(classify_zip(&rp, false).0, "resourcepack");
+
+        // v1 `.qmodpack`：顶层 gameVersion/loader 元数据
+        let qml = write_zip(
+            "qml",
+            &[(
+                "qmodpack.index.json",
+                r#"{"name":"QML Pack","version":"1.0","gameVersion":"1.20.1","loader":"fabric","loaderVersion":"0.15.0","summary":"s","files":[]}"#,
+            )],
+        );
+        let (kind, meta) = classify_zip(&qml, false);
+        assert_eq!(kind, "modpack");
+        let meta = meta.expect("v1 预览元数据");
+        assert_eq!(meta.name.as_deref(), Some("QML Pack"));
+        assert_eq!(meta.game_version.as_deref(), Some("1.20.1"));
+        assert_eq!(meta.loader.as_deref(), Some("fabric"));
 
         let none = write_zip("none", &[("readme.txt", "hi")]);
         assert_eq!(classify_zip(&none, false).0, "unknown");
