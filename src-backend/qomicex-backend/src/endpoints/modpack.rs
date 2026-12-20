@@ -4506,7 +4506,7 @@ pub(crate) async fn run_modpack_pipeline(
             handle.mark_step("parse-modpack", "done");
         }
     } else if src == "modrinth" || src == "curseforge" {
-        handle.set_stage("downloading-modpack");
+        handle.set_branch_stage("download-modpack", "downloading-modpack");
         handle.mark_step("download-modpack", "active");
         let files = modpack_files.ok_or("整合包下载链接缺失")?;
         let first = files.first().ok_or("整合包下载链接缺失")?;
@@ -4521,7 +4521,9 @@ pub(crate) async fn run_modpack_pipeline(
         let path = temp_dir.join(format!("modpack-{version_dir_name}.{ext}"));
         handle.update(|f| {
             f.set_status(InstallStatus::Downloading);
-            f.current_file = format!("整合包包体: {url}");
+        });
+        handle.branch_update("download-modpack", |bp| {
+            bp.current_file = format!("整合包包体: {url}");
         });
         // 包包体也是 Modrinth/CF CDN 文件，同样按资源下载源重写；headers 按原始 host 判断。
         let mirror_url = crate::services::source_policy::mod_primary(url, &plan);
@@ -4545,6 +4547,7 @@ pub(crate) async fn run_modpack_pipeline(
         )
         .await?;
         handle.mark_step("download-modpack", "done");
+        handle.clear_branch("download-modpack");
 
         // === 2. 解析 manifest，补全游戏版本/加载器 ==="
         handle.set_stage("parsing-modpack");
@@ -4621,8 +4624,8 @@ pub(crate) async fn run_modpack_pipeline(
     let branch_game = async move {
         h_e.update(|f| {
             f.set_status(InstallStatus::Installing);
-            f.current_file = loader_msg;
         });
+        h_e.branch_update("fetch-json", |bp| bp.current_file = loader_msg);
         run_install_pipeline(&h_e, mgr_e, hc_e, cf_api_key, data_e, GAME_BUDGET).await
     };
 
@@ -4636,8 +4639,9 @@ pub(crate) async fn run_modpack_pipeline(
     let zip_g = zip_path.clone();
     let parsed_g = parsed.take();
     let branch_files = async move {
+        let _files_branch = h_g.branch_guard("download-files");
         h_g.mark_step("download-files", "active");
-        h_g.set_stage("modpack-files");
+        h_g.set_branch_stage("download-files", "modpack-files");
         let result: Result<Vec<String>, String> = match src_g.as_str() {
             "modrinth" => {
                 let p = parsed_g.as_ref().expect("modrinth 必有解析结果");
@@ -4690,8 +4694,9 @@ pub(crate) async fn run_modpack_pipeline(
                     .filter_map(|(_, fid)| fid.parse::<i64>().ok())
                     .collect();
                 let cf = core_g.create_curseforge_source(cf_api_key);
-                h_g.update(|f| {
-                    f.current_file = format!("批量解析 CurseForge 文件链接 ({} 个)...", fids.len());
+                h_g.branch_update("download-files", |bp| {
+                    bp.current_file =
+                        format!("批量解析 CurseForge 文件链接 ({} 个)...", fids.len());
                 });
                 let info_map = cf
                     .get_files_batch(&fids)
@@ -4865,8 +4870,8 @@ pub(crate) async fn run_modpack_pipeline(
                     }
                 }
                 if !placeholder_fids.is_empty() {
-                    h_g.update(|f| {
-                        f.current_file = format!(
+                    h_g.branch_update("download-files", |bp| {
+                        bp.current_file = format!(
                             "批量解析 CurseForge 文件链接 ({} 个)...",
                             placeholder_fids.len()
                         );
@@ -4967,8 +4972,9 @@ pub(crate) async fn run_modpack_pipeline(
         if !has_overrides {
             return Ok(());
         }
+        let _overrides_branch = h_o.branch_guard("overrides");
         h_o.mark_step("overrides", "active");
-        h_o.set_stage("modpack-overrides");
+        h_o.set_branch_stage("overrides", "modpack-overrides");
         if src_o == "modrinth" || src_o == "curseforge" {
             let factory = DefaultInstallerFactory;
             let zip_str = zip_o

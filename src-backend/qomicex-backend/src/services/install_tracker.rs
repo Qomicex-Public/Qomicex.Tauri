@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -216,6 +217,29 @@ impl InstallHandle {
         self.update(|f| f.stage = stage.to_string());
     }
 
+    /// 设置某并行分支的 stage（按分支聚合展示，互不覆盖）。
+    pub fn set_branch_stage(&self, branch: &str, stage: &str) {
+        self.update(|f| f.set_branch_stage(branch, stage));
+    }
+
+    /// 更新某分支的 current_file / progress / speed。
+    pub fn branch_update(&self, branch: &str, f: impl FnOnce(&mut BranchProgress)) {
+        self.update(|pf| pf.update_branch(branch, f));
+    }
+
+    /// 清除分支状态（分支退出/失败/取消时由 [`BranchGuard`] 自动调用）。
+    pub fn clear_branch(&self, branch: &str) {
+        self.update(|f| f.clear_branch(branch));
+    }
+
+    /// 分支生命周期守卫：离开作用域（含 `?` 提前返回/取消）时清理分支。
+    pub fn branch_guard(&self, branch: &str) -> BranchGuard {
+        BranchGuard {
+            handle: self.clone(),
+            branch: branch.to_string(),
+        }
+    }
+
     /// 设置任务显示标题（前端自动补卡用；仅后端发起的任务需要）。
     pub fn set_title(&self, title: &str) {
         self.update(|f| f.title = Some(title.to_string()));
@@ -374,6 +398,40 @@ impl InstallHandle {
     }
 }
 
+/// 并行分支的进度切片。stage/current_file 等按分支隔离，`to_progress` 合成对外字段。
+#[derive(Clone, Debug)]
+pub struct BranchProgress {
+    pub stage: String,
+    pub current_file: String,
+    pub current_file_progress: f64,
+    pub speed: f64,
+    pub updated_at: Instant,
+}
+
+impl BranchProgress {
+    fn new() -> Self {
+        Self {
+            stage: String::new(),
+            current_file: String::new(),
+            current_file_progress: 0.0,
+            speed: 0.0,
+            updated_at: Instant::now(),
+        }
+    }
+}
+
+/// 分支生命周期守卫：Drop 时清除该分支（覆盖成功、错误、取消与 panic）。
+pub struct BranchGuard {
+    handle: InstallHandle,
+    branch: String,
+}
+
+impl Drop for BranchGuard {
+    fn drop(&mut self) {
+        self.handle.clear_branch(&self.branch);
+    }
+}
+
 /// 可写进度字段（`update` 闭包的自变量）。
 pub struct ProgressField {
     pub status: String,
@@ -401,6 +459,8 @@ pub struct ProgressField {
     /// 直接覆写 `total_files/completed_files`，UI 上表现为 23/199 → 0/1 来回跳。
     /// 改为按批次登记、汇总展示：分母只增，已完成数只增。
     file_batches: std::collections::HashMap<u64, FileBatchCount>,
+    /// 并行分支进度表（键为既有 step_id）。空表时沿用上面的 legacy 字段。
+    branch_progress: HashMap<String, BranchProgress>,
 }
 
 /// 单个下载批次的文件计数（计划数 / 已完成数）。
@@ -427,6 +487,80 @@ const REGISTRY_RETENTION: std::time::Duration = std::time::Duration::from_secs(1
 
 impl ProgressField {
     fn to_progress(&self, instance_id: &str, kind: &str, is_paused: bool) -> InstallProgress {
+        let now = Instant::now();
+        let fresh = std::time::Duration::from_secs(3);
+        let mut stage = self.stage.clone();
+        let mut current_file = self.current_file.clone();
+        let mut current_file_progress = self.current_file_progress;
+        let mut speed = self.speed;
+        if !self.branch_progress.is_empty() {
+            let effective = |bp: &BranchProgress| {
+                if now.saturating_duration_since(bp.updated_at) <= fresh {
+                    bp.speed.max(0.0)
+                } else {
+                    0.0
+                }
+            };
+            speed = self.branch_progress.values().map(effective).sum();
+
+            let mut best_file: Option<&BranchProgress> = None;
+            for bp in self.branch_progress.values() {
+                if bp.current_file.is_empty() {
+                    continue;
+                }
+                let better = match best_file {
+                    None => true,
+                    Some(cur) => {
+                        let (a, b) = (effective(bp), effective(cur));
+                        a > b || (a == b && bp.updated_at > cur.updated_at)
+                    }
+                };
+                if better {
+                    best_file = Some(bp);
+                }
+            }
+            if best_file.is_none() {
+                best_file = self.branch_progress.values().max_by(|a, b| {
+                    effective(a)
+                        .total_cmp(&effective(b))
+                        .then(a.updated_at.cmp(&b.updated_at))
+                });
+            }
+            if let Some(bp) = best_file {
+                current_file = bp.current_file.clone();
+                current_file_progress = bp.current_file_progress;
+            }
+
+            // 活跃分支中步骤顺序最靠前者决定 stage；legacy finishing/completed
+            // 仅在全部下载分支清空（branch_progress 为空）后才会被采用。
+            let mut best_stage: Option<(&str, &BranchProgress, usize)> = None;
+            for (key, bp) in &self.branch_progress {
+                if bp.stage.is_empty() {
+                    continue;
+                }
+                let rank = self
+                    .steps
+                    .iter()
+                    .position(|s| s.id == *key)
+                    .unwrap_or(usize::MAX);
+                let better = match best_stage {
+                    None => true,
+                    Some((_, cur, cur_rank)) => {
+                        rank < cur_rank || (rank == cur_rank && bp.updated_at > cur.updated_at)
+                    }
+                };
+                if better {
+                    best_stage = Some((key.as_str(), bp, rank));
+                }
+            }
+            if let Some((_, bp, _)) = best_stage {
+                stage = bp.stage.clone();
+            }
+        }
+        if is_paused {
+            speed = 0.0;
+            stage = "paused".to_string();
+        }
         InstallProgress {
             instance_id: instance_id.to_string(),
             status: self.status.clone(),
@@ -435,15 +569,43 @@ impl ProgressField {
             total_files: self.total_files,
             completed_files: self.completed_files,
             failed_files: self.failed_files,
-            current_file: self.current_file.clone(),
+            current_file,
             blocked_files: self.blocked_files,
-            current_file_progress: self.current_file_progress,
-            speed: self.speed,
+            current_file_progress,
+            speed,
             is_paused,
-            stage: self.stage.clone(),
+            stage,
             kind: kind.to_string(),
             title: self.title.clone(),
             steps: self.steps.clone(),
+        }
+    }
+
+    pub fn set_branch_stage(&mut self, branch: &str, stage: &str) {
+        let now = Instant::now();
+        let entry = self
+            .branch_progress
+            .entry(branch.to_string())
+            .or_insert_with(BranchProgress::new);
+        entry.stage = stage.to_string();
+        entry.updated_at = now;
+    }
+
+    pub fn update_branch(&mut self, branch: &str, f: impl FnOnce(&mut BranchProgress)) {
+        let now = Instant::now();
+        let entry = self
+            .branch_progress
+            .entry(branch.to_string())
+            .or_insert_with(BranchProgress::new);
+        f(entry);
+        entry.updated_at = now;
+    }
+
+    pub fn clear_branch(&mut self, branch: &str) {
+        if self.branch_progress.remove(branch).is_some() && self.branch_progress.is_empty() {
+            self.current_file.clear();
+            self.current_file_progress = 0.0;
+            self.speed = 0.0;
         }
     }
 
@@ -584,6 +746,7 @@ impl InstallState {
                 title: None,
                 terminal_at: None,
                 file_batches: std::collections::HashMap::new(),
+                branch_progress: HashMap::new(),
             }),
             cancelled: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -1103,6 +1266,7 @@ mod tests {
             title: None,
             terminal_at: None,
             file_batches: std::collections::HashMap::new(),
+            branch_progress: HashMap::new(),
         }
     }
 
@@ -1257,6 +1421,51 @@ mod tests {
         assert_eq!((f.completed_files, f.total_files), (210, 230));
         f.set_file_batch_done(3, 99);
         assert_eq!(f.completed_files, 216);
+    }
+
+    #[test]
+    fn branch_progress_aggregates_speed_stage_and_clears() {
+        let mut f = field();
+        f.steps = [
+            spec("download-files", 30.0),
+            spec("game-files", 20.0),
+            spec("finalize", 8.0),
+        ]
+        .iter()
+        .map(|s| InstallStep::pending(s.id, s.weight))
+        .collect();
+        f.stage = "finishing".to_string();
+        f.set_branch_stage("download-files", "modpack-files");
+        f.set_branch_stage("game-files", "downloading-base");
+        f.update_branch("download-files", |bp| {
+            bp.speed = 100_000.0;
+            bp.current_file = "mod.jar".to_string();
+            bp.current_file_progress = 40.0;
+        });
+        f.update_branch("game-files", |bp| {
+            bp.speed = 200_000.0;
+            bp.current_file = "lib.jar".to_string();
+            bp.current_file_progress = 60.0;
+        });
+
+        let p = f.to_progress("i", "modpack", false);
+        assert!((p.speed - 300_000.0).abs() < 0.1, "speed={}", p.speed);
+        assert_eq!(p.current_file, "lib.jar");
+        assert_eq!(p.current_file_progress, 60.0);
+        assert_eq!(p.stage, "modpack-files", "不应显示 legacy finishing");
+        assert_ne!(p.stage, "finishing");
+
+        f.clear_branch("download-files");
+        let p = f.to_progress("i", "modpack", false);
+        assert!((p.speed - 200_000.0).abs() < 0.1);
+        assert_eq!(p.current_file, "lib.jar");
+        assert_eq!(p.stage, "downloading-base");
+
+        f.clear_branch("game-files");
+        let p = f.to_progress("i", "modpack", false);
+        assert_eq!(p.speed, 0.0);
+        assert_eq!(p.current_file, "");
+        assert_eq!(p.stage, "finishing");
     }
 
     #[test]

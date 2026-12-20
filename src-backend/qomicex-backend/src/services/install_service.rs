@@ -13,7 +13,7 @@
 //! 下载统一走 `DownloadManager`（pause/resume/cancel 由事件循环协作），
 //! 与源 `DownloadSession` 的语义对齐。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -218,7 +218,7 @@ pub async fn run_install_pipeline(
 
     check_cancel(handle)?;
     handle.set_status(InstallStatus::Downloading);
-    handle.set_stage("fetching-json");
+    handle.set_branch_stage("fetch-json", "fetching-json");
     handle.mark_step("fetch-json", "active");
 
     // === Phase 1: 版本清单 + 原始版本 JSON ===
@@ -241,6 +241,7 @@ pub async fn run_install_pipeline(
         .await
         .map_err(|e| format!("读取版本 JSON 失败: {e}"))?;
     handle.mark_step("fetch-json", "done");
+    handle.clear_branch("fetch-json");
 
     // === 修正版本 JSON 的 id 与版本目录一致 ===
     let mut node: Value =
@@ -273,7 +274,7 @@ pub async fn run_install_pipeline(
     // 扫描只做本地文件存在性检查，不占下载带宽；放在 installer 下载之前也不会
     // 拖慢整体（下载才是耗时大头）。
     handle.mark_step("game-files", "active");
-    handle.set_stage("scanning-base");
+    handle.set_branch_stage("game-files", "scanning-base");
     check_cancel(handle)?;
     let base_miss: Vec<MissFileInfo> = install_core
         .locator()
@@ -309,8 +310,9 @@ pub async fn run_install_pipeline(
     let branch_installer = async move {
         let mut installer_path: Option<PathBuf> = None;
         if is_forge_like {
+            let _installer_branch = h_a.branch_guard("installer");
             h_a.mark_step("installer", "active");
-            h_a.set_stage("downloading-installer");
+            h_a.set_branch_stage("installer", "downloading-installer");
 
             let loader_type = if is_forge {
                 ModLoaderType::Forge
@@ -441,9 +443,10 @@ pub async fn run_install_pipeline(
             installer_path = Some(path);
         }
         if has_loader_phase {
+            let _loader_libs_branch = h_a.branch_guard("loader-libs");
             check_cancel(&h_a)?;
             h_a.mark_step("loader-libs", "active");
-            h_a.set_stage("scanning-loader-libs");
+            h_a.set_branch_stage("loader-libs", "scanning-loader-libs");
             let miss_libs = get_miss_loader_libraries(
                 loader_a.as_deref().unwrap_or(""),
                 lv_a.as_deref().unwrap_or(""),
@@ -458,7 +461,7 @@ pub async fn run_install_pipeline(
             let miss_libs = retain_unclaimed_libraries(miss_libs, &root_a, &base_keys_a);
 
             if !miss_libs.is_empty() {
-                h_a.set_stage("downloading-loader-libs");
+                h_a.set_branch_stage("loader-libs", "downloading-loader-libs");
                 let files: Vec<_> = miss_libs
                     .iter()
                     .map(|f| {
@@ -486,9 +489,10 @@ pub async fn run_install_pipeline(
     let vdn_b = version_dir_name.clone();
     let json_b = json_content.clone();
     let branch_base = async move {
+        let _game_files_branch = h_b.branch_guard("game-files");
         check_cancel(&h_b)?;
         if !base_miss.is_empty() {
-            h_b.set_stage("downloading-base");
+            h_b.set_branch_stage("game-files", "downloading-base");
             let files: Vec<_> = base_miss
                 .iter()
                 .map(|f| {
@@ -537,8 +541,9 @@ pub async fn run_install_pipeline(
         if addons_c.is_empty() {
             return Ok(());
         }
+        let _addons_branch = h_c.branch_guard("download-addons");
         h_c.mark_step("download-addons", "active");
-        h_c.set_stage("downloading-addons");
+        h_c.set_branch_stage("download-addons", "downloading-addons");
         let (all_additional_files, failed_addons) =
             resolve_addons(&core_addons, &addons_c, &gv_c, download_source_id).await;
 
@@ -567,7 +572,7 @@ pub async fn run_install_pipeline(
         }
 
         if !all_additional_files.is_empty() {
-            h_c.set_stage("downloading-additional-files");
+            h_c.set_branch_stage("download-addons", "downloading-additional-files");
             let content_root = addons_root(&root_c, &vdn_c, version_isolation);
             let files: Vec<_> = all_additional_files
                 .iter()
@@ -2266,7 +2271,10 @@ async fn download_batch_with_mirrors_config(
     // 「正在重下」这一真实活动（见事件处理处注释）。
     let mut prog_raw: HashMap<u64, u64> = HashMap::new();
     let mut file_name: HashMap<u64, String> = HashMap::new();
-    let mut task_speed: HashMap<u64, u64> = HashMap::new();
+    // (最近一次 speed_bps, 最近更新时刻)：只用于选择 current_file，展示速度用聚合窗口。
+    let mut task_speed: HashMap<u64, (u64, Instant)> = HashMap::new();
+    let mut speed_window = SpeedWindow::default();
+    let branch = step_id.unwrap_or("default");
     for (&id, name) in ids.iter().zip(file_names.iter()) {
         file_name.insert(id, name.clone());
     }
@@ -2407,7 +2415,7 @@ async fn download_batch_with_mirrors_config(
                         }
                         e.1 = e.1.max(e.0);
                         if speed_bps > 0 {
-                            task_speed.insert(id, speed_bps);
+                            task_speed.insert(id, (speed_bps, Instant::now()));
                         }
                     }
                 Ok(DownloadEvent::StateChanged { id, state, detail, .. })
@@ -2504,38 +2512,44 @@ async fn download_batch_with_mirrors_config(
         // 在途文件的部分完成度已经包含在 `inflight` 里，无需再与历史高水位之外的口径对齐；
         // BatchProgress 仍负责吸收重试清零带来的回退。
         let pct_in = batch_pct.observe(done, total, inflight);
-        // Current file: the active (not-yet-completed) task whose last speed
-        // was highest. If everything is done, clear so the UI shows the final
-        // "completed" state without a stale file name.
+        let now = Instant::now();
+        let high_water_bytes: u64 = prog.values().map(|(downloaded, _)| *downloaded).sum();
+        speed_window.record(now, high_water_bytes);
+        let aggregate_speed = if paused_now {
+            0.0
+        } else {
+            speed_window.bps(now)
+        };
+        // Current file: 活跃（未完成、3s 内有更新）且速度最高的任务；全部完成后清空。
+        let recent_cutoff = Duration::from_secs(3);
         let current_file = if done >= total {
             String::new()
         } else {
             task_speed
                 .iter()
-                .filter(|(id, _)| !done_ids.contains(id))
-                .max_by_key(|(_, &spd)| spd)
+                .filter(|(id, (speed, at))| {
+                    !done_ids.contains(id) && *speed > 0 && at.elapsed() <= recent_cutoff
+                })
+                .max_by(|a, b| a.1 .0.cmp(&b.1 .0).then(a.1 .1.cmp(&b.1 .1)))
                 .and_then(|(id, _)| file_name.get(id).cloned())
                 .unwrap_or_default()
         };
-        let current_speed = task_speed.values().max().copied().unwrap_or(0) as f64;
+        let current_file_progress = if done >= total { 0.0 } else { pct_in * 100.0 };
 
         handle.update(|f| {
             f.set_file_batch_done(batch_slot, done as i32);
-            f.current_file = current_file;
-            // 当前批次（文件）的真实下载进度 0-100；批次结束清 0（阶段即将切换）
-            f.current_file_progress = if done >= total { 0.0 } else { pct_in * 100.0 };
             // 字节比例写入本批次对应步骤并重算合成总进度
             let pct = if done >= total { 100.0 } else { pct_in * 100.0 };
             if let Some(sid) = step_id {
                 f.set_step_percent(sid, pct);
             }
-            // 批次冷启动（HEAD/Range 探测期）task_speed 为空：保留上一批次速度，
-            // 避免批次切换瞬间速度掉 0 让 UI 闪回 "—"；有真实事件后照常覆盖。
-            if !task_speed.is_empty() {
-                f.speed = current_speed;
-            }
+            let current_file_for_branch = current_file.clone();
+            f.update_branch(branch, |bp| {
+                bp.current_file = current_file_for_branch;
+                bp.current_file_progress = current_file_progress;
+                bp.speed = aggregate_speed;
+            });
             if paused_now {
-                f.speed = 0.0;
                 f.stage = "paused".to_string();
             }
         });
@@ -2612,6 +2626,60 @@ struct BatchProgress {
     high_water: f64,
 }
 
+/// 批次级聚合吞吐窗口：高水位字节差 / 1s 窗口，带 EWMA 平滑。
+#[derive(Default)]
+struct SpeedWindow {
+    samples: VecDeque<(Instant, u64)>,
+    ema: f64,
+}
+
+impl SpeedWindow {
+    fn record(&mut self, now: Instant, bytes: u64) {
+        let bytes = self
+            .samples
+            .back()
+            .map_or(bytes, |(_, prev)| (*prev).max(bytes));
+        if let Some((at, value)) = self.samples.back_mut() {
+            if now.saturating_duration_since(*at) < Duration::from_millis(100) {
+                *value = bytes;
+                return;
+            }
+        }
+        self.samples.push_back((now, bytes));
+        while self.samples.len() > 2
+            && now.saturating_duration_since(self.samples[0].0) > Duration::from_secs(4)
+        {
+            self.samples.pop_front();
+        }
+    }
+
+    fn bps(&mut self, now: Instant) -> f64 {
+        let Some(&(_, current)) = self.samples.back() else {
+            return 0.0;
+        };
+        let baseline = self
+            .samples
+            .iter()
+            .rev()
+            .find(|(at, _)| now.saturating_duration_since(*at) >= Duration::from_secs(1))
+            .copied();
+        let Some((at, old)) = baseline else {
+            return self.ema;
+        };
+        let dt = now.saturating_duration_since(at).as_secs_f64();
+        if dt <= 0.0 {
+            return self.ema;
+        }
+        let instant = current.saturating_sub(old) as f64 / dt;
+        self.ema = if self.ema <= 0.0 {
+            instant
+        } else {
+            self.ema * 0.7 + instant * 0.3
+        };
+        self.ema
+    }
+}
+
 impl BatchProgress {
     /// 记录一次采样并返回单调化后的百分比（0.0-1.0）。
     fn observe(&mut self, done: u64, total: u64, inflight: f64) -> f64 {
@@ -2653,7 +2721,7 @@ async fn auto_retry_failed(
     reason: Option<&str>,
     dest_retries: &mut HashMap<u64, u32>,
     auto_retries: &mut HashMap<u64, u32>,
-    task_speed: &mut HashMap<u64, u64>,
+    task_speed: &mut HashMap<u64, (u64, Instant)>,
 ) -> bool {
     let Some(reason) = reason else {
         return false;
@@ -2700,7 +2768,7 @@ fn apply_terminal_state(
     detail: Option<String>,
     done_ids: &mut HashSet<u64>,
     prog: &mut HashMap<u64, (u64, u64)>,
-    task_speed: &mut HashMap<u64, u64>,
+    task_speed: &mut HashMap<u64, (u64, Instant)>,
     failed: &mut Option<String>,
     failed_count: &mut usize,
     file_name: &HashMap<u64, String>,
@@ -2764,7 +2832,7 @@ async fn poll_task_states(
     done_ids: &mut HashSet<u64>,
     prog: &mut HashMap<u64, (u64, u64)>,
     prog_raw: &mut HashMap<u64, u64>,
-    task_speed: &mut HashMap<u64, u64>,
+    task_speed: &mut HashMap<u64, (u64, Instant)>,
     failed: &mut Option<String>,
     failed_count: &mut usize,
     file_name: &HashMap<u64, String>,
@@ -3018,6 +3086,25 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn speed_window_measures_one_second_rate_and_keeps_high_water() {
+        let t0 = Instant::now();
+        let mut w = SpeedWindow::default();
+        assert_eq!(w.bps(t0), 0.0, "空样本返回 0");
+
+        w.record(t0, 0);
+        assert_eq!(w.bps(t0 + Duration::from_millis(500)), 0.0);
+        w.record(t0 + Duration::from_secs(1), 1000);
+        let bps = w.bps(t0 + Duration::from_secs(1));
+        assert!((bps - 1000.0).abs() < 1e-6, "1s 窗口速率={bps}");
+
+        // 重试把字节打回 0 不得让高水位倒退。
+        w.record(t0 + Duration::from_secs(2), 50);
+        assert_eq!(w.samples.back().unwrap().1, 1000);
+        let bps = w.bps(t0 + Duration::from_secs(2));
+        assert!(bps >= 0.0);
     }
 
     #[test]
