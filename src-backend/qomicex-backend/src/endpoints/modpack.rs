@@ -4537,7 +4537,8 @@ pub(crate) async fn run_modpack_pipeline(
             mgr,
             vec![
                 crate::services::install_service::DownloadTarget::new(mirror_url, path.clone())
-                    .with_headers(modpack_headers(url, cf_api_key)),
+                    .with_headers(modpack_headers(url, cf_api_key))
+                    .with_size(first.size),
             ],
             Some("download-modpack"),
             extra,

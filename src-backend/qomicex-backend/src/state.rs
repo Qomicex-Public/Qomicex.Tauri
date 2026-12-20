@@ -372,12 +372,17 @@ const H1_PARALLEL_HOSTS: &[&str] = &[
     "mod.mcimirror.top",
 ];
 
+fn max_total_segments_for_concurrency(concurrency: usize) -> u32 {
+    concurrency.saturating_mul(4).clamp(64, 512) as u32
+}
+
 /// 按设置构造下载管理器，并挂接 downloader 日志转发到 trace 体系。
 fn new_download_manager(settings: &SettingsResponse) -> Arc<DownloadManager> {
     let enable_http3 = settings.enable_http3.unwrap_or(false);
     // 「下载线程数」= 全局同时下载的文件数上限（DownloadManager worker 级并发）。
     // UI 允许 1-512，这里钳位免越界（Semaphore::new 负数会 panic）。
     let concurrency = settings.download_threads.clamp(1, 512) as usize;
+    let max_total_segments = max_total_segments_for_concurrency(concurrency);
     // 「分片数」下拉框：-1=关闭（单段直传，不分片并行）、0=自动（引擎默认 16）、1-16=显式。
     let max_segments = match settings.file_chunk_threads {
         Some(v) if v < 0 => 1,
@@ -387,6 +392,7 @@ fn new_download_manager(settings: &SettingsResponse) -> Arc<DownloadManager> {
     let options = DownloadOptions {
         user_agent: USER_AGENT.to_string(),
         max_segments,
+        max_total_segments,
         // 关闭：enable_http3=false → 只建 h2 client，完全不用 HTTP/3，强制 HTTP/2。
         // 开启：enable_http3=true → 优先 HTTP/3，http3_fallback=true → 服务器不支持
         // QUIC 时自动回退 HTTP/2（下载器默认回退行为）。
@@ -405,7 +411,6 @@ fn new_download_manager(settings: &SettingsResponse) -> Arc<DownloadManager> {
         h1_parallel_hosts: H1_PARALLEL_HOSTS.iter().map(|s| s.to_string()).collect(),
         ..Default::default()
     };
-    let max_total_segments = options.max_total_segments;
     let dm = Arc::new(DownloadManager::new(options, concurrency));
     tracing::info!(
         concurrency,
@@ -600,5 +605,13 @@ mod tests {
         assert!(H1_PARALLEL_HOSTS.contains(&"cdn.modrinth.com"));
         assert!(H1_PARALLEL_HOSTS.contains(&"cdn-alt.modrinth.com"));
         assert!(H1_PARALLEL_HOSTS.contains(&"mod.mcimirror.top"));
+    }
+
+    #[test]
+    fn max_total_segments_scales_with_concurrency() {
+        assert_eq!(max_total_segments_for_concurrency(1), 64);
+        assert_eq!(max_total_segments_for_concurrency(16), 64);
+        assert_eq!(max_total_segments_for_concurrency(64), 256);
+        assert_eq!(max_total_segments_for_concurrency(512), 512);
     }
 }
