@@ -539,7 +539,6 @@ impl JavaRuntimeStore {
         if !dir.exists() {
             return Vec::new();
         }
-        normalize_android_jre_layouts(&dir);
         let java_name: &str = if cfg!(windows) { "java.exe" } else { "java" };
         let mut results = Vec::new();
         let mut seen: Vec<String> = Vec::new();
@@ -559,6 +558,7 @@ impl JavaRuntimeStore {
             if java_home.as_os_str().is_empty() {
                 continue;
             }
+            normalize_android_jre_layout(java_home);
             let options = JavaSearchOptions {
                 mode: JavaSearchMode::Custom,
                 custom_root_path: Some(java_home.to_string_lossy().into_owned()),
@@ -2223,13 +2223,13 @@ fn normalize_android_jre_layout(dir: &Path) {
             for entry in std::fs::read_dir(&server).into_iter().flatten().flatten() {
                 let target = lib.join("server").join(entry.file_name());
                 if !target.exists() {
-                    let _ = std::fs::copy(entry.path(), target);
+                    publish_file(&entry.path(), &target);
                 }
             }
         }
         let jli = abi.join("jli").join("libjli.so");
         if jli.is_file() && !lib.join("libjli.so").exists() {
-            let _ = std::fs::copy(&jli, lib.join("libjli.so"));
+            publish_file(&jli, &lib.join("libjli.so"));
         }
         for entry in std::fs::read_dir(&abi).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -2242,25 +2242,24 @@ fn normalize_android_jre_layout(dir: &Path) {
             }
             let target = lib.join(&name);
             if !target.exists() {
-                let _ = std::fs::copy(&path, target);
+                publish_file(&path, &target);
             }
         }
     }
 }
 
-fn normalize_android_jre_layouts(root: &Path) {
-    if !cfg!(any(target_os = "android", test)) {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(root) else {
+/// 复制到同目录临时文件后再发布，失败时删除临时文件，避免半成品被后续
+/// `exists()` 当作已完成目标；目标已存在时放弃发布，不覆盖已有文件。
+fn publish_file(source: &Path, target: &Path) {
+    let Some(file_name) = target.file_name().and_then(|n| n.to_str()) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            normalize_android_jre_layout(&path);
-        }
+    let tmp = target.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    let copied = std::fs::copy(source, &tmp).is_ok();
+    if copied && !target.exists() && std::fs::rename(&tmp, target).is_ok() {
+        return;
     }
+    let _ = std::fs::remove_file(&tmp);
 }
 
 fn extract_archive(archive_path: &Path, target_dir: &Path, file_name: &str) -> Result<(), String> {
@@ -2588,6 +2587,46 @@ mod tests {
             std::fs::read(lib.join("jvm.cfg")).unwrap(),
             b"-server KNOWN"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn android_jre_layout_walks_nested_download_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "qomicex-android-jre-nested-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let home = root.join("qomicex/8/android-arm64");
+        let lib = home.join("lib");
+        let abi = lib.join("aarch64");
+        std::fs::create_dir_all(abi.join("jli")).unwrap();
+        std::fs::create_dir_all(abi.join("server")).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(abi.join("jli/libjli.so"), b"jli").unwrap();
+        std::fs::write(abi.join("server/libjvm.so"), b"jvm").unwrap();
+        std::fs::write(home.join("bin/java"), b"#!/bin/sh\n").unwrap();
+        normalize_android_jre_layout(&home);
+        assert!(lib.join("libjli.so").is_file());
+        assert!(lib.join("server/libjvm.so").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn publish_file_does_not_overwrite_existing_target() {
+        let root = std::env::temp_dir().join(format!("qomicex-publish-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.so");
+        let target = root.join("target.so");
+        std::fs::write(&source, b"new").unwrap();
+        std::fs::write(&target, b"old").unwrap();
+        publish_file(&source, &target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files must be cleaned up");
         let _ = std::fs::remove_dir_all(&root);
     }
 
