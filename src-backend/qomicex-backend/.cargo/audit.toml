@@ -19,4 +19,17 @@ ignore = [
   "RUSTSEC-2021-0153",
   # paste 1.0.15：仅 easytier
   "RUSTSEC-2024-0436",
+
+  # sbk 0.4.0 硬依赖 zip ^8.5.0（上游尚无兼容 zip 9 的版本）。sbk 只在
+  # `convert` 模块（zip/tar 转 SBK）使用 zip；本仓库仅调用 `compress::compress`
+  # 与 `extract::extract_with_quiet`，不经过 convert，公告涉及的
+  # extract/AES/Shrink 解码路径不可达。sbk 支持 zip >= 9 后删除本组 ignore。
+  "RUSTSEC-2026-0367",
+  "RUSTSEC-2026-0368",
+  "RUSTSEC-2026-0369",
+  "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545",
+  "RUSTSEC-2026-0546",
+  "RUSTSEC-2026-0547",
+  "RUSTSEC-2026-0548",
 ]

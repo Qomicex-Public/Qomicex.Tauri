@@ -8,9 +8,10 @@ import { Label } from '../components/ui'
 import { Checkbox } from '../components/ui'
 import { Separator } from '../components/ui'
 import { Input } from '../components/ui'
+import { Select, SelectOption } from '../components/ui'
 import { useMessageBox } from '../components/ui'
 import { startExportTask, getExportTask, cancelExportTask, downloadExportTask, listExportFiles } from '../api/instance.ts'
-import type { GameInstance, ModpackExportFileNode } from '../types/index.ts'
+import type { GameInstance, ModpackExportFileNode, Qmodpack2Component, Qmodpack2Library, Qmodpack2Patch } from '../types/index.ts'
 import { useI18n } from '../i18n/index.tsx'
 import { cn } from '../components/ui'
 
@@ -19,6 +20,9 @@ interface Props {
   onClose: () => void
   instance: GameInstance | null
 }
+
+/** 导出格式（qml2 = Qomicex .qmodpack2 v2，默认）。 */
+type ExportFormatValue = 'cf' | 'mr' | 'qml' | 'qml2'
 
 /** 根级目录分类 → i18n key（未命中视为「其他」）。 */
 const ROOT_CATEGORY_KEYS: Record<string, string> = {
@@ -48,6 +52,35 @@ function ProgressBar({ percent }: { percent: number }) {
       />
     </div>
   )
+}
+
+/** 拆分 JVM 参数串（支持引号）。 */
+function splitArgs(input: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let quote: string | null = null
+  for (const ch of input) {
+    if (quote) {
+      if (ch === quote) {
+        quote = null
+      } else {
+        cur += ch
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (/\s/.test(ch)) {
+      if (cur) {
+        out.push(cur)
+        cur = ''
+      }
+    } else {
+      cur += ch
+    }
+  }
+  if (cur) out.push(cur)
+  return out
 }
 
 /** 导出子任务定义（权重之和=100，对应后端总进度分段）。 */
@@ -121,7 +154,7 @@ function defaultSelection(tree: ModpackExportFileNode[]): Set<string> {
 export default function ExportModpackDialog({ open, onClose, instance }: Props) {
   const { t } = useI18n()
   const { confirm: msgConfirm } = useMessageBox()
-  const [format, setFormat] = useState<'cf' | 'mr' | 'qml'>('cf')
+  const [format, setFormat] = useState<ExportFormatValue>('qml2')
   const [tree, setTree] = useState<ModpackExportFileNode[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -132,6 +165,17 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
   const [packName, setPackName] = useState('')
   const [packVersion, setPackVersion] = useState('')
   const [packAuthor, setPackAuthor] = useState('')
+  // v2 选项（导出前选项 + 高级设置）
+  const [v2SavesSbk, setV2SavesSbk] = useState(true)
+  const [v2OptimizeResourcepacks, setV2OptimizeResourcepacks] = useState(true)
+  const [v2MinifyShaderpacks, setV2MinifyShaderpacks] = useState(true)
+  const [v2SkipVerify, setV2SkipVerify] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [v2JvmArgs, setV2JvmArgs] = useState('')
+  const [v2MaxMemory, setV2MaxMemory] = useState('')
+  const [v2Components, setV2Components] = useState<Qmodpack2Component[]>([])
+  const [v2Patches, setV2Patches] = useState<Qmodpack2Patch[]>([])
+  const [v2Libraries, setV2Libraries] = useState<Qmodpack2Library[]>([])
   // 导出任务（异步：进度轮询 + 取消）
   const [exportTaskId, setExportTaskId] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<'running' | 'completed' | 'cancelled' | 'failed' | null>(null)
@@ -143,14 +187,14 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
   const pollTimerRef = useRef<number | null>(null)
   // Tauri 桌面环境（有 IPC）才弹系统保存对话框；纯浏览器 dev 走 download fallback
   const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-  // CF/MR 格式不支持 legacyfabric/babric 加载器（仅 QML 支持原加载器）→ 禁用对应按钮
+  // CF/MR 格式不支持 legacyfabric/babric 加载器（仅 QML/QML2 支持原加载器）→ 仅保留 Qomicex 选项可选
   const loaderLower = (instance?.loader ?? '').toLowerCase()
   const cfMrDisabled = loaderLower === 'legacyfabric' || loaderLower === 'babric'
 
-  // 实例加载器不支持 CF/MR 时自动切到 Qomicex 格式
+  // 实例加载器不支持 CF/MR 时自动切到 Qomicex v2 格式
   useEffect(() => {
-    if (cfMrDisabled && format !== 'qml') {
-      setFormat('qml')
+    if (cfMrDisabled && format !== 'qml2' && format !== 'qml') {
+      setFormat('qml2')
     }
   }, [cfMrDisabled, format])
 
@@ -192,6 +236,13 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
       setPackName(instance.modpackName?.trim() || instance.name)
       setPackVersion(instance.modpackVersion?.trim() || '1.0.0')
       setPackAuthor(instance.modpackAuthor?.trim() || '')
+      // v2 高级设置默认值：JVM 参数/最大内存自动取自实例（qomicex.json 透出）
+      setV2JvmArgs(instance.jvmArgs?.trim() || '')
+      setV2MaxMemory(instance.maxMemory ? String(instance.maxMemory) : '')
+      setV2Components([])
+      setV2Patches([])
+      setV2Libraries([])
+      setAdvancedOpen(false)
     }
   }, [open, instance, loadFiles])
 
@@ -262,13 +313,16 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
     })
   }, [])
 
-  const formatExt = format === 'cf' ? 'zip' : format === 'mr' ? 'mrpack' : 'qmodpack'
+  const formatExt = format === 'cf' ? 'zip' : format === 'mr' ? 'mrpack' : format === 'qml2' ? 'qmodpack2' : 'qmodpack'
   const fileName = `${packName.trim() || 'modpack'}.${formatExt}`
 
-  /** 阶段 → 当前操作文案（对齐后端 stage：lookup/manifest/packing）。 */
+  /** 阶段 → 当前操作文案（对齐后端 stage：lookup/manifest/preprocess/compress/verify/packing）。 */
   const stageText = (stage: string, file: string) => {
     if (stage === 'lookup') return t('dialogs.modpackExport.stageLookup')
     if (stage === 'manifest') return t('dialogs.modpackExport.stageManifest')
+    if (stage === 'preprocess') return file || t('dialogs.modpackExport.stagePreprocess')
+    if (stage === 'compress') return file || t('dialogs.modpackExport.stageCompress')
+    if (stage === 'verify') return file || t('dialogs.modpackExport.stageVerify')
     if (stage === 'packing') {
       return file ? t('dialogs.modpackExport.stagePacking', { file }) : t('dialogs.modpackExport.stageManifest')
     }
@@ -327,11 +381,14 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
         const { save } = await import('@tauri-apps/plugin-dialog')
         const picked = await save({
           defaultPath: fileName,
-          filters: format === 'cf'
-            ? [{ name: 'CurseForge Modpack', extensions: ['zip'] }]
-            : format === 'mr'
-              ? [{ name: 'Modrinth Modpack', extensions: ['mrpack'] }]
-              : [{ name: 'Qomicex Modpack', extensions: ['qmodpack'] }],
+          filters:
+            format === 'cf'
+              ? [{ name: 'CurseForge Modpack', extensions: ['zip'] }]
+              : format === 'mr'
+                ? [{ name: 'Modrinth Modpack', extensions: ['mrpack'] }]
+                : format === 'qml2'
+                  ? [{ name: 'Qomicex Modpack v2', extensions: ['qmodpack2'] }]
+                  : [{ name: 'Qomicex Modpack', extensions: ['qmodpack'] }],
         })
         if (!picked) return
         targetPath = picked
@@ -345,11 +402,44 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
     if (packName.trim()) meta.name = packName.trim()
     if (packVersion.trim()) meta.version = packVersion.trim()
     if (packAuthor.trim()) meta.author = packAuthor.trim()
+    // v2 选项（高级设置：仅当用户改动/填写了才传，空由后端自动检测）
+    let qmodpack2: import('../types/index.ts').Qmodpack2ExportOptions | undefined
+    if (format === 'qml2') {
+      const manualMeta: import('../types/index.ts').Qmodpack2ManualMeta = {}
+      const jvmParsed = v2JvmArgs.trim() ? splitArgs(v2JvmArgs) : []
+      const instanceJvm = splitArgs(instance.jvmArgs ?? '')
+      const jvmChanged =
+        jvmParsed.length !== instanceJvm.length ||
+        jvmParsed.some((arg, i) => arg !== instanceJvm[i])
+      if (jvmParsed.length > 0 && jvmChanged) {
+        manualMeta.jvmArgs = jvmParsed
+      }
+      const mm = Number(v2MaxMemory)
+      if (Number.isFinite(mm) && mm > 0 && mm !== instance.maxMemory) {
+        manualMeta.maxMemory = mm
+      }
+      if (v2Components.length > 0) {
+        manualMeta.components = v2Components.map((c) =>
+          String(c.source ?? 'remote').toLowerCase() === 'local'
+            ? { ...c, patch: c.patch?.trim() || `patches/${c.uid}.json` }
+            : c,
+        )
+      }
+      if (v2Patches.length > 0) manualMeta.patches = v2Patches
+      if (v2Libraries.length > 0) manualMeta.libraries = v2Libraries
+      qmodpack2 = {
+        savesSbk: v2SavesSbk,
+        optimizeResourcepacks: v2OptimizeResourcepacks,
+        minifyShaderpacks: v2MinifyShaderpacks,
+        skipVerify: v2SkipVerify,
+        meta: Object.keys(manualMeta).length > 0 ? manualMeta : undefined,
+      }
+    }
     // 全选时走旧语义（includeSaves/includeScreenshots=true 全含），
     // 避免传递巨型白名单；部分选择时传 includeFiles 白名单。
     const body = allSelected
-      ? { format, includeSaves: true, includeScreenshots: true, ...meta }
-      : { format, includeFiles: [...selected], ...meta }
+      ? { format, includeSaves: true, includeScreenshots: true, ...meta, ...(qmodpack2 ? { qmodpack2 } : {}) }
+      : { format, includeFiles: [...selected], ...meta, ...(qmodpack2 ? { qmodpack2 } : {}) }
 
     setExportTaskId(null)
     setExportStatus('running')
@@ -457,7 +547,15 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
             {/* 总进度条 */}
             <ProgressBar percent={exportPercent} />
             {exportStatus === 'running' && (
-              <p className="text-sm text-muted-foreground">{stageText(exportStage, exportCurrentFile)}</p>
+              <div className="flex items-start gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
+                <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-primary" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-primary">{t('dialogs.modpackExport.currentAction')}</div>
+                  <p className="text-sm break-all text-foreground">{stageText(exportStage, exportCurrentFile)}</p>
+                </div>
+              </div>
             )}
             {/* 子任务进度列表（ENH-03） */}
             {exportStatus === 'running' && (
@@ -507,45 +605,17 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
         <div className="space-y-4">
           <div>
             <Label>{t('dialogs.modpackExport.format')}</Label>
-            <div className="mt-1.5 grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                disabled={cfMrDisabled}
-                onClick={() => setFormat('cf')}
-                className={cn(
-                  'rounded-md border px-3 py-2 text-sm transition-colors',
-                  cfMrDisabled && 'cursor-not-allowed opacity-40',
-                  format === 'cf' && !cfMrDisabled ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:border-muted-foreground/40',
-                )}
-              >
-                CurseForge (.zip)
-              </button>
-              <button
-                type="button"
-                disabled={cfMrDisabled}
-                onClick={() => setFormat('mr')}
-                className={cn(
-                  'rounded-md border px-3 py-2 text-sm transition-colors',
-                  cfMrDisabled && 'cursor-not-allowed opacity-40',
-                  format === 'mr' && !cfMrDisabled ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:border-muted-foreground/40',
-                )}
-              >
-                Modrinth (.mrpack)
-              </button>
-              <button
-                type="button"
-                onClick={() => setFormat('qml')}
-                className={cn(
-                  'rounded-md border px-3 py-2 text-sm transition-colors',
-                  format === 'qml' ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:border-muted-foreground/40',
-                )}
-              >
-                Qomicex (.qmodpack)
-              </button>
+            <div className="mt-1.5">
+              <Select value={format} onChange={(v) => setFormat(v as ExportFormatValue)}>
+                <SelectOption value="qml2">Qomicex v2 (.qmodpack2)</SelectOption>
+                <SelectOption value="qml">Qomicex v1 (.qmodpack)</SelectOption>
+                <SelectOption value="cf" disabled={cfMrDisabled}>CurseForge (.zip)</SelectOption>
+                <SelectOption value="mr" disabled={cfMrDisabled}>Modrinth (.mrpack)</SelectOption>
+              </Select>
             </div>
             {cfMrDisabled && (
               <p className="mt-1.5 text-xs text-muted-foreground">
-                {loaderLower} 加载器仅支持 Qomicex (.qmodpack) 格式导出
+                {loaderLower} 加载器仅支持 Qomicex (.qmodpack / .qmodpack2) 格式导出
               </p>
             )}
           </div>
@@ -571,6 +641,131 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
               )}
             </div>
           </div>
+
+          <Separator />
+
+          {format === 'qml2' && (
+            <div className="space-y-3">
+              <Label>{t('dialogs.modpackExport.v2Options')}</Label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={v2SavesSbk} onCheckedChange={(c) => setV2SavesSbk(c === true)} />
+                  {t('dialogs.modpackExport.v2SavesSbk')}
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={v2OptimizeResourcepacks} onCheckedChange={(c) => setV2OptimizeResourcepacks(c === true)} />
+                  {t('dialogs.modpackExport.v2OptimizeResourcepacks')}
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={v2MinifyShaderpacks} onCheckedChange={(c) => setV2MinifyShaderpacks(c === true)} />
+                  {t('dialogs.modpackExport.v2MinifyShaderpacks')}
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={v2SkipVerify} onCheckedChange={(c) => setV2SkipVerify(c === true)} />
+                  {t('dialogs.modpackExport.v2SkipVerify')}
+                </label>
+              </div>
+
+              {/* 高级设置（默认折叠） */}
+              <div className="rounded-md border border-border">
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between px-3 py-2 text-sm font-medium"
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                >
+                  <span>{t('dialogs.modpackExport.v2Advanced')}</span>
+                  <span className="text-xs text-muted-foreground">{advancedOpen ? t('dialogs.modpackExport.collapse') : t('dialogs.modpackExport.expand')}</span>
+                </button>
+                {advancedOpen && (
+                  <div className="space-y-3 border-t border-border px-3 py-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs text-muted-foreground">{t('dialogs.modpackExport.v2JvmArgs')}</Label>
+                        <Input value={v2JvmArgs} onChange={(e) => setV2JvmArgs(e.target.value)} placeholder={t('dialogs.modpackExport.v2JvmArgsPlaceholder')} />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs text-muted-foreground">{t('dialogs.modpackExport.v2MaxMemory')}</Label>
+                        <Input value={v2MaxMemory} onChange={(e) => setV2MaxMemory(e.target.value)} placeholder="4096" />
+                      </div>
+                    </div>
+
+                    {/* components */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs text-muted-foreground">{t('dialogs.modpackExport.v2Components')}</Label>
+                        <button
+                          type="button"
+                          className="text-xs text-primary hover:underline"
+                          onClick={() => setV2Components((prev) => [...prev, { uid: '', version: '', source: 'remote' }])}
+                        >
+                          {t('dialogs.modpackExport.v2Add')}
+                        </button>
+                      </div>
+                      {v2Components.map((c, idx) => (
+                        <div key={idx} className="grid grid-cols-[1fr_1fr_90px_1fr_28px] gap-1.5">
+                          <Input value={c.uid} placeholder="uid（如 net.neoforged）" onChange={(e) => setV2Components((prev) => prev.map((x, i) => (i === idx ? { ...x, uid: e.target.value } : x)))} />
+                          <Input value={c.version ?? ''} placeholder={t('dialogs.modpackExport.v2Version')} onChange={(e) => setV2Components((prev) => prev.map((x, i) => (i === idx ? { ...x, version: e.target.value } : x)))} />
+                          <Select value={c.source ?? 'remote'} onChange={(v) => setV2Components((prev) => prev.map((x, i) => (i === idx ? { ...x, source: v } : x)))}>
+                            <SelectOption value="remote">remote</SelectOption>
+                            <SelectOption value="local">local</SelectOption>
+                          </Select>
+                          {String(c.source ?? 'remote').toLowerCase() === 'local' ? (
+                            <Input value={c.patch ?? ''} placeholder={`patches/${c.uid || 'uid'}.json`} onChange={(e) => setV2Components((prev) => prev.map((x, i) => (i === idx ? { ...x, patch: e.target.value || undefined } : x)))} />
+                          ) : (
+                            <span />
+                          )}
+                          <button type="button" className="text-xs text-destructive" onClick={() => setV2Components((prev) => prev.filter((_, i) => i !== idx))} aria-label={t('dialogs.modpackExport.v2Remove')}>✕</button>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* patches */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs text-muted-foreground">{t('dialogs.modpackExport.v2Patches')}</Label>
+                        <button
+                          type="button"
+                          className="text-xs text-primary hover:underline"
+                          onClick={() => setV2Patches((prev) => [...prev, { uid: '' }])}
+                        >
+                          {t('dialogs.modpackExport.v2Add')}
+                        </button>
+                      </div>
+                      {v2Patches.map((p, idx) => (
+                        <div key={idx} className="grid grid-cols-[1fr_1fr_1fr_28px] gap-1.5">
+                          <Input value={p.uid} placeholder="uid" onChange={(e) => setV2Patches((prev) => prev.map((x, i) => (i === idx ? { ...x, uid: e.target.value } : x)))} />
+                          <Input value={p.path ?? ''} placeholder={t('dialogs.modpackExport.v2LocalFile')} onChange={(e) => setV2Patches((prev) => prev.map((x, i) => (i === idx ? { ...x, path: e.target.value || undefined } : x)))} />
+                          <Input value={p.url ?? ''} placeholder={t('dialogs.modpackExport.v2RemoteUrl')} onChange={(e) => setV2Patches((prev) => prev.map((x, i) => (i === idx ? { ...x, url: e.target.value || undefined } : x)))} />
+                          <button type="button" className="text-xs text-destructive" onClick={() => setV2Patches((prev) => prev.filter((_, i) => i !== idx))} aria-label={t('dialogs.modpackExport.v2Remove')}>✕</button>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* libraries */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs text-muted-foreground">{t('dialogs.modpackExport.v2Libraries')}</Label>
+                        <button
+                          type="button"
+                          className="text-xs text-primary hover:underline"
+                          onClick={() => setV2Libraries((prev) => [...prev, { path: '' }])}
+                        >
+                          {t('dialogs.modpackExport.v2Add')}
+                        </button>
+                      </div>
+                      {v2Libraries.map((l, idx) => (
+                        <div key={idx} className="grid grid-cols-[1fr_1fr_28px] gap-1.5">
+                          <Input value={l.path} placeholder="com/example/mod/1.0/mod-1.0.jar" onChange={(e) => setV2Libraries((prev) => prev.map((x, i) => (i === idx ? { ...x, path: e.target.value } : x)))} />
+                          <Input value={l.file ?? ''} placeholder={t('dialogs.modpackExport.v2LocalFile')} onChange={(e) => setV2Libraries((prev) => prev.map((x, i) => (i === idx ? { ...x, file: e.target.value || undefined } : x)))} />
+                          <button type="button" className="text-xs text-destructive" onClick={() => setV2Libraries((prev) => prev.filter((_, i) => i !== idx))} aria-label={t('dialogs.modpackExport.v2Remove')}>✕</button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           <Separator />
 

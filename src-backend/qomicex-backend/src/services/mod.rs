@@ -31,6 +31,7 @@ pub mod modpack_export;
 pub mod modpack_manifest;
 pub mod modpack_staging;
 pub mod modpack_update;
+pub mod modpack_v2;
 pub mod multimc;
 pub mod net_probe;
 pub mod options;
