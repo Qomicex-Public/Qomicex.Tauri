@@ -520,6 +520,7 @@ async fn build_export_qmodpack2<P: FnMut(ExportProgress)>(
     struct CoreLookup<'a> {
         core: &'a Arc<GameCore>,
         cf_api_key: &'a str,
+        cancelled: &'a AtomicBool,
     }
     impl<'a> modpack_v2::V2Lookup for CoreLookup<'a> {
         fn lookup<'b>(
@@ -550,7 +551,7 @@ async fn build_export_qmodpack2<P: FnMut(ExportProgress)>(
                     });
                 }
                 let mut noop = |_p: ExportProgress| {};
-                let cancel = AtomicBool::new(false);
+                let cancel = self.cancelled;
                 let mut mr_hits: HashMap<String, modpack_v2::V2LookupHit> = HashMap::new();
                 let mut cf_hits: HashMap<String, modpack_v2::V2LookupHit> = HashMap::new();
                 // 反查候选过滤：mods/*.jar 与 resourcepacks/shaderpacks 单元
@@ -566,7 +567,7 @@ async fn build_export_qmodpack2<P: FnMut(ExportProgress)>(
                     return Ok((mr_hits, cf_hits));
                 }
                 let resolved_mr =
-                    match mr_reverse_lookup(self.core, &cands, &mut noop, &cancel).await {
+                    match mr_reverse_lookup(self.core, &cands, &mut noop, cancel).await {
                         Ok(r) => r,
                         Err(e) => {
                             eprintln!("[ModpackExport] v2 Modrinth hash lookup skipped: {e}");
@@ -599,7 +600,7 @@ async fn build_export_qmodpack2<P: FnMut(ExportProgress)>(
                         self.cf_api_key,
                         &resolved_cf_entries,
                         &mut noop,
-                        &cancel,
+                        cancel,
                     )
                     .await
                     {
@@ -653,7 +654,11 @@ async fn build_export_qmodpack2<P: FnMut(ExportProgress)>(
     all_files.sort_by(|a, b| a.0.cmp(&b.0));
 
     // 4. 打包
-    let lookup_impl = CoreLookup { core, cf_api_key };
+    let lookup_impl = CoreLookup {
+        core,
+        cf_api_key,
+        cancelled,
+    };
     let mut progress_cb = |stage: &'static str, action: String| {
         let percent = match stage {
             "lookup" => 10.0,
@@ -846,14 +851,27 @@ fn auto_v2_meta(instance: &GameInstance, source_dir: &Path) -> AutoV2Meta {
     }
 
     // libraries：实例版本 JSON 里 url 为空的库（启动器无法下载 → 内嵌）
+    // 版本 JSON 恒在 {gameDir}/versions/{name}/{name}.json；共享库恒在 {gameDir}/libraries
     let mut libraries: Vec<(String, Vec<u8>)> = Vec::new();
-    let shared_libraries = source_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.join("libraries"));
+    let isolation = instance
+        .version_isolation
+        .unwrap_or_else(crate::settings::get_global_version_isolation);
+    let game_root = if isolation {
+        source_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf)
+    } else {
+        Some(source_dir.to_path_buf())
+    };
+    let shared_libraries = game_root.as_ref().map(|p| p.join("libraries"));
+    let version_json_path = game_root.as_ref().map(|p| {
+        p.join("versions")
+            .join(&instance.name)
+            .join(format!("{}.json", instance.name))
+    });
     let mut seen_lib: HashSet<String> = HashSet::new();
-    if let Some(shared) = shared_libraries {
-        let version_json_path = source_dir.join(format!("{}.json", instance.name));
+    if let (Some(shared), Some(version_json_path)) = (shared_libraries, version_json_path) {
         if let Ok(text) = std::fs::read_to_string(&version_json_path) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                 if let Some(libs) = v.get("libraries").and_then(|l| l.as_array()) {
@@ -1368,11 +1386,21 @@ fn write_cf_manifest<W: Write + std::io::Seek>(
     }
 
     let files: Vec<serde_json::Value> = resolved
-        .values()
-        .filter_map(|m| {
+        .iter()
+        .filter_map(|(rel, m)| {
             let pid = m.cf_project_id?;
             let fid = m.cf_file_id?;
-            Some(serde_json::json!({ "projectID": pid, "fileID": fid, "required": true }))
+            let mut entry = serde_json::json!({
+                "projectID": pid,
+                "fileID": fid,
+                "required": true,
+            });
+            // 非 mods 目标（resourcepacks/shaderpacks）附带本地相对路径；CF 规范无此字段，
+            // 其他启动器忽略，本启动器按它还原落盘位置。
+            if !rel.starts_with("mods/") {
+                entry["path"] = serde_json::Value::String(rel.clone());
+            }
+            Some(entry)
         })
         .collect();
 
@@ -1546,10 +1574,15 @@ fn write_qml_index<W: Write + std::io::Seek>(
             );
             entry.insert("projectId".to_string(), serde_json::Value::from(pid));
             entry.insert("fileId".to_string(), serde_json::Value::from(fid));
-            // CF 反查只给 projectID:fileID，目标落盘路径以本地相对路径为准随条目写出，
-            // 安装端据此落盘（含 resourcepacks/shaderpacks 下的文件）而不是硬编码 mods/。
-            // `path` 字段写的就是本地相对路径（与 Modrinth 条目同语义）。
-            entry.insert("path".to_string(), serde_json::Value::String(path.clone()));
+            // 旧读取器只认 path = projectId:fileId 占位；本地目标路径写进 sourcePath
+            entry.insert(
+                "path".to_string(),
+                serde_json::Value::String(format!("{pid}:{fid}")),
+            );
+            entry.insert(
+                "sourcePath".to_string(),
+                serde_json::Value::String(path.clone()),
+            );
         } else {
             // 反查信息不全（理论不可达：resolved 必有其一）——跳过该条，文件已在 overrides
             continue;

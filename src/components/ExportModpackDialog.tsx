@@ -408,14 +408,23 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
       const manualMeta: import('../types/index.ts').Qmodpack2ManualMeta = {}
       const jvmParsed = v2JvmArgs.trim() ? splitArgs(v2JvmArgs) : []
       const instanceJvm = splitArgs(instance.jvmArgs ?? '')
-      if (jvmParsed.length > 0 && jvmParsed.join(' ') !== instanceJvm.join(' ')) {
+      const jvmChanged =
+        jvmParsed.length !== instanceJvm.length ||
+        jvmParsed.some((arg, i) => arg !== instanceJvm[i])
+      if (jvmParsed.length > 0 && jvmChanged) {
         manualMeta.jvmArgs = jvmParsed
       }
       const mm = Number(v2MaxMemory)
       if (Number.isFinite(mm) && mm > 0 && mm !== instance.maxMemory) {
         manualMeta.maxMemory = mm
       }
-      if (v2Components.length > 0) manualMeta.components = v2Components
+      if (v2Components.length > 0) {
+        manualMeta.components = v2Components.map((c) =>
+          String(c.source ?? 'remote').toLowerCase() === 'local'
+            ? { ...c, patch: c.patch?.trim() || `patches/${c.uid}.json` }
+            : c,
+        )
+      }
       if (v2Patches.length > 0) manualMeta.patches = v2Patches
       if (v2Libraries.length > 0) manualMeta.libraries = v2Libraries
       qmodpack2 = {
@@ -693,13 +702,18 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
                         </button>
                       </div>
                       {v2Components.map((c, idx) => (
-                        <div key={idx} className="grid grid-cols-[1fr_1fr_90px_28px] gap-1.5">
+                        <div key={idx} className="grid grid-cols-[1fr_1fr_90px_1fr_28px] gap-1.5">
                           <Input value={c.uid} placeholder="uid（如 net.neoforged）" onChange={(e) => setV2Components((prev) => prev.map((x, i) => (i === idx ? { ...x, uid: e.target.value } : x)))} />
                           <Input value={c.version ?? ''} placeholder={t('dialogs.modpackExport.v2Version')} onChange={(e) => setV2Components((prev) => prev.map((x, i) => (i === idx ? { ...x, version: e.target.value } : x)))} />
                           <Select value={c.source ?? 'remote'} onChange={(v) => setV2Components((prev) => prev.map((x, i) => (i === idx ? { ...x, source: v } : x)))}>
                             <SelectOption value="remote">remote</SelectOption>
                             <SelectOption value="local">local</SelectOption>
                           </Select>
+                          {String(c.source ?? 'remote').toLowerCase() === 'local' ? (
+                            <Input value={c.patch ?? ''} placeholder={`patches/${c.uid || 'uid'}.json`} onChange={(e) => setV2Components((prev) => prev.map((x, i) => (i === idx ? { ...x, patch: e.target.value || undefined } : x)))} />
+                          ) : (
+                            <span />
+                          )}
                           <button type="button" className="text-xs text-destructive" onClick={() => setV2Components((prev) => prev.filter((_, i) => i !== idx))} aria-label={t('dialogs.modpackExport.v2Remove')}>✕</button>
                         </div>
                       ))}

@@ -2564,7 +2564,11 @@ async fn export(
         }
     };
     let qmodpack2_options = if format == ExportFormat::QomicexV2 {
-        Some(build_qmodpack2_options(req.qmodpack2.as_ref()))
+        Some(
+            build_qmodpack2_options(req.qmodpack2.as_ref(), &s.http_client)
+                .await
+                .map_err(|e| ApiError::bad_request("MODPACK_EXPORT_OPTIONS_INVALID", e))?,
+        )
     } else {
         None
     };
@@ -4459,6 +4463,7 @@ async fn run_qmodpack2_pipeline(
 
     // 实例根目录（版本隔离 → versions/{name}，否则 gameDir）
     let root = PathBuf::from(game_dir);
+    let game_root_abs = crate::services::install_service::absolute_path(game_dir);
     let instance_dir = modpack_target_path(game_dir, version_dir_name, version_isolation, "");
     std::fs::create_dir_all(&instance_dir)
         .map_err(|e| format!("创建实例目录失败 {}: {e}", instance_dir.display()))?;
@@ -4502,12 +4507,8 @@ async fn run_qmodpack2_pipeline(
         .map(|c| c.version.clone())
         .unwrap_or_default();
 
-    // 4. 写版本 JSON
-    let version_dir = if version_isolation {
-        root.join("versions").join(version_dir_name)
-    } else {
-        root.clone()
-    };
+    // 4. 写版本 JSON：恒在 {gameDir}/versions/{name}/{name}.json（隔离只影响内容目录）
+    let version_dir = root.join("versions").join(version_dir_name);
     std::fs::create_dir_all(&version_dir)
         .map_err(|e| format!("创建版本目录失败 {}: {e}", version_dir.display()))?;
     let version_json_path = version_dir.join(format!("{version_dir_name}.json"));
@@ -4529,29 +4530,67 @@ async fn run_qmodpack2_pipeline(
         std::fs::write(&dst, data).map_err(|e| format!("写入内嵌库失败: {e}"))?;
     }
 
+    // 5b. 复用 locator 扫描游戏缺失文件（client / libraries / natives / assets）
+    let game_missing: Vec<modpack_v2::V2MissingFile> = {
+        let source_id = SourcePlan::load().vanilla_mirror_id();
+        let repair = crate::services::install_service::build_repair_core(
+            game_dir,
+            source_id,
+            http_client.clone(),
+        );
+        let miss = repair
+            .locator()
+            .get_miss_files_from_json(&plan.version_json)
+            .await
+            .map_err(|e| format!("扫描缺失文件失败: {e}"))?;
+        miss.into_iter()
+            .filter(|f| !f.path.is_empty() && !f.url.is_empty())
+            .map(|f| modpack_v2::V2MissingFile {
+                path: f.path,
+                url: f.url,
+                sha1: (!f.sha1.is_empty()).then_some(f.sha1),
+                size: None,
+            })
+            .collect()
+    };
+
     // 6. 释放 overrides（7z → installPath；SBK 还原 + 树哈希校验）
     handle.set_stage("modpack-overrides");
     handle.mark_step("overrides", "active");
-    let cancel_o = std::sync::atomic::AtomicBool::new(false);
-    modpack_v2::extract_overrides(&overrides, &members, &instance_dir, &cancel_o)?;
+    modpack_v2::extract_overrides(&overrides, &members, &instance_dir, &|| {
+        handle.is_cancelled()
+    })?;
     handle.mark_step("overrides", "done");
 
-    // 7. 按 missing 下载（CF 占位走批量接口；MR/客户端/库直链）
+    // 7. 按 missing 下载（CF 占位走批量接口；其余直链）
     handle.set_stage("modpack-files");
     handle.mark_step("download-files", "active");
     let plan_ctx = SourcePlan::load();
     let mut files: Vec<DownloadTarget> = Vec::new();
     let mut rels: Vec<String> = Vec::new();
-    let mut cf_placeholders: Vec<(usize, i64, i64)> = Vec::new(); // (plan index, mod_id, file_id)
-    for (i, m) in plan.missing.iter().enumerate() {
+    let mut cf_placeholders: Vec<(String, i64, i64)> = Vec::new(); // (rel, mod_id, file_id)
+    let mut blocked: Vec<crate::services::modpack_blocked::BlockedModFile> = Vec::new();
+    for m in plan.missing.iter().chain(game_missing.iter()) {
         if let Some((mod_id, file_id)) = parse_curseforge_placeholder(&m.url) {
-            cf_placeholders.push((i, mod_id, file_id));
+            cf_placeholders.push((m.path.clone(), mod_id, file_id));
             continue;
         }
-        let rel = m.path.clone();
-        let dest = resolve_missing_dest(&root, version_dir_name, version_isolation, &rel);
+        // locator 扫描出的游戏文件是绝对路径；整合包清单条目是实例相对路径
+        let dest = if Path::new(&m.path).is_absolute() {
+            let dest = PathBuf::from(&m.path);
+            if !dest.starts_with(&game_root_abs) {
+                return Err(format!("下载目标越出游戏目录: {}", m.path));
+            }
+            dest
+        } else {
+            if !modpack_v2::is_safe_rel_path(&m.path) {
+                return Err(format!("非法下载路径: {}", m.path));
+            }
+            modpack_target_path(game_dir, version_dir_name, version_isolation, &m.path)
+        };
         if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建下载目录失败 {}: {e}", parent.display()))?;
         }
         let (u, h) = mirror_mod_url(m.url.clone(), cf_api_key, &plan_ctx);
         let mut t = DownloadTarget::new(u, dest)
@@ -4563,7 +4602,9 @@ async fn run_qmodpack2_pipeline(
             }
         }
         files.push(t);
-        rels.push(rel);
+        if !Path::new(&m.path).is_absolute() {
+            rels.push(m.path.clone());
+        }
     }
     if !cf_placeholders.is_empty() {
         let fids: Vec<i64> = cf_placeholders.iter().map(|(_, _, fid)| *fid).collect();
@@ -4572,33 +4613,28 @@ async fn run_qmodpack2_pipeline(
             .get_files_batch(&fids)
             .await
             .map_err(|e| format!("批量获取 CurseForge 文件信息失败: {e}"))?;
-        for (idx, mod_id, fid) in cf_placeholders {
-            let m = &plan.missing[idx];
+        for (rel, mod_id, fid) in cf_placeholders {
             let Some(info) = info_map.get(&fid) else {
                 tracing::warn!(file_id = fid, "v2 CF 占位文件未取得下载信息，已跳过");
                 continue;
             };
-            let Some(download_url) = info.download_url.as_deref().filter(|u| !u.is_empty()) else {
-                tracing::warn!(
-                    file_id = fid,
-                    "v2 CF 文件无可用下载链接（分发限制），已跳过"
-                );
+            // downloadUrl 为空 = 作者关闭第三方分发：进阻塞清单走手动补全流程
+            if let Some(b) = crate::services::modpack_blocked::blocked_from_batch(info, mod_id) {
+                blocked.push(b);
                 continue;
-            };
-            let filename = info.file_name.clone().unwrap_or_else(|| {
-                download_url
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("mod.jar")
-                    .to_string()
-            });
-            let _ = mod_id;
-            let rel = m.path.clone();
-            let dest = resolve_missing_dest(&root, version_dir_name, version_isolation, &rel);
-            if let Some(parent) = dest.parent() {
-                let _ = std::fs::create_dir_all(parent);
             }
-            let _ = &filename;
+            if !modpack_v2::is_safe_rel_path(&rel) {
+                return Err(format!("非法下载路径: {rel}"));
+            }
+            let download_url = info.download_url.as_deref().unwrap_or_default();
+            let dest = modpack_target_path(game_dir, version_dir_name, version_isolation, &rel);
+            if !dest.starts_with(&root) {
+                return Err(format!("下载目标越出游戏目录: {rel}"));
+            }
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建下载目录失败 {}: {e}", parent.display()))?;
+            }
             let (u, h) = mirror_mod_url(download_url.to_string(), cf_api_key, &plan_ctx);
             let mut t = DownloadTarget::new(u, dest).with_headers(h);
             if let Some(sha1) = info.sha1.as_deref().filter(|s| !s.is_empty()) {
@@ -4611,6 +4647,20 @@ async fn run_qmodpack2_pipeline(
             rels.push(rel);
         }
     }
+    if let Err(e) =
+        crate::services::modpack_blocked::save_blocked(game_dir, version_dir_name, &blocked)
+    {
+        return Err(format!("写入分发受限清单失败: {e}"));
+    }
+    if !blocked.is_empty() {
+        handle.set_blocked_files(blocked.len() as i32);
+        tracing::warn!(
+            instance = %version_dir_name,
+            count = blocked.len(),
+            "v2 整合包有 {} 个必需文件因作者关闭第三方分发需手动补全",
+            blocked.len()
+        );
+    }
     files.retain(|t| !crate::services::install_service::target_file_complete(t));
     if !files.is_empty() {
         crate::services::install_service::download_batch(
@@ -4621,6 +4671,7 @@ async fn run_qmodpack2_pipeline(
         )
         .await?;
     }
+    crate::services::install_service::ensure_not_cancelled(handle)?;
     handle.mark_step("download-files", "done");
 
     // 8. 写实例设置（jvmArgs/maxMemory；icon 由调用方写 icon.png）
@@ -4636,7 +4687,10 @@ async fn run_qmodpack2_pipeline(
             jvm_args.extend(plan.jvm_args.iter().cloned());
         }
         if !jvm_args.is_empty() {
-            map.insert("jvmArgs".to_string(), serde_json::json!(jvm_args));
+            map.insert(
+                "jvmArgs".to_string(),
+                serde_json::Value::String(join_jvm_args(&jvm_args)),
+            );
         }
         if let Some(mm) = index.instance.as_ref().and_then(|i| i.max_memory) {
             map.insert("maxMemory".to_string(), serde_json::json!(mm));
@@ -4661,23 +4715,37 @@ fn parse_curseforge_placeholder(url: &str) -> Option<(i64, i64)> {
     Some((a.parse().ok()?, b.parse().ok()?))
 }
 
-/// missing 文件落盘路径：`{gameDir}/libraries/...` 归共享库；其余归实例根。
-fn resolve_missing_dest(
-    game_dir: &Path,
-    version_dir_name: &str,
-    version_isolation: bool,
-    rel: &str,
-) -> PathBuf {
-    if rel.starts_with("libraries/") {
-        game_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
-    } else if version_isolation {
-        game_dir
-            .join("versions")
-            .join(version_dir_name)
-            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
-    } else {
-        game_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+/// 将 JVM 参数数组拼成 `GameInstance.jvm_args` 所用的命令行字符串
+/// （`split_command_line` 可无损还原：含空白/引号的参数加双引号并转义反斜杠）。
+fn join_jvm_args(args: &[String]) -> String {
+    fn quote(a: &str) -> String {
+        if !a.is_empty() && !a.chars().any(|c| c.is_whitespace() || c == '"') {
+            return a.to_string();
+        }
+        let mut out = String::from("\"");
+        let mut bs = 0usize;
+        for ch in a.chars() {
+            if ch == '\\' {
+                bs += 1;
+            } else if ch == '"' {
+                out.push_str(&"\\".repeat(bs * 2 + 1));
+                out.push('"');
+                bs = 0;
+            } else {
+                if bs > 0 {
+                    out.push_str(&"\\".repeat(bs));
+                    bs = 0;
+                }
+                out.push(ch);
+            }
+        }
+        if bs > 0 {
+            out.push_str(&"\\".repeat(bs * 2));
+        }
+        out.push('"');
+        out
     }
+    args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
 }
 
 /// 主安装管道（后台任务 runner）。任一步失败 → Err(msg) → tracker 置 Failed。
@@ -5031,10 +5099,20 @@ pub(crate) async fn run_modpack_pipeline(
                             .unwrap_or("mod.jar")
                             .to_string()
                     });
-                    let Some(rel) = cf_mod_rel(&filename) else {
-                        tracing::warn!(file = %filename, "CurseForge 文件名非法，已跳过");
-                        missing += 1;
-                        continue;
+                    let rel = match f
+                        .source_path
+                        .as_deref()
+                        .filter(|p| crate::services::modpack_manifest::is_safe_rel_path(p))
+                    {
+                        Some(p) => p.to_string(),
+                        None => match cf_mod_rel(&filename) {
+                            Some(rel) => rel,
+                            None => {
+                                tracing::warn!(file = %filename, "CurseForge 文件名非法，已跳过");
+                                missing += 1;
+                                continue;
+                            }
+                        },
                     };
                     let dest = modpack_target_path(&gd_g, &vdn_g, version_isolation, &rel);
                     ensure_dir_within_root(
@@ -5661,10 +5739,6 @@ fn parse_qmodpack_index(zip_path: &Path) -> Result<ParsedModpack, String> {
                 .and_then(|p| p.as_str())
                 .unwrap_or_default()
                 .to_string();
-            // 清单路径同属外部输入：非法条目整条丢弃（zip-slip）。
-            if !crate::services::modpack_manifest::is_safe_rel_path(&path) {
-                continue;
-            }
             let size = f.get("size").and_then(|s| s.as_i64());
             let sha1 = f
                 .get("sha1")
@@ -5675,6 +5749,9 @@ fn parse_qmodpack_index(zip_path: &Path) -> Result<ParsedModpack, String> {
             let source = f.get("source").and_then(|s| s.as_str()).unwrap_or_default();
             match source {
                 "modrinth" => {
+                    if !crate::services::modpack_manifest::is_safe_rel_path(&path) {
+                        continue;
+                    }
                     let url = f
                         .get("downloads")
                         .and_then(|d| d.as_array())
@@ -5699,16 +5776,19 @@ fn parse_qmodpack_index(zip_path: &Path) -> Result<ParsedModpack, String> {
                     let (Some(pid), Some(fid)) = (pid, fid) else {
                         continue;
                     };
-                    // 导出端 `path` 写的是本地相对落盘路径（如 `resourcepacks/BSL.zip`）；
-                    // 旧包 `path` 是 `projectId:fileId` 占位。两者都按 CF 入口处理：
-                    // 记录 `sourcePath`（有真实路径时），`path` 统一为占位形式，
-                    // 由安装端用 CF API 取下载链接并按 sourcePath 落盘。
-                    let raw_path = f.get("path").and_then(|p| p.as_str()).unwrap_or("");
                     let placeholder = format!("{pid}:{fid}");
+                    // sourcePath 优先（新格式）；旧格式 path 直接写本地相对路径
+                    let raw_path = f
+                        .get("sourcePath")
+                        .and_then(|p| p.as_str())
+                        .or_else(|| f.get("path").and_then(|p| p.as_str()))
+                        .unwrap_or("");
                     let source_path = if raw_path.is_empty() || raw_path == placeholder {
                         None
-                    } else {
+                    } else if crate::services::modpack_manifest::is_safe_rel_path(raw_path) {
                         Some(raw_path.to_string())
+                    } else {
+                        continue;
                     };
                     files.push(ModpackFileEntry {
                         path: placeholder,
@@ -5793,7 +5873,12 @@ pub(crate) fn parse_curseforge_manifest(zip_path: &Path) -> Result<ParsedModpack
                 download_url: None,
                 size: None,
                 sha1: None,
-                source_path: None,
+                // 非标准扩展：导出端写入的本地相对路径（resourcepacks/shaderpacks 等）
+                source_path: f
+                    .get("path")
+                    .and_then(|p| p.as_str())
+                    .filter(|p| crate::services::modpack_manifest::is_safe_rel_path(p))
+                    .map(str::to_string),
             });
         }
     }
@@ -6525,10 +6610,8 @@ pub struct Qmodpack2Patch {
     /// 本地文件路径（绝对路径；后端读取并打包进 `patches/{uid}.json`）。
     #[serde(default)]
     pub path: Option<String>,
-    /// remote 时的 URL（保留输入字段；remote 补丁由安装时从 meta.multimc.org 拉取，
-    /// 不内嵌文件）。
+    /// remote 时的补丁 URL：导出时下载并嵌入 `patches/{uid}.json`
     #[serde(default)]
-    #[allow(dead_code)]
     pub url: Option<String>,
 }
 
@@ -6546,20 +6629,21 @@ pub struct Qmodpack2Library {
     pub url: Option<String>,
 }
 
-/// 把请求选项 + 手工高级设置组装成 `Qmodpack2Options`。
-fn build_qmodpack2_options(
+/// 把请求选项 + 手工高级设置组装成 `Qmodpack2Options`（远程补丁 URL 在此下载嵌入）。
+async fn build_qmodpack2_options(
     req: Option<&Qmodpack2RequestOptions>,
-) -> crate::services::modpack_export::Qmodpack2Options {
+    http_client: &reqwest::Client,
+) -> Result<crate::services::modpack_export::Qmodpack2Options, String> {
     use crate::services::modpack_v2::{Component, ComponentSource, V2Meta};
     let Some(req) = req else {
-        return crate::services::modpack_export::Qmodpack2Options {
+        return Ok(crate::services::modpack_export::Qmodpack2Options {
             saves_sbk: true,
             optimize_resourcepacks: true,
             minify_shaderpacks: true,
             no_lookup: false,
             skip_verify: false,
             meta: None,
-        };
+        });
     };
     let mut meta = V2Meta::default();
     let mut has_manual = false;
@@ -6575,16 +6659,27 @@ fn build_qmodpack2_options(
         if let Some(comps) = &m.components {
             meta.components = comps
                 .iter()
-                .map(|c| Component {
-                    uid: c.uid.clone(),
-                    version: c.version.clone(),
-                    source: if c.source.eq_ignore_ascii_case("local") {
+                .map(|c| {
+                    let source = if c.source.eq_ignore_ascii_case("local") {
                         ComponentSource::Local
                     } else {
                         ComponentSource::Remote
-                    },
-                    patch: c.patch.clone(),
-                    dependency_only: c.dependency_only,
+                    };
+                    let patch = if source == ComponentSource::Local {
+                        c.patch
+                            .clone()
+                            .filter(|p| !p.trim().is_empty())
+                            .or_else(|| Some(format!("patches/{}.json", c.uid)))
+                    } else {
+                        c.patch.clone()
+                    };
+                    Component {
+                        uid: c.uid.clone(),
+                        version: c.version.clone(),
+                        source,
+                        patch,
+                        dependency_only: c.dependency_only,
+                    }
                 })
                 .collect();
             has_manual = true;
@@ -6597,6 +6692,26 @@ fn build_qmodpack2_options(
                         meta.patches.push((p.uid.clone(), rel, data));
                         has_manual = true;
                     }
+                } else if let Some(url) = p.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+                {
+                    let resp = http_client
+                        .get(url)
+                        .send()
+                        .await
+                        .map_err(|e| format!("下载远程补丁失败 {url}: {e}"))?;
+                    if !resp.status().is_success() {
+                        return Err(format!("下载远程补丁失败 {url}: HTTP {}", resp.status()));
+                    }
+                    let data = resp
+                        .bytes()
+                        .await
+                        .map_err(|e| format!("读取远程补丁失败 {url}: {e}"))?;
+                    meta.patches.push((
+                        p.uid.clone(),
+                        format!("patches/{}.json", p.uid),
+                        data.to_vec(),
+                    ));
+                    has_manual = true;
                 }
             }
         }
@@ -6611,14 +6726,14 @@ fn build_qmodpack2_options(
             }
         }
     }
-    crate::services::modpack_export::Qmodpack2Options {
+    Ok(crate::services::modpack_export::Qmodpack2Options {
         saves_sbk: req.saves_sbk.unwrap_or(true),
         optimize_resourcepacks: req.optimize_resourcepacks.unwrap_or(true),
         minify_shaderpacks: req.minify_shaderpacks.unwrap_or(true),
         no_lookup: req.no_lookup.unwrap_or(false),
         skip_verify: req.skip_verify.unwrap_or(false),
         meta: if has_manual { Some(meta) } else { None },
-    }
+    })
 }
 
 #[cfg(test)]

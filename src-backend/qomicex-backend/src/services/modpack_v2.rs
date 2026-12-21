@@ -426,6 +426,32 @@ pub fn canonical_tree_sha256_skipping(root: &Path, skip_names: &[&str]) -> std::
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// 仅对选中的文件计算目录树规范化哈希（排除 session.lock），口径同
+/// [`canonical_tree_sha256_skipping`]。SBK 导出只压白名单子集时用它算源哈希。
+fn canonical_tree_sha256_selected(files: &[&Found], world_prefix: &str) -> std::io::Result<String> {
+    use sha2::Digest;
+    let mut rels: Vec<(String, PathBuf)> = Vec::new();
+    for f in files {
+        let Some(rel) = f.rel.strip_prefix(world_prefix) else {
+            continue;
+        };
+        if rel == "session.lock" {
+            continue;
+        }
+        rels.push((rel.to_string(), f.abs.clone()));
+    }
+    rels.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut h = sha2::Sha256::new();
+    for (rel, abs) in &rels {
+        let digest = sha256_file(abs)?;
+        h.update(rel.as_bytes());
+        h.update([0u8]);
+        h.update(digest.as_bytes());
+        h.update([0x0Au8]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 // ===========================================================================
 // 7z：LZMA2 固实打包/解包
 // ===========================================================================
@@ -446,11 +472,16 @@ pub fn pack_solid(members: &[PackMember], dict_size: u64) -> Result<Vec<u8>, Str
             opts.set_dictionary_size(dict_size.min(u32::MAX as u64) as u32);
         }
         w.set_content_methods(vec![opts.into()]);
-        for m in members {
-            let entry = sevenz_rust2::ArchiveEntry::new_file(&m.path);
-            w.push_archive_entry(entry, Some(Cursor::new(m.data.as_slice())))
-                .map_err(|e| format!("sevenz push {}: {e}", m.path))?;
-        }
+        let entries: Vec<sevenz_rust2::ArchiveEntry> = members
+            .iter()
+            .map(|m| sevenz_rust2::ArchiveEntry::new_file(&m.path))
+            .collect();
+        let readers: Vec<sevenz_rust2::SourceReader<Cursor<&[u8]>>> = members
+            .iter()
+            .map(|m| sevenz_rust2::SourceReader::new(Cursor::new(m.data.as_slice())))
+            .collect();
+        w.push_archive_entries(entries, readers)
+            .map_err(|e| format!("sevenz push: {e}"))?;
         w.finish().map_err(|e| format!("sevenz finish: {e}"))?;
     }
     Ok(buf.into_inner())
@@ -459,15 +490,22 @@ pub fn pack_solid(members: &[PackMember], dict_size: u64) -> Result<Vec<u8>, Str
 /// 解包 7z 全部成员为 (path, data)。
 pub fn unpack_all(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut reader =
         sevenz_rust2::ArchiveReader::new(Cursor::new(archive), sevenz_rust2::Password::empty())
             .map_err(|e| format!("sevenz reader: {e}"))?;
     reader
         .for_each_entries(|entry, rdr| {
+            let name = entry.name().to_string();
+            if !seen.insert(name.clone()) {
+                return Err(sevenz_rust2::Error::Other(
+                    format!("duplicate 7z member: {name}").into(),
+                ));
+            }
             let mut data = Vec::new();
             rdr.read_to_end(&mut data)
                 .map_err(|e| sevenz_rust2::Error::Io(e, "read entry".into()))?;
-            out.push((entry.name().to_string(), data));
+            out.push((name, data));
             Ok(true)
         })
         .map_err(|e| format!("sevenz iterate: {e}"))?;
@@ -478,8 +516,24 @@ pub fn unpack_all(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 // SBK（存档）
 // ===========================================================================
 
-/// 压缩世界目录 → `.sbk`。
-pub fn sbk_compress(world_dir: &Path, out_sbk: &Path) -> Result<(), String> {
+/// 压缩世界目录 → `.sbk`。`include` 非空时只打包这些相对路径（文件白名单）。
+pub fn sbk_compress(
+    world_dir: &Path,
+    out_sbk: &Path,
+    include: Option<&[String]>,
+) -> Result<(), String> {
+    let patterns = match include {
+        Some(list) if !list.is_empty() => {
+            let mut pats = Vec::with_capacity(list.len());
+            for rel in list {
+                let pat = glob::Pattern::new(&glob::Pattern::escape(rel))
+                    .map_err(|e| format!("sbk pattern {rel}: {e}"))?;
+                pats.push(pat);
+            }
+            sbk::filter::FilterMode::Include(pats)
+        }
+        _ => sbk::filter::FilterMode::None,
+    };
     let opts = sbk::filter::CompressOptions {
         output: out_sbk.to_path_buf(),
         threads: std::thread::available_parallelism()
@@ -489,7 +543,7 @@ pub fn sbk_compress(world_dir: &Path, out_sbk: &Path) -> Result<(), String> {
         algorithm: sbk::format::header::Algorithm::Lzma2,
         max_age: None,
         since: None,
-        patterns: sbk::filter::FilterMode::None,
+        patterns,
         // SBK 默认排除 session.lock：源哈希须同样排除（见 extract_overrides 校验）
         include_session_lock: false,
         quiet: true,
@@ -571,6 +625,17 @@ fn minify_shader(src: &str) -> String {
                 i += 1;
             }
             i = (i + 2).min(chars.len());
+            // 块注释两侧都是标识符字符时补空格，避免 `float/**/x;` 粘成 `floatx;`
+            let prev_ident = out
+                .chars()
+                .last()
+                .is_some_and(|p| p.is_ascii_alphanumeric() || p == '_');
+            let next_ident = chars
+                .get(i)
+                .is_some_and(|n| n.is_ascii_alphanumeric() || *n == '_');
+            if prev_ident && next_ident {
+                out.push(' ');
+            }
             continue;
         }
         if c == '"' || c == '\'' {
@@ -1083,20 +1148,20 @@ pub fn parse_and_verify(
 }
 
 /// 释放 overrides 归档到实例目录（按 installPath；SBK 还原 + 树哈希校验）。
-#[allow(clippy::too_many_arguments)]
 pub fn extract_overrides(
     ov: &OverridesIndex,
     members: &[(String, Vec<u8>)],
     instance_dir: &Path,
-    cancelled: &AtomicBool,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    const CANCELLED_MSG: &str = "安装已取消";
     std::fs::create_dir_all(instance_dir)
         .map_err(|e| format!("创建实例目录失败 {}: {e}", instance_dir.display()))?;
     let root_real = std::fs::canonicalize(instance_dir)
         .map_err(|e| format!("解析实例目录失败 {}: {e}", instance_dir.display()))?;
     for (key, a) in ov.archives.iter() {
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(crate::services::modpack_export::EXPORT_CANCELLED_MSG.to_string());
+        if cancelled() {
+            return Err(CANCELLED_MSG.to_string());
         }
         let Some((_, data)) = members
             .iter()
@@ -1110,8 +1175,8 @@ pub fn extract_overrides(
             by_path.insert(p.as_str(), d.as_slice());
         }
         for e in &a.entries {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err(crate::services::modpack_export::EXPORT_CANCELLED_MSG.to_string());
+            if cancelled() {
+                return Err(CANCELLED_MSG.to_string());
             }
             let Some(d) = by_path.get(e.path.as_str()) else {
                 return Err(format!("归档 {key} 缺少条目 {}", e.path));
@@ -1129,25 +1194,50 @@ pub fn extract_overrides(
                     return Err(format!("非法 installPath: {install_rel}"));
                 }
                 let dest = join_within_root(&root_real, install_rel)?;
-                let tmp = std::env::temp_dir().join(format!(
-                    "qmx-sbk-{}-{}.sbk",
+                let tmp_sbk = std::env::temp_dir().join(format!(
+                    "qmx-v2-sbk-{}-{}.sbk",
                     std::process::id(),
-                    e.path.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+                    uuid::Uuid::new_v4()
                 ));
-                let _ = std::fs::remove_file(&tmp);
-                std::fs::write(&tmp, d).map_err(|e| format!("写 SBK 临时文件失败: {e}"))?;
-                let res = sbk_extract(&tmp, &dest);
-                let _ = std::fs::remove_file(&tmp);
-                res?;
-                if let Some(expected) = &e.source_sha256 {
-                    let got = canonical_tree_sha256(&dest)
-                        .map_err(|err| format!("计算存档树哈希失败: {err}"))?;
-                    if &got != expected {
-                        return Err(format!(
-                            "存档 {install_rel} 还原后哈希不一致: 期望 {expected} 实际 {got}"
-                        ));
+                std::fs::write(&tmp_sbk, d).map_err(|e| format!("写 SBK 临时文件失败: {e}"))?;
+                // 解到全新临时目录校验后再整体替换目标，避免目标目录已有文件干扰树哈希
+                let parent = dest
+                    .parent()
+                    .ok_or_else(|| format!("非法 installPath: {install_rel}"))?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| format!("创建目录失败 {}: {err}", parent.display()))?;
+                let tmp_dir = parent.join(format!(".qmx-sbk-{}", uuid::Uuid::new_v4()));
+                let res = (|| -> Result<(), String> {
+                    sbk_extract(&tmp_sbk, &tmp_dir)?;
+                    if let Some(expected) = &e.source_sha256 {
+                        let got = canonical_tree_sha256(&tmp_dir)
+                            .map_err(|err| format!("计算存档树哈希失败: {err}"))?;
+                        if &got != expected {
+                            return Err(format!(
+                                "存档 {install_rel} 还原后哈希不一致: 期望 {expected} 实际 {got}"
+                            ));
+                        }
                     }
+                    if dest.exists() {
+                        if dest.is_dir() {
+                            std::fs::remove_dir_all(&dest).map_err(|err| {
+                                format!("替换旧存档目录失败 {}: {err}", dest.display())
+                            })?;
+                        } else {
+                            std::fs::remove_file(&dest).map_err(|err| {
+                                format!("替换旧存档文件失败 {}: {err}", dest.display())
+                            })?;
+                        }
+                    }
+                    std::fs::rename(&tmp_dir, &dest)
+                        .map_err(|err| format!("移动存档目录失败 {}: {err}", dest.display()))?;
+                    Ok(())
+                })();
+                let _ = std::fs::remove_file(&tmp_sbk);
+                if res.is_err() {
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
                 }
+                res?;
             } else {
                 let install_rel = e.install_path();
                 if !is_safe_rel_path(install_rel) {
@@ -1282,6 +1372,23 @@ pub async fn build_install_plan(
     patches_root: &Path,
     version_dir_name: &str,
 ) -> Result<V2InstallPlan, String> {
+    // 本地组件 patch 路径可能不是 patches/{uid}.json：物化一份别名给 merger 的 load_patch(uid)
+    for c in &idx.components {
+        if c.source == ComponentSource::Local {
+            if let Some(p) = c.patch.as_deref().filter(|p| !p.is_empty()) {
+                let src = patches_root.join(p);
+                let alias = patches_root.join("patches").join(format!("{}.json", c.uid));
+                if src.is_file() && src != alias {
+                    if let Some(parent) = alias.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("创建补丁目录失败: {e}"))?;
+                    }
+                    std::fs::copy(&src, &alias)
+                        .map_err(|e| format!("复制本地组件补丁 {} 失败: {e}", p))?;
+                }
+            }
+        }
+    }
     let meta = to_mmc_metadata(idx);
     let (version_json, jvm_args) = crate::services::multimc::build_merged_version_json(
         http_client,
@@ -1297,7 +1404,7 @@ pub async fn build_install_plan(
             embedded.push((format!("libraries/{}", l.path), l.path.clone()));
         }
     }
-    let missing = collect_missing(idx, &version_json, &embedded)?;
+    let missing = collect_missing(idx)?;
     Ok(V2InstallPlan {
         version_json,
         jvm_args,
@@ -1306,74 +1413,13 @@ pub async fn build_install_plan(
     })
 }
 
-fn collect_missing(
-    idx: &PackIndex,
-    version_json: &str,
-    embedded: &[(String, String)],
-) -> Result<Vec<V2MissingFile>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(version_json).map_err(|e| format!("解析合并版本 JSON 失败: {e}"))?;
+fn collect_missing(idx: &PackIndex) -> Result<Vec<V2MissingFile>, String> {
     let mut out: Vec<V2MissingFile> = Vec::new();
-    let embedded_set: HashSet<&str> = embedded.iter().map(|(_, p)| p.as_str()).collect();
-
-    if let Some(dl) = v.get("downloads").and_then(|d| d.get("client")) {
-        if let Some(url) = dl.get("url").and_then(serde_json::Value::as_str) {
-            if !url.is_empty() {
-                let path = dl
-                    .get("path")
-                    .and_then(serde_json::Value::as_str)
-                    .map(String::from)
-                    .unwrap_or_else(|| {
-                        let id = v
-                            .get("id")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("client");
-                        format!("{id}.jar")
-                    });
-                out.push(V2MissingFile {
-                    path,
-                    url: url.to_string(),
-                    sha1: dl
-                        .get("sha1")
-                        .and_then(serde_json::Value::as_str)
-                        .map(String::from),
-                    size: dl.get("size").and_then(serde_json::Value::as_u64),
-                });
-            }
-        }
-    }
-    if let Some(libs) = v.get("libraries").and_then(serde_json::Value::as_array) {
-        for lib in libs {
-            let Some(art) = lib.get("downloads").and_then(|d| d.get("artifact")) else {
-                continue;
-            };
-            let url = art
-                .get("url")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let path = art
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            if url.is_empty() || path.is_empty() {
-                continue;
-            }
-            if embedded_set.contains(path) {
-                continue;
-            }
-            out.push(V2MissingFile {
-                path: path.to_string(),
-                url: url.to_string(),
-                sha1: art
-                    .get("sha1")
-                    .and_then(serde_json::Value::as_str)
-                    .map(String::from),
-                size: art.get("size").and_then(serde_json::Value::as_u64),
-            });
-        }
-    }
     for f in &idx.files.mr {
         if !f.overridden {
+            if !is_safe_rel_path(&f.path) {
+                return Err(format!("非法文件路径: {}", f.path));
+            }
             out.push(V2MissingFile {
                 path: f.path.clone(),
                 url: f.url.clone(),
@@ -1384,6 +1430,9 @@ fn collect_missing(
     }
     for f in &idx.files.cf {
         if !f.overridden {
+            if !is_safe_rel_path(&f.path) {
+                return Err(format!("非法文件路径: {}", f.path));
+            }
             out.push(V2MissingFile {
                 path: f.path.clone(),
                 url: format!("curseforge://{}/{}", f.mod_id, f.file_id),
@@ -1495,10 +1544,11 @@ fn collect_v2_files(root: &Path, root_name: &str, all: &[(String, PathBuf)]) -> 
     for (rel, abs) in all {
         let name = rel.rsplit('/').next().unwrap_or(rel);
         let top = !rel.contains('/');
+        let first = rel.split('/').next().unwrap_or("");
+        if JUNK_DIRS.contains(&first) {
+            continue;
+        }
         if top {
-            if JUNK_DIRS.iter().any(|d| rel == d) {
-                continue;
-            }
             if rel.ends_with("-natives") && root.join(rel).is_dir() {
                 continue;
             }
@@ -1586,7 +1636,7 @@ where
                         let tmp = std::env::temp_dir().join(format!(
                             "qmx-v2-look-{}-{}.zip",
                             std::process::id(),
-                            name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+                            uuid::Uuid::new_v4()
                         ));
                         if let Err(e) = link_dir_as_zip(&files, &tmp) {
                             eprintln!("[qmodpack2] 目录包反查 zip 失败 {name}: {e}");
@@ -1744,21 +1794,30 @@ where
                         format!("预处理世界：{world_name} ({world_done}/{world_total})"),
                     );
                     let mut handled = false;
-                    if opts.saves_sbk {
+                    let world_prefix = format!("saves/{world_name}/");
+                    let selected: Vec<String> = wfiles
+                        .iter()
+                        .filter_map(|f| f.rel.strip_prefix(&world_prefix).map(str::to_string))
+                        .collect();
+                    let is_world_dir = wfiles.iter().any(|f| {
+                        f.rel
+                            .strip_prefix("saves/")
+                            .is_some_and(|r| r.contains('/'))
+                    });
+                    if opts.saves_sbk && is_world_dir {
                         let wdir = world_dir_of(wfiles[0]);
                         let tmp = std::env::temp_dir().join(format!(
                             "qmx-v2-sbk-{}-{}.sbk",
                             std::process::id(),
-                            world_name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+                            uuid::Uuid::new_v4()
                         ));
-                        let _ = std::fs::remove_file(&tmp);
-                        match sbk_compress(&wdir, &tmp) {
+                        match sbk_compress(&wdir, &tmp, Some(&selected)) {
                             Ok(()) => {
                                 let data = std::fs::read(&tmp).map_err(|e| e.to_string())?;
                                 let _ = std::fs::remove_file(&tmp);
                                 // SBK 默认不打包 session.lock：源哈希同样排除，保证还原校验一致
                                 let src_sha =
-                                    canonical_tree_sha256_skipping(&wdir, &["session.lock"]).ok();
+                                    canonical_tree_sha256_selected(wfiles, &world_prefix).ok();
                                 let rel = format!("worlds/{world_name}.sbk");
                                 let mut e = make_entry(&rel, &data, None);
                                 e.install_path = Some(format!("saves/{world_name}"));
@@ -1831,23 +1890,31 @@ where
                             }
                         }
                     } else {
-                        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-                        let mut src_combined: Vec<u8> = Vec::new();
-                        let prefix = format!("resourcepacks/{name}/");
-                        for f in pfiles {
-                            let sub = f.rel.strip_prefix(&prefix).unwrap_or(&f.rel).to_string();
-                            let data = std::fs::read(&f.abs).map_err(|e| e.to_string())?;
-                            src_combined.extend_from_slice(&data);
-                            files.push((sub, data));
-                        }
-                        let src = (sha1_bytes(&src_combined), sha256_bytes(&src_combined));
-                        match optimize_resource_dir(&files) {
-                            Ok((out, warns)) => {
-                                produced =
-                                    Some((format!("resourcepacks/{name}.zip"), out, src, warns));
+                        let out_rel = format!("resourcepacks/{name}.zip");
+                        if found.iter().any(|f| f.rel == out_rel) {
+                            eprintln!(
+                                "[qmodpack2] resourcepack {name}: {out_rel} 已存在，目录保持原样"
+                            );
+                        } else {
+                            let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+                            let mut src_combined: Vec<u8> = Vec::new();
+                            let prefix = format!("resourcepacks/{name}/");
+                            for f in pfiles {
+                                let sub = f.rel.strip_prefix(&prefix).unwrap_or(&f.rel).to_string();
+                                let data = std::fs::read(&f.abs).map_err(|e| e.to_string())?;
+                                src_combined.extend_from_slice(&data);
+                                files.push((sub, data));
                             }
-                            Err(e) => {
-                                eprintln!("[qmodpack2] resourcepack {name} 优化失败，原样: {e}");
+                            let src = (sha1_bytes(&src_combined), sha256_bytes(&src_combined));
+                            match optimize_resource_dir(&files) {
+                                Ok((out, warns)) => {
+                                    produced = Some((out_rel, out, src, warns));
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "[qmodpack2] resourcepack {name} 优化失败，原样: {e}"
+                                    );
+                                }
                             }
                         }
                     }

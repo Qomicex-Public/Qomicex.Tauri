@@ -1068,17 +1068,24 @@ fn classify_zip(path: &Path, is_mrpack_ext: bool) -> (&'static str, Option<PackM
                             .and_then(|c| str_field(c, "version"));
                     }
                     if meta.loader.is_none() {
-                        meta.loader = comps.iter().find_map(|c| {
-                            let uid = c.get("uid").and_then(|u| u.as_str()).unwrap_or("");
-                            let mapped = match uid {
-                                "net.fabricmc.fabric-loader" => "fabric",
-                                "org.quiltmc.quilt-loader" => "quilt",
-                                "net.minecraftforge" => "forge",
-                                "net.neoforged" => "neoforge",
-                                _ => return None,
-                            };
-                            Some(mapped.to_string())
-                        });
+                        meta.loader = comps
+                            .iter()
+                            .filter(|c| {
+                                c.get("dependencyOnly").and_then(|v| v.as_bool()) != Some(true)
+                            })
+                            .find_map(|c| {
+                                let uid = c.get("uid").and_then(|u| u.as_str()).unwrap_or("");
+                                let mapped = match uid {
+                                    "net.fabricmc.fabric-loader" => "fabric",
+                                    "org.quiltmc.quilt-loader" => "quilt",
+                                    "net.minecraftforge" => "forge",
+                                    "net.neoforged" => "neoforge",
+                                    "net.minecraft.liteloader" => "liteloader",
+                                    "net.optifine" => "optifine",
+                                    _ => return None,
+                                };
+                                Some(mapped.to_string())
+                            });
                     }
                 }
             }
@@ -1272,7 +1279,7 @@ fn pack_meta_from(
             name: str_field(&root, "name"),
             game_version: str_field(&root, "gameVersion"),
             loader: str_field(&root, "loader").map(short_loader_id),
-            summary: str_field(&root, "summary"),
+            summary: str_field(&root, "summary").or_else(|| str_field(&root, "description")),
         }
     } else {
         // Modrinth index: `dependencies` maps {minecraft, fabric-loader, ...};
