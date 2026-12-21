@@ -76,6 +76,7 @@ import { fetchSponsors, type Sponsor } from '../api/sponsors.ts'
 import { resolveIsAndroid, IS_ANDROID_BUILD } from '../lib/platform.ts'
 import { listRenderers, readInstalledRenderer, rendererLabel, saveInstalledRenderer } from '../api/renderers.ts'
 import type { InstalledRenderer } from '../api/renderers.ts'
+import RendererDownloadDialog from '../components/RendererDownloadDialog.tsx'
 
 const CATEGORIES = [
   { id: 'launcher', icon: Rocket },
@@ -988,6 +989,8 @@ export default function Settings() {
   settingsRef.current = settings
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null)
   const [androidRenderers, setAndroidRenderers] = useState<string[]>([])
+  const [rendererDialogOpen, setRendererDialogOpen] = useState(false)
+  const [rendererDialogInstalled, setRendererDialogInstalled] = useState<InstalledRenderer | null>(() => readInstalledRenderer())
   const runtimes = useJavaRuntimes()
   const [showInvalid, setShowInvalid] = useState(false)
   const listRuntimes = showInvalid ? runtimes : runtimes.filter((j) => j.state === 'Valid')
@@ -1780,15 +1783,26 @@ export default function Settings() {
                   label={t('settings.androidRenderer.renderer')}
                   description={t('settings.androidRenderer.rendererDesc')}
                   control={
-                    <Select
-                      value={androidRendererValue}
-                      onChange={(v) => void updateAndroidSetting('androidRenderer', v)}
-                      className="w-48"
-                    >
-                      {androidRendererChoices.map((id) => (
-                        <SelectOption key={id} value={id}>{rendererLabel(id)}</SelectOption>
-                      ))}
-                    </Select>
+                    <div className="flex items-center gap-2">
+                      <Select
+                        value={androidRendererValue}
+                        onChange={(v) => void updateAndroidSetting('androidRenderer', v)}
+                        className="w-40"
+                      >
+                        {androidRendererChoices.map((id) => (
+                          <SelectOption key={id} value={id}>{rendererLabel(id)}</SelectOption>
+                        ))}
+                      </Select>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0 gap-1"
+                        onClick={() => setRendererDialogOpen(true)}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        {t('settings.androidRenderer.download')}
+                      </Button>
+                    </div>
                   }
                 />
                 <SettingRow
@@ -3137,6 +3151,21 @@ export default function Settings() {
               fetchLicenseStatus().then(setLicenseStatus).catch(() => {})
             }}
             onClose={() => setLicenseDialogOpen(false)}
+          />
+
+          <RendererDownloadDialog
+            open={rendererDialogOpen}
+            onClose={() => setRendererDialogOpen(false)}
+            currentId={androidRendererValue}
+            installedRenderer={rendererDialogInstalled}
+            onInstalled={(installed) => {
+              setRendererDialogInstalled(installed)
+              listRenderers().then((items) => setAndroidRenderers(items.map((p) => p.renderer))).catch(() => {})
+            }}
+            onSelect={(id) => {
+              void updateAndroidSetting('androidRenderer', id)
+              setRendererDialogOpen(false)
+            }}
           />
         </div>
       </div>

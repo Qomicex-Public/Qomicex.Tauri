@@ -226,7 +226,7 @@ export default function Layout() {
 
   return (
     <DebugProvider>
-    <div className="flex h-screen">
+    <div className="flex h-full">
       <DebugEffects />
       <PluginEventBridge />
       <GlobalDropInstaller />
