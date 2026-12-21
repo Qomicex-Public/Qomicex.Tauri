@@ -203,7 +203,15 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
 
   return createPortal(
     <DialogTitleIdContext.Provider value={titleId}>
-    <div className={cn("fixed inset-0 z-50 flex", side === "right" ? "items-stretch justify-end" : "items-center justify-center", overlayClassName)}>
+    <div
+      className={cn("fixed inset-0 z-50 flex", side === "right" ? "items-stretch justify-end" : "items-center justify-center", overlayClassName)}
+      style={{
+        paddingTop: 'env(safe-area-inset-top, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)',
+        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+      }}
+    >
       <div
         ref={backdropRef}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm"
