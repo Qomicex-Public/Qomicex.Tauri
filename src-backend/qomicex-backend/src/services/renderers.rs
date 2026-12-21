@@ -155,6 +155,7 @@ pub async fn prepare_launch(
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const INSTALL_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RendererFile {
@@ -484,7 +485,14 @@ async fn ensure_package(
 
     let dest = install_dir(base, package);
     let lock = install_lock(&dest);
-    let _guard = lock.lock().await;
+    let _guard = tokio::time::timeout(INSTALL_LOCK_TIMEOUT, lock.lock())
+        .await
+        .map_err(|_| {
+            format!(
+                "等待渲染器 `{id}` 安装锁超时（{} 秒），请稍后重试",
+                INSTALL_LOCK_TIMEOUT.as_secs()
+            )
+        })?;
     if !force && existing_files_match(&dest, &package.files).await {
         let dir = std::path::absolute(&dest).unwrap_or(dest);
         return Ok(installed(package, dir, &first_file.name));
@@ -521,21 +529,37 @@ async fn ensure_package(
             parent.display()
         ));
     }
+    let mut backup = None;
     if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
-        if let Err(e) = tokio::fs::remove_dir_all(&dest).await {
+        let name = dest
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| package.version.clone());
+        let backup_path = parent.join(format!(".{name}.backup-{}", uuid::Uuid::new_v4()));
+        if let Err(e) = tokio::fs::rename(&dest, &backup_path).await {
             let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-            return Err(format!(
-                "清理不完整的渲染器目录失败（{}）：{e}",
-                dest.display()
-            ));
+            return Err(format!("备份已有渲染器目录失败（{}）：{e}", dest.display()));
         }
+        backup = Some(backup_path);
     }
     if let Err(e) = tokio::fs::rename(&temp_dir, &dest).await {
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        if let Some(backup_path) = backup {
+            if let Err(restore_error) = tokio::fs::rename(&backup_path, &dest).await {
+                return Err(format!(
+                    "移动渲染器到目标目录失败（{}）：{e}；恢复旧安装失败（{}）：{restore_error}",
+                    dest.display(),
+                    backup_path.display()
+                ));
+            }
+        }
         return Err(format!(
             "移动渲染器到目标目录失败（{}）：{e}",
             dest.display()
         ));
+    }
+    if let Some(backup_path) = backup {
+        let _ = tokio::fs::remove_dir_all(&backup_path).await;
     }
 
     let dir = std::path::absolute(&dest).unwrap_or(dest);

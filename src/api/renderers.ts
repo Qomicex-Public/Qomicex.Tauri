@@ -46,8 +46,8 @@ export interface InstalledRenderer {
 
 const INSTALLED_STORAGE_KEY = 'qomicex-renderer-installed'
 const INSTALLED_MAP_STORAGE_KEY = 'qomicex-renderer-installed-map'
-// 后端单文件下载总超时 5 分钟，前端不能沿用全局 15 秒默认值。
-const RENDERER_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000
+// 前端预算覆盖后端流程：清单 10s + 安装锁等待 30s + 下载 5 分钟 + 收尾余量。
+const RENDERER_DOWNLOAD_TIMEOUT_MS = 6 * 60 * 1000
 
 export async function listRenderers(): Promise<RendererPackage[]> {
   const res = await get<{ data?: RendererPackage[] }>('/renderer')
@@ -109,10 +109,10 @@ export function readInstalledRenderers(): Record<string, InstalledRenderer> {
 
 export function saveInstalledRenderer(installed: InstalledRenderer): void {
   try {
-    localStorage.setItem(INSTALLED_STORAGE_KEY, JSON.stringify(installed))
     const map = readInstalledRenderers()
     map[installed.renderer] = installed
     localStorage.setItem(INSTALLED_MAP_STORAGE_KEY, JSON.stringify(map))
+    localStorage.setItem(INSTALLED_STORAGE_KEY, JSON.stringify(installed))
   } catch {
     // 本地记录仅供展示，写入失败不影响已完成的安装
   }

@@ -1797,7 +1797,10 @@ export default function Settings() {
                         variant="outline"
                         size="sm"
                         className="shrink-0 gap-1"
-                        onClick={() => setRendererDialogOpen(true)}
+                        onClick={() => {
+                          setRendererDialogInstalled(readInstalledRenderers())
+                          setRendererDialogOpen(true)
+                        }}
                       >
                         <Download className="h-3.5 w-3.5" />
                         {t('settings.androidRenderer.download')}
