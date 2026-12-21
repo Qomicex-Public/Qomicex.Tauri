@@ -74,7 +74,7 @@ import { LegalDialog } from '../components/LegalDialog.tsx'
 import { PrivacyDialog } from '../components/PrivacyDialog.tsx'
 import { fetchSponsors, type Sponsor } from '../api/sponsors.ts'
 import { resolveIsAndroid, IS_ANDROID_BUILD } from '../lib/platform.ts'
-import { listRenderers, readInstalledRenderer, rendererLabel, saveInstalledRenderer } from '../api/renderers.ts'
+import { listRenderers, readInstalledRenderer, readInstalledRenderers, rendererLabel, saveInstalledRenderer } from '../api/renderers.ts'
 import type { InstalledRenderer } from '../api/renderers.ts'
 import RendererDownloadDialog from '../components/RendererDownloadDialog.tsx'
 
@@ -990,7 +990,7 @@ export default function Settings() {
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null)
   const [androidRenderers, setAndroidRenderers] = useState<string[]>([])
   const [rendererDialogOpen, setRendererDialogOpen] = useState(false)
-  const [rendererDialogInstalled, setRendererDialogInstalled] = useState<InstalledRenderer | null>(() => readInstalledRenderer())
+  const [rendererDialogInstalled, setRendererDialogInstalled] = useState<Record<string, InstalledRenderer>>(() => readInstalledRenderers())
   const runtimes = useJavaRuntimes()
   const [showInvalid, setShowInvalid] = useState(false)
   const listRuntimes = showInvalid ? runtimes : runtimes.filter((j) => j.state === 'Valid')
@@ -1797,7 +1797,10 @@ export default function Settings() {
                         variant="outline"
                         size="sm"
                         className="shrink-0 gap-1"
-                        onClick={() => setRendererDialogOpen(true)}
+                        onClick={() => {
+                          setRendererDialogInstalled(readInstalledRenderers())
+                          setRendererDialogOpen(true)
+                        }}
                       >
                         <Download className="h-3.5 w-3.5" />
                         {t('settings.androidRenderer.download')}
@@ -3157,9 +3160,9 @@ export default function Settings() {
             open={rendererDialogOpen}
             onClose={() => setRendererDialogOpen(false)}
             currentId={androidRendererValue}
-            installedRenderer={rendererDialogInstalled}
+            installedRenderers={rendererDialogInstalled}
             onInstalled={(installed) => {
-              setRendererDialogInstalled(installed)
+              setRendererDialogInstalled((prev) => ({ ...prev, [installed.renderer]: installed }))
               listRenderers().then((items) => setAndroidRenderers(items.map((p) => p.renderer))).catch(() => {})
             }}
             onSelect={(id) => {

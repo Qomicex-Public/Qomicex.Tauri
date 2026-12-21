@@ -537,6 +537,12 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
   return (
     <div
       className="fixed inset-0 z-40 flex flex-col bg-background cursor-default select-none overflow-hidden"
+      style={{
+        paddingTop: 'env(safe-area-inset-top, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)',
+        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+      }}
     >
       {/* 顶部品牌栏（拖动条，唯一可拖区）
           根容器不再挂拖动属性：整屏可拖会让触控板在引导页任意位置"按住带位移"

@@ -9,7 +9,12 @@ import gsap from "gsap";
 import { installDragRegions } from "@qomicex/plugin-ui";
 import { installGlobalErrorLogging, logError } from "./lib/frontendLog.ts";
 import { installInputModality } from "./lib/inputModality.ts";
+import { IS_ANDROID_BUILD } from "./lib/platform.ts";
 import "./index.css";
+
+if (IS_ANDROID_BUILD) {
+  document.documentElement.dataset.platform = "android";
+}
 
 // 触控板友好的窗口拖动区（实现见 @qomicex/plugin-ui 的 lib/dragRegions）：
 // 主窗口 / game-log-window / plugin-webview-* 都加载本入口，装一次即可全覆盖

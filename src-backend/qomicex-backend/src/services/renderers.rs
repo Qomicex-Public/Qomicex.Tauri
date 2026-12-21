@@ -155,6 +155,7 @@ pub async fn prepare_launch(
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const INSTALL_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RendererFile {
@@ -399,6 +400,22 @@ async fn existing_files_match(dir: &Path, files: &[RendererFile]) -> bool {
 
 /// 确保指定渲染器已安装到本地，返回安装目录与 `lib_path`。
 pub async fn ensure_installed(client: &reqwest::Client, id: &str) -> Result<Installed, String> {
+    ensure_installed_with(client, id, false).await
+}
+
+/// 强制重新下载指定渲染器，忽略本地已有且大小匹配的文件。
+pub async fn ensure_installed_force(
+    client: &reqwest::Client,
+    id: &str,
+) -> Result<Installed, String> {
+    ensure_installed_with(client, id, true).await
+}
+
+async fn ensure_installed_with(
+    client: &reqwest::Client,
+    id: &str,
+    force: bool,
+) -> Result<Installed, String> {
     if id == MOBILEGLUES_RENDERER {
         let Some(plugin) = crate::services::renderer_plugin::detect() else {
             return Err(
@@ -433,7 +450,7 @@ pub async fn ensure_installed(client: &reqwest::Client, id: &str) -> Result<Inst
                 "渲染器清单中没有适用于架构 {arch} 的 `{id}`；可用项请到 {ADAPTATION_BASE}/api/renderer 查看"
             )
         })?;
-    ensure_package(client, &base, &package).await
+    ensure_package(client, &base, &package, force).await
 }
 
 fn install_lock(dest: &Path) -> Arc<tokio::sync::Mutex<()>> {
@@ -450,6 +467,7 @@ async fn ensure_package(
     client: &reqwest::Client,
     base: &Path,
     package: &RendererPackage,
+    force: bool,
 ) -> Result<Installed, String> {
     let id = &package.renderer;
     let Some(first_file) = package.files.first() else {
@@ -467,8 +485,15 @@ async fn ensure_package(
 
     let dest = install_dir(base, package);
     let lock = install_lock(&dest);
-    let _guard = lock.lock().await;
-    if existing_files_match(&dest, &package.files).await {
+    let _guard = tokio::time::timeout(INSTALL_LOCK_TIMEOUT, lock.lock())
+        .await
+        .map_err(|_| {
+            format!(
+                "等待渲染器 `{id}` 安装锁超时（{} 秒），请稍后重试",
+                INSTALL_LOCK_TIMEOUT.as_secs()
+            )
+        })?;
+    if !force && existing_files_match(&dest, &package.files).await {
         let dir = std::path::absolute(&dest).unwrap_or(dest);
         return Ok(installed(package, dir, &first_file.name));
     }
@@ -504,21 +529,37 @@ async fn ensure_package(
             parent.display()
         ));
     }
+    let mut backup = None;
     if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
-        if let Err(e) = tokio::fs::remove_dir_all(&dest).await {
+        let name = dest
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| package.version.clone());
+        let backup_path = parent.join(format!(".{name}.backup-{}", uuid::Uuid::new_v4()));
+        if let Err(e) = tokio::fs::rename(&dest, &backup_path).await {
             let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-            return Err(format!(
-                "清理不完整的渲染器目录失败（{}）：{e}",
-                dest.display()
-            ));
+            return Err(format!("备份已有渲染器目录失败（{}）：{e}", dest.display()));
         }
+        backup = Some(backup_path);
     }
     if let Err(e) = tokio::fs::rename(&temp_dir, &dest).await {
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        if let Some(backup_path) = backup {
+            if let Err(restore_error) = tokio::fs::rename(&backup_path, &dest).await {
+                return Err(format!(
+                    "移动渲染器到目标目录失败（{}）：{e}；恢复旧安装失败（{}）：{restore_error}",
+                    dest.display(),
+                    backup_path.display()
+                ));
+            }
+        }
         return Err(format!(
             "移动渲染器到目标目录失败（{}）：{e}",
             dest.display()
         ));
+    }
+    if let Some(backup_path) = backup {
+        let _ = tokio::fs::remove_dir_all(&backup_path).await;
     }
 
     let dir = std::path::absolute(&dest).unwrap_or(dest);
@@ -838,5 +879,47 @@ mod tests {
         let c = install_lock(Path::new("/data/renderers/b"));
         assert!(Arc::ptr_eq(&a, &b));
         assert!(!Arc::ptr_eq(&a, &c));
+    }
+
+    #[tokio::test]
+    async fn force_download_skips_matching_cache() {
+        let base =
+            std::env::temp_dir().join(format!("qomicex-renderers-force-{}", uuid::Uuid::new_v4()));
+        let package = RendererPackage {
+            renderer: "ng-gl4es".into(),
+            version: "1.0.0".into(),
+            abi: "arm64".into(),
+            files: vec![RendererFile {
+                name: "libtest.so".into(),
+                url: "http://127.0.0.1:1/libtest.so".into(),
+                sha1: "0123456789012345678901234567890123456789".into(),
+                size: 3,
+            }],
+            env: BTreeMap::new(),
+            license: RendererLicense {
+                name: "MIT".into(),
+                url: "https://example.invalid".into(),
+            },
+            plugin: false,
+        };
+        let dest = install_dir(&base, &package);
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("libtest.so"), b"abc").unwrap();
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap();
+
+        assert!(ensure_package(&client, &base, &package, false)
+            .await
+            .is_ok());
+        assert!(ensure_package(&client, &base, &package, true)
+            .await
+            .is_err());
+        assert!(
+            dest.join("libtest.so").exists(),
+            "强制下载失败不应破坏已有文件"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

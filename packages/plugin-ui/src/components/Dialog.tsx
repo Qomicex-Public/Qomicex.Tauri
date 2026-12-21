@@ -203,7 +203,15 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
 
   return createPortal(
     <DialogTitleIdContext.Provider value={titleId}>
-    <div className={cn("fixed inset-0 z-50 flex", side === "right" ? "items-stretch justify-end" : "items-center justify-center", overlayClassName)}>
+    <div
+      className={cn("fixed inset-0 z-50 flex", side === "right" ? "items-stretch justify-end" : "items-center justify-center", overlayClassName)}
+      style={{
+        paddingTop: 'env(safe-area-inset-top, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)',
+        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+      }}
+    >
       <div
         ref={backdropRef}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm"
@@ -220,7 +228,7 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
           "relative z-10 w-full border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface focus:outline-none",
           side === "right"
             ? "flex h-full max-h-none max-w-none w-[min(30rem,100vw)] flex-col overflow-hidden rounded-none rounded-l-xl"
-            : "max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl [@media(max-height:560px)]:max-h-[85vh]",
+            : "max-w-lg max-h-[calc(100vh_-_2rem_-_env(safe-area-inset-top,0px)_-_env(safe-area-inset-bottom,0px))] overflow-y-auto rounded-xl [@media(max-height:560px)]:max-h-[85vh]",
           className
         )}
         // 对话框透明度由宿主设置经 --dialog-opacity 注入；inline 优先级高于

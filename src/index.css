@@ -148,9 +148,9 @@
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
-  /* 手机横屏（约 360dp 高、785dp 宽）：整体收紧 rem 字号与控件尺寸。 */
+  /* Android 手机横屏（约 360dp 高、785dp 宽）：整体收紧 rem 字号与控件尺寸；桌面短窗口不触发。 */
   @media (max-height: 560px) and (max-width: 900px) {
-    html {
+    html[data-platform="android"] {
       font-size: 13px;
     }
   }

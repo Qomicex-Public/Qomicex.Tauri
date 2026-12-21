@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Download, Loader2, RotateCw } from 'lucide-react'
 import { Badge, Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from './ui'
 import { listRenderers, downloadRenderer, rendererLabel, saveInstalledRenderer } from '../api/renderers.ts'
@@ -24,7 +24,7 @@ interface Props {
   open: boolean
   onClose: () => void
   currentId: string
-  installedRenderer: InstalledRenderer | null
+  installedRenderers: Record<string, InstalledRenderer>
   onInstalled: (installed: InstalledRenderer) => void
   onSelect: (id: string) => void
 }
@@ -33,7 +33,7 @@ export default function RendererDownloadDialog({
   open,
   onClose,
   currentId,
-  installedRenderer,
+  installedRenderers,
   onInstalled,
   onSelect,
 }: Props) {
@@ -42,16 +42,20 @@ export default function RendererDownloadDialog({
   const [loading, setLoading] = useState(false)
   const [downloading, setDownloading] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const loadSeqRef = useRef(0)
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     try {
       const items = await listRenderers()
+      if (seq !== loadSeqRef.current) return
       setList(items.some((p) => p.renderer === FALLBACK_RENDERER.renderer) ? items : [...items, FALLBACK_RENDERER])
     } catch {
+      if (seq !== loadSeqRef.current) return
       setList([FALLBACK_RENDERER])
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
   }, [])
 
@@ -59,14 +63,17 @@ export default function RendererDownloadDialog({
     if (!open) return
     setError('')
     void load()
+    return () => {
+      loadSeqRef.current += 1
+    }
   }, [open, load])
 
-  async function handleDownload(pkg: RendererPackage) {
+  async function handleDownload(pkg: RendererPackage, force: boolean) {
     if (downloading) return
     setDownloading(pkg.renderer)
     setError('')
     try {
-      const result = await downloadRenderer(pkg.renderer)
+      const result = await downloadRenderer(pkg.renderer, force)
       const installed: InstalledRenderer = {
         renderer: pkg.renderer,
         version: result.version,
@@ -84,7 +91,7 @@ export default function RendererDownloadDialog({
   }
 
   function isInstalled(pkg: RendererPackage): boolean {
-    return !!pkg.plugin || installedRenderer?.renderer === pkg.renderer
+    return !!pkg.plugin || !!installedRenderers[pkg.renderer]
   }
 
   return (
@@ -147,7 +154,7 @@ export default function RendererDownloadDialog({
                         size="sm"
                         variant="outline"
                         disabled={!!downloading}
-                        onClick={() => void handleDownload(pkg)}
+                        onClick={() => void handleDownload(pkg, installed)}
                       >
                         {downloadingThis ? (
                           <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
