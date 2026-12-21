@@ -66,6 +66,12 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 urlencoding = "2"
 url = "2"
 
+# --- 整合包格式 v2（.qmodpack2：7z LZMA2 固实归档、存档 SBK、PNG 无损优化）---
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "util"] }
+sbk = "0.4"
+glob = "0.3"
+oxipng = { version = "10.2", default-features = false, features = ["zopfli"] }
+
 # --- Java 运行时下载解压 ---
 tar = "0.4"
 flate2 = "1"

@@ -1217,8 +1217,8 @@ export interface ModpackUpdatePreview {
 }
 
 export interface ModpackExportRequest {
-  /** cf（CurseForge zip）、mr（Modrinth mrpack）或 qml（Qomicex .qmodpack） */
-  format: 'cf' | 'mr' | 'qml'
+  /** cf（CurseForge zip）、mr（Modrinth mrpack）、qml（Qomicex .qmodpack）或 qml2（Qomicex .qmodpack2） */
+  format: 'cf' | 'mr' | 'qml' | 'qml2'
   includeSaves?: boolean
   includeScreenshots?: boolean
   /** 包含文件白名单（相对路径）；不传 = 全量（向后兼容），传入时由白名单决定包含 */
@@ -1231,6 +1231,53 @@ export interface ModpackExportRequest {
   author?: string
   /** 保存目标路径（系统保存对话框选择的完整路径）；不传则后端保留临时产物，前端经 download 端点取字节 */
   targetPath?: string
+  /** `.qmodpack2`（v2）导出选项；仅 format=qml2 时使用 */
+  qmodpack2?: Qmodpack2ExportOptions
+}
+
+/** `.qmodpack2` 导出选项（高级设置 + 导出前选项） */
+export interface Qmodpack2ExportOptions {
+  savesSbk?: boolean
+  optimizeResourcepacks?: boolean
+  minifyShaderpacks?: boolean
+  noLookup?: boolean
+  skipVerify?: boolean
+  meta?: Qmodpack2ManualMeta
+}
+
+/** `.qmodpack2` 手工高级设置（覆盖自动检测） */
+export interface Qmodpack2ManualMeta {
+  jvmArgs?: string[]
+  maxMemory?: number
+  components?: Qmodpack2Component[]
+  patches?: Qmodpack2Patch[]
+  libraries?: Qmodpack2Library[]
+}
+
+export interface Qmodpack2Component {
+  uid: string
+  version?: string
+  /** local | remote */
+  source?: 'local' | 'remote' | string
+  /** local 时的补丁路径（相对实例目录，如 patches/xxx.json） */
+  patch?: string
+  dependencyOnly?: boolean
+}
+
+export interface Qmodpack2Patch {
+  uid: string
+  /** local 文件绝对路径 */
+  path?: string
+  /** remote URL */
+  url?: string
+}
+
+export interface Qmodpack2Library {
+  /** maven 相对路径 */
+  path: string
+  /** 本地文件绝对路径 */
+  file?: string
+  url?: string
 }
 
 /** 导出文件树节点（GET /modpack/export/files/{instanceId}） */

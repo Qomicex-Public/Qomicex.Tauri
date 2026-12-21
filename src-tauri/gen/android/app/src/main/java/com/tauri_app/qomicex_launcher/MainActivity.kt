@@ -8,8 +8,12 @@ import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.qomicex.platform.PlatformBridge
 
 class MainActivity : TauriActivity() {
@@ -23,6 +27,7 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    applyImmersiveMode()
     StorageAccess.attach(this)
     requestNotificationPermission()
     GameSurfaceOverlay.install(this)
@@ -53,10 +58,31 @@ class MainActivity : TauriActivity() {
     return super.dispatchGenericMotionEvent(event)
   }
 
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) applyImmersiveMode()
+  }
+
+  // 全屏沉浸：隐藏系统状态栏/导航栏，并让内容进入挖孔区由前端 safe-area 让位。
+  private fun applyImmersiveMode() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      window.attributes = window.attributes.apply {
+        layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      }
+    }
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    controller.hide(WindowInsetsCompat.Type.systemBars())
+    controller.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+  }
+
   override fun onResume() {
     super.onResume()
     UpdateInstaller.onResume()
     GameSurfaceOverlay.onActivityResume()
+    applyImmersiveMode()
   }
 
   override fun onPause() {
