@@ -490,7 +490,7 @@ export default function ResourceInstallDialog({
                     'flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm transition-colors',
                     selectedInstance?.id === inst.id
                       ? 'border-primary bg-primary/10 text-foreground'
-                      : 'border-border/60 bg-background text-muted-foreground hover:bg-accent/30'
+                      : 'border-border/60 bg-background/50 text-muted-foreground hover:bg-accent/30'
                   )}
                 >
                   <div className={cn('flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2',
@@ -600,7 +600,7 @@ export default function ResourceInstallDialog({
                   return (
                     <div key={d.projectId} className={cn(
                       'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs',
-                      installed ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-border/60 bg-background'
+                      installed ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-border/60 bg-background/50'
                     )}>
                       {d.iconUrl ? (
                         <img src={d.iconUrl} alt="" className="h-5 w-5 rounded object-cover" />
@@ -616,7 +616,7 @@ export default function ResourceInstallDialog({
                             type="button"
                             data-dep-picker={d.projectId}
                             onClick={() => setDepPickerOpen(depPickerOpen === d.projectId ? null : d.projectId)}
-                            className="flex h-6 items-center gap-1 rounded-md border border-input bg-background px-2 text-[11px] shadow-sm transition-colors hover:bg-accent/30"
+                            className="flex h-6 items-center gap-1 rounded-md border border-input bg-background/60 px-2 text-[11px] shadow-sm transition-colors hover:bg-accent/30"
                           >
                             <span className="max-w-[80px] truncate">{depSelectedVersion[d.projectId]?.downloadUrl ? depVersions.find(v => v.downloads[0]?.url === depSelectedVersion[d.projectId].downloadUrl)?.versionNumber : d.versionNumber}</span>
                             <ChevronDown className="h-2.5 w-2.5 shrink-0 text-muted-foreground" />

@@ -30,7 +30,7 @@ export function PluginCard({ plugin, onToggle, onUninstall, onClick, onOpenPermi
 
   return (
     <div
-      className="flex cursor-pointer items-center gap-3 rounded-lg border border-border bg-card px-4 py-3"
+      className="glass-surface flex cursor-pointer items-center gap-3 rounded-lg border border-border bg-card px-4 py-3"
       onClick={onClick}
     >
       <div

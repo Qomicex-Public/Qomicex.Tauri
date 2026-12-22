@@ -230,7 +230,7 @@ export default function PluginStoreBrowse() {
           <ContentTransition loading={loading} skeletonVisible={showSkeleton} skeleton={
             <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
               {Array.from({ length: 6 }).map((_, i) => (
-                <Skeleton key={i} className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3">
+                <Skeleton key={i} className="glass-surface flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3">
                   <div className="flex items-start gap-3">
                     <div className="h-10 w-10 shrink-0 rounded-lg bg-foreground/10" />
                     <div className="flex-1 space-y-2">
@@ -267,7 +267,7 @@ export default function PluginStoreBrowse() {
                     <div
                       key={item.slug}
                       data-key={item.slug}
-                      className="flex cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 transition-colors hover:border-primary/40"
+                      className="glass-surface flex cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 transition-colors hover:border-primary/40"
                       onClick={() => void openDetail(item)}
                     >
                       <div className="flex items-start gap-3">

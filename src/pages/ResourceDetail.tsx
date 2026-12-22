@@ -51,7 +51,7 @@ import { compareGameVersions } from '../lib/game-version-sort.ts'
 import { supportedModLoaders } from '../lib/supportedLoaders.ts'
 
 /** 资源详情 Markdown 正文与译文的统一排版。 */
-const MARKDOWN_PROSE_CLASS = 'prose max-w-none dark:prose-invert prose-headings:mt-5 prose-headings:mb-3 prose-headings:font-semibold prose-headings:text-foreground prose-h1:text-2xl prose-h2:text-xl prose-h3:text-lg prose-p:my-3 prose-p:leading-7 prose-ul:my-3 prose-ul:list-disc prose-ul:pl-5 prose-ol:my-3 prose-ol:pl-5 prose-li:my-1.5 prose-strong:text-foreground prose-code:rounded prose-code:bg-background prose-code:px-1 prose-code:py-0.5 prose-code:text-foreground prose-pre:whitespace-pre-wrap prose-pre:break-words prose-pre:rounded-xl prose-pre:border prose-pre:border-border/60 prose-pre:bg-background prose-a:text-primary hover:prose-a:text-primary/80 prose-img:max-w-full prose-img:h-auto prose-img:rounded-xl prose-img:border prose-img:border-border/60 prose-img:shadow-sm prose-hr:border-border/60 prose-blockquote:border-l-primary prose-blockquote:text-muted-foreground break-words [overflow-wrap:anywhere]'
+const MARKDOWN_PROSE_CLASS = 'prose max-w-none dark:prose-invert prose-headings:mt-5 prose-headings:mb-3 prose-headings:font-semibold prose-headings:text-foreground prose-h1:text-2xl prose-h2:text-xl prose-h3:text-lg prose-p:my-3 prose-p:leading-7 prose-ul:my-3 prose-ul:list-disc prose-ul:pl-5 prose-ol:my-3 prose-ol:pl-5 prose-li:my-1.5 prose-strong:text-foreground prose-code:rounded prose-code:bg-background/50 prose-code:px-1 prose-code:py-0.5 prose-code:text-foreground prose-pre:whitespace-pre-wrap prose-pre:break-words prose-pre:rounded-xl prose-pre:border prose-pre:border-border/60 prose-pre:bg-background/50 prose-a:text-primary hover:prose-a:text-primary/80 prose-img:max-w-full prose-img:h-auto prose-img:rounded-xl prose-img:border prose-img:border-border/60 prose-img:shadow-sm prose-hr:border-border/60 prose-blockquote:border-l-primary prose-blockquote:text-muted-foreground break-words [overflow-wrap:anywhere]'
 
 /** 脚注 id 已由 remark-gfm 加过 user-content-，sanitize 默认会再加一次导致链接指空。 */
 const SANITIZE_SCHEMA = { ...defaultSchema, clobberPrefix: '' }
@@ -192,7 +192,7 @@ function DependenciesCard({ resourceId, source, versions, gameVersion, loader, f
               <Link
                 key={d.projectId}
                 to={`/resource-center/${encodeURIComponent(d.projectId)}?source=${dSource}&category=mod${depFrom}`}
-                className="flex items-center gap-2.5 rounded-lg border border-border/60 bg-background px-3 py-2 text-xs transition-colors hover:bg-accent/30"
+                className="glass-surface anim-row flex items-center gap-2.5 rounded-lg border border-border/60 bg-card px-3 py-2 text-xs hover:shadow-sm"
               >
                 {d.iconUrl ? (
                   <img src={d.iconUrl} alt="" className="h-6 w-6 rounded object-cover" loading="lazy" />
@@ -1122,7 +1122,7 @@ export default function ResourceDetailPage() {
                         </div>
                       )}
                       {Array.from({ length: 4 }).map((_, i) => (
-                        <Skeleton key={i} className="rounded-xl border border-border/60 bg-background p-3">
+                        <Skeleton key={i} className="glass-surface rounded-xl border border-border/60 bg-card p-3">
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1 space-y-2">
                               <div className="h-4 w-3/5 rounded bg-foreground/10" />
@@ -1156,7 +1156,7 @@ export default function ResourceDetailPage() {
                       ) : (
                         <>
                         {displayedVersions.map((version) => (
-                          <div key={version.id} className="rounded-xl border border-border/60 bg-background p-3 transition-colors hover:bg-accent/30">
+                          <div key={version.id} className="glass-surface anim-row rounded-xl border border-border/60 bg-card p-3 hover:shadow-sm">
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0 flex-1 space-y-2">
                                 <div>

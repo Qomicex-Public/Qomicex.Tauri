@@ -236,7 +236,7 @@ export default function PluginStoreManage() {
         <ContentTransition loading={loading} skeletonVisible={showSkeleton} skeleton={
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3">
+              <Skeleton key={i} className="glass-surface flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3">
                 <div className="h-9 w-9 shrink-0 rounded-lg bg-foreground/10" />
                 <div className="flex-1 space-y-2">
                   <div className="h-4 w-1/2 rounded bg-foreground/10" />

@@ -155,7 +155,7 @@ export function Select({ value, onChange, children, className, placeholder, disa
         disabled={disabled}
         onClick={() => open ? close() : openPopup()}
         className={cn(
-          'flex h-9 w-full items-center justify-between gap-1 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors',
+          'flex h-9 w-full items-center justify-between gap-1 rounded-md border border-input bg-background/60 px-3 py-1 text-sm shadow-sm backdrop-blur-sm transition-colors',
           'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
           'disabled:cursor-not-allowed disabled:opacity-50',
           open && 'ring-1 ring-ring',

@@ -212,9 +212,10 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
         paddingLeft: 'env(safe-area-inset-left, 0px)',
       }}
     >
+      {/* 遮罩取主题底色而非固定黑色：--dialog-opacity 调低时浅色主题仍能保证前景文字对比度 */}
       <div
         ref={backdropRef}
-        className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+        className="absolute inset-0 bg-background/70 backdrop-blur-sm"
         onClick={closeOnBackdrop ? handleClose : undefined}
       />
       <div

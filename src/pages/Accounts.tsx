@@ -876,7 +876,7 @@ export default function Accounts() {
               )}
 
               {microsoftStep !== 'idle' && (
-                <div className="space-y-3 rounded-lg border bg-background p-4">
+                <div className="space-y-3 rounded-lg border bg-background/50 p-4">
                   <div className="flex items-center gap-2 text-sm">
                     <StatusDot step="fetching-oauth" active={microsoftStep} />
                     <span className={microsoftStep === 'fetching-oauth' ? 'text-foreground' : 'text-muted-foreground'}>{t('accounts.microsoft.stepFetching')}</span>
@@ -891,12 +891,12 @@ export default function Accounts() {
                   </div>
 
                   {microsoftStep === 'waiting-auth' && (
-                    <div className="mt-3 space-y-2 rounded-md bg-muted p-3">
+                    <div className="mt-3 space-y-2 rounded-md bg-muted/50 p-3">
                       <div className="flex items-center gap-2 text-xs text-muted-foreground">
                         <Copy className="h-3 w-3" />
                         {t('accounts.microsoft.codeCopiedShort')}
                       </div>
-                      <code className="block rounded bg-background px-3 py-2 text-center text-lg font-bold tracking-widest text-primary">
+                      <code className="block rounded bg-background/60 px-3 py-2 text-center text-lg font-bold tracking-widest text-primary">
                         {oauthData?.userCode}
                       </code>
                       <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1027,7 +1027,7 @@ export default function Accounts() {
                       )}
 
                       {oauthStep !== 'idle' && (
-                        <div className="space-y-3 rounded-lg border bg-background p-4">
+                        <div className="space-y-3 rounded-lg border bg-background/50 p-4">
                           <div className="flex items-center gap-2 text-sm">
                             <StatusDot step="fetching-oauth" active={oauthStep} />
                             <span className={oauthStep === 'fetching-oauth' ? 'text-foreground' : 'text-muted-foreground'}>{t('accounts.ygg.oauthStepFetching')}</span>
@@ -1042,12 +1042,12 @@ export default function Accounts() {
                           </div>
 
                           {oauthStep === 'waiting-auth' && (
-                            <div className="mt-3 space-y-2 rounded-md bg-muted p-3">
+                            <div className="mt-3 space-y-2 rounded-md bg-muted/50 p-3">
                               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                                 <Copy className="h-3 w-3" />
                                 {t('accounts.microsoft.codeCopiedShort')}
                               </div>
-                              <code className="block rounded bg-background px-3 py-2 text-center text-lg font-bold tracking-widest text-primary">
+                              <code className="block rounded bg-background/60 px-3 py-2 text-center text-lg font-bold tracking-widest text-primary">
                                 {lsOauthData?.userCode}
                               </code>
                               <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1096,7 +1096,7 @@ export default function Accounts() {
               {yggStep === 'profiles' && (
                 <div className="space-y-3">
                   <p className="text-sm text-muted-foreground">{t('accounts.ygg.chooseRole')}</p>
-                  <div className="max-h-60 space-y-1 overflow-y-auto rounded-lg border bg-background p-2">
+                  <div className="max-h-60 space-y-1 overflow-y-auto rounded-lg border bg-background/50 p-2">
                     {yggProfiles.map((p) => (
                       <button
                         key={p.id}

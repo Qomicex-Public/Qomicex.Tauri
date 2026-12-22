@@ -63,7 +63,7 @@ export function CrashAnalysisDialog({ open, instanceId, title, message, detail, 
   const collapsibleSection = (label: string, content?: string | null) => {
     if (!content) return null
     return (
-      <details className="group rounded-lg border bg-background">
+      <details className="group rounded-lg border bg-background/50">
         <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
           <svg className="h-3 w-3 transition-transform group-open:rotate-90" viewBox="0 0 12 12" fill="none">
             <path d="M4 2l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
@@ -78,8 +78,8 @@ export function CrashAnalysisDialog({ open, instanceId, title, message, detail, 
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="flex w-full max-w-2xl flex-col rounded-xl border bg-card shadow-2xl max-h-[85vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-sm">
+      <div className="glass-surface flex w-full max-w-2xl flex-col rounded-xl border bg-card shadow-2xl max-h-[85vh]">
         <div className="flex items-center justify-between border-b px-5 py-4">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-destructive/10">
@@ -110,7 +110,7 @@ export function CrashAnalysisDialog({ open, instanceId, title, message, detail, 
               <div className="shrink-0">
                 <button
                   onClick={handleQrClick}
-                  className="flex flex-col items-center gap-1 rounded-lg border bg-background p-2 hover:bg-muted transition-colors"
+                  className="flex flex-col items-center gap-1 rounded-lg border bg-background/50 p-2 hover:bg-muted/50 transition-colors"
                   disabled={!mcloGsUrl}
                 >
                   <img src={qrCodeBase64} alt="QR Code" className="h-[120px] w-[120px] object-contain" />
