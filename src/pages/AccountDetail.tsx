@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, Download, Globe, LayoutGrid, Shirt, Trash2, Undo2, Upload } from 'lucide-react'
+import { ArrowLeft, Download, Globe, LayoutGrid, Trash2, Undo2, Upload } from 'lucide-react'
 import { RotateCw as RotateCwData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { getAccount, deleteAccount } from '../api/account.ts'
@@ -12,7 +12,6 @@ import { save } from '@tauri-apps/plugin-dialog'
 import { apiUrl, ApiError } from '../api/client.ts'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { SkinViewer3D } from '../components/SkinViewer3D.tsx'
-import { CapeManageDialog } from '../components/CapeManageDialog.tsx'
 import { SkinLibraryDrawer } from '../components/SkinLibraryDrawer.tsx'
 import { MicrosoftReauthDialog } from '../components/MicrosoftReauthDialog.tsx'
 import { useMessageBox } from '../components/ui'
@@ -41,7 +40,6 @@ export default function AccountDetail() {
   const [mcCapes, setMcCapes] = useState<McCape[]>([])
   const [capeImages, setCapeImages] = useState<Map<string, string>>(new Map())
   const [capeBusy, setCapeBusy] = useState(false)
-  const [capeDialogOpen, setCapeDialogOpen] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [skinVersion, setSkinVersion] = useState(0)
   const [pendingFile, setPendingFile] = useState<File | null>(null)
@@ -107,10 +105,10 @@ export default function AccountDetail() {
     loadMcCapes()
   }, [uuid, account?.loginMethod])
 
-  // 打开披风管理弹窗时刷新披风列表
+  // 打开皮肤库抽屉时刷新披风列表（披风页签在抽屉内）
   useEffect(() => {
-    if (capeDialogOpen) loadMcCapes()
-  }, [capeDialogOpen])
+    if (libraryOpen) loadMcCapes()
+  }, [libraryOpen])
 
   // 卸载时释放披风 blob URL
   useEffect(() => () => {
@@ -335,11 +333,6 @@ export default function AccountDetail() {
             >
               <LayoutGrid className="mr-1 h-3 w-3" /> {t('accountDetail.skinLibrary')}
             </Button>
-            {account.loginMethod === 'Microsoft' && (
-              <Button variant="outline" size="sm" onClick={() => setCapeDialogOpen(true)}>
-                <Shirt className="mr-1 h-3 w-3" /> {t('accountDetail.switchCape')}
-              </Button>
-            )}
             {(account.loginMethod === 'Microsoft' || account.loginMethod === 'Offline') && (
               <>
                 <input ref={fileRef} type="file" accept="image/png" className="hidden" onChange={handleSkinUpload} />
@@ -385,14 +378,10 @@ export default function AccountDetail() {
         currentTextureUrl={textureUrl}
         currentModel={currentModel}
         onApplied={handleSkinRefresh}
-      />
-      <CapeManageDialog
-        open={capeDialogOpen}
-        onClose={() => setCapeDialogOpen(false)}
         mcCapes={mcCapes}
         capeImages={capeImages}
         capeBusy={capeBusy}
-        onToggle={handleCapeToggle}
+        onCapeToggle={handleCapeToggle}
       />
       <MicrosoftReauthDialog
         open={showMicrosoftReauth}

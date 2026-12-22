@@ -9,6 +9,7 @@ import {
   Pencil,
   RotateCw,
   Search,
+  Shirt,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -32,6 +33,7 @@ import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
 import { useDelayedFlag } from '../hooks/useDelayedFlag.ts'
 import { SkinViewer3D } from './SkinViewer3D.tsx'
 import { useSkinThumbnail } from '../lib/skin-thumbnail.ts'
+import { capeDisplayName } from '../lib/cape-names.ts'
 import { useI18n } from '../i18n/index.tsx'
 import {
   applySkinTexture,
@@ -48,9 +50,9 @@ import {
   syncLibrarySkinsFromAccounts,
   updateLibrarySkin,
 } from '../api/skin.ts'
-import type { Account, CatalogSkin, LibrarySkin } from '../types/index.ts'
+import type { Account, CatalogSkin, LibrarySkin, McCape } from '../types/index.ts'
 
-type TabId = 'library' | 'online' | 'player'
+type TabId = 'library' | 'online' | 'player' | 'cape'
 type CatalogSource = 'skinmc' | 'mineskin' | 'littleskin' | 'mczwlt'
 type SkinModel = 'classic' | 'slim'
 
@@ -73,6 +75,10 @@ interface Props {
   currentTextureUrl: string
   currentModel: string | null
   onApplied: () => void
+  mcCapes: McCape[]
+  capeImages: Map<string, string>
+  capeBusy: boolean
+  onCapeToggle: (cape: McCape) => void
 }
 
 const TAGS = ['girl', 'boy', 'steve', 'suit', 'cute', 'anime', 'knight', 'fox', 'cat', 'dog']
@@ -93,8 +99,12 @@ export function SkinLibraryDrawer({
   currentTextureUrl,
   currentModel,
   onApplied,
+  mcCapes,
+  capeImages,
+  capeBusy,
+  onCapeToggle,
 }: Props) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const { confirm: msgConfirm, notify } = useMessageBox()
   const fileRef = useRef<HTMLInputElement>(null)
   // 账户皮肤同步在打开抽屉时后台执行；用 ref 取最新文案，避免 effect 依赖抖动。
@@ -151,6 +161,7 @@ export function SkinLibraryDrawer({
   const catalogSkeletonVisible = useDelayedFlag(catalogSkeletonLoading)
   const libraryListRef = useAnimatedList<HTMLDivElement>()
   const catalogListRef = useAnimatedList<HTMLDivElement>([], { y: 10 })
+  const capeListRef = useAnimatedList<HTMLDivElement>()
 
   const [renameTarget, setRenameTarget] = useState<LibrarySkin | null>(null)
   const [renameName, setRenameName] = useState('')
@@ -515,6 +526,9 @@ export function SkinLibraryDrawer({
     { id: 'library', label: t('dialogs.skinLibrary.tabLibrary'), count: items.length },
     { id: 'online', label: t('dialogs.skinLibrary.tabOnline') },
     { id: 'player', label: t('dialogs.skinLibrary.tabPlayer') },
+    ...(account?.loginMethod === 'Microsoft'
+      ? [{ id: 'cape', label: t('accountDetail.cape') }]
+      : []),
   ]
 
   return (
@@ -784,6 +798,66 @@ export function SkinLibraryDrawer({
             </form>
             {playerError && <ErrorBanner text={t('dialogs.skinLibrary.playerNotFound')} />}
             <p className="text-xs text-muted-foreground">{t('dialogs.skinLibrary.playerHint')}</p>
+          </div>
+        </TabContent>
+
+        <TabContent activeTab={tab} tabId="cape">
+          <div className="space-y-3">
+            {mcCapes.length === 0 ? (
+              <EmptyState
+                icon={<Shirt className="h-5 w-5" />}
+                text={capeBusy ? t('common.loading') : t('dialogs.cape.noCapes')}
+              />
+            ) : (
+              <div ref={capeListRef} data-cape-grid className="grid grid-cols-3 gap-3">
+                {mcCapes.map((c) => {
+                  const active = c.state === 'ACTIVE'
+                  const label = capeDisplayName(c.id, c.alias, lang)
+                  const imageUrl = capeImages.get(c.id)
+                  return (
+                    <button
+                      key={c.id}
+                      data-key={c.id}
+                      onClick={() => onCapeToggle(c)}
+                      disabled={capeBusy}
+                      className={cn(
+                        'group anim-row relative flex aspect-square flex-col overflow-hidden rounded-xl border bg-muted/40',
+                        active
+                          ? 'border-primary ring-2 ring-primary/40'
+                          : 'border-input hover:border-primary/50',
+                      )}
+                    >
+                      <div className="flex min-h-0 flex-1 items-center justify-center p-1.5">
+                        {imageUrl ? (
+                          <img
+                            src={imageUrl}
+                            alt={label}
+                            className="h-full w-full object-contain"
+                          />
+                        ) : (
+                          <span className="text-[10px] text-muted-foreground">
+                            {t('dialogs.cape.loadingShort')}
+                          </span>
+                        )}
+                      </div>
+                      <span className="truncate px-1.5 pb-1.5 text-center text-[11px]">
+                        {label}
+                      </span>
+                      {active && (
+                        <span className="absolute right-1.5 top-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] text-primary-foreground">
+                          {t('dialogs.cape.inUse')}
+                        </span>
+                      )}
+                      {!active && (
+                        <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-xs font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+                          {t('dialogs.cape.clickToEquip')}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
         </TabContent>
       </div>
