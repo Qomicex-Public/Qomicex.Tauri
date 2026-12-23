@@ -93,6 +93,12 @@ async fn export_logs(
             ));
         }
     }
+    if crate::services::android_uri::is_content_uri(&body.dest) {
+        crate::services::android_uri::write_bytes_to_uri(&body.dest, body.content.as_bytes())
+            .await
+            .map_err(|e| ApiError::bad_request("COPY_FAILED", e))?;
+        return Ok(Json(ExportLogsResponse { path: body.dest }));
+    }
     // 目标可能是慢盘/网络盘：同步 IO 放阻塞线程池，避免占住 Tokio worker。
     let dest = body.dest.clone();
     tokio::task::spawn_blocking(move || write_log_file(&dest, &body.content))

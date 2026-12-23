@@ -37,7 +37,7 @@ async fn pojavexec_status(State(state): State<SharedState>) -> ApiResult<Json<St
 }
 
 async fn download_pojavexec(State(state): State<SharedState>) -> ApiResult<Json<Status>> {
-    let installed = pojavexec::ensure_installed(&state.http_client)
+    let installed = pojavexec::ensure_installed_online(&state.http_client)
         .await
         .map_err(|e| ApiError::bad_request("POJAVEXEC_INSTALL_FAILED", e))?
         .ok_or_else(|| {

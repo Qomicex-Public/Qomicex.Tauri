@@ -1448,6 +1448,8 @@ async fn launch_instance(
                 extra_game_args,
                 on_stage: Some(stage_callback),
             };
+            #[cfg(target_os = "android")]
+            crate::services::lwjgl::cleanup_stale_native_layouts(&game_dir, &name);
             let result = core
                 .launch()
                 .launch(options)

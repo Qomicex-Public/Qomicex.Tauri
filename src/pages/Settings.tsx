@@ -322,10 +322,11 @@ function BackgroundPreview({ name, url, generation, index, className }: { name: 
   return <img src={url} alt={name} className={className} />
 }
 
-function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, onAutoInstallChange }: {
+function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, onAutoInstallChange, onUnlockDebug }: {
   sysInfo: SystemInfo | null
   licenseStatus: LicenseStatus | null
   onOpenLicenseDialog: () => void
+  onUnlockDebug: () => void
   /**
    * 自动更新开关的当前值（由父级 `settings` state 下发，**不由本组件自己持有**）。
    *
@@ -358,6 +359,21 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
   const isAndroid = resolveIsAndroid(sysInfo?.osName)
   const [installedRenderer, setInstalledRenderer] = useState<InstalledRenderer | null>(() => readInstalledRenderer())
   const [rendererLoading, setRendererLoading] = useState(false)
+  const versionTapCount = useRef(0)
+  const versionTapTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const handleVersionTap = () => {
+    versionTapCount.current += 1
+    if (versionTapTimer.current) clearTimeout(versionTapTimer.current)
+    if (versionTapCount.current >= 8) {
+      versionTapCount.current = 0
+      onUnlockDebug()
+      return
+    }
+    versionTapTimer.current = setTimeout(() => { versionTapCount.current = 0 }, 2000)
+  }
+  useEffect(() => () => {
+    if (versionTapTimer.current) clearTimeout(versionTapTimer.current)
+  }, [])
   /**
    * 「有可用更新」的唯一事实源（#147）：App.tsx 启动时的后台检查与本页「检查更新」
    * 都写入 store，本页更新行据此常驻提示。此前该事实只存在于 App 局部 state，
@@ -536,7 +552,9 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
             <div className="flex-1 min-w-0">
               <div className="text-lg font-semibold">{APP_INFO.name}</div>
               <div className="flex items-center gap-2">
-                <span className="text-sm text-muted-foreground">{t('common.version')} {APP_INFO.version}</span>
+                <button type="button" onClick={handleVersionTap} className="text-sm text-muted-foreground text-left select-none">
+                  {t('common.version')} {APP_INFO.version}
+                </button>
                 <span className="rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground bg-muted">{versionType}</span>
               </div>
             </div>
@@ -558,7 +576,7 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
         <div className="p-4">
           <div className="glass-surface rounded-lg bg-card p-4 text-sm">
             <div className="grid grid-cols-2 gap-3">
-              <div><div className="text-xs text-muted-foreground">{t('settings.about.appVersion')}</div><div className="mt-0.5 flex items-center gap-2 font-medium">{APP_INFO.version}<span className="rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground bg-muted">{versionType}</span></div></div>
+              <div><div className="text-xs text-muted-foreground">{t('settings.about.appVersion')}</div><div className="mt-0.5 flex items-center gap-2 font-medium"><button type="button" onClick={handleVersionTap} className="select-none">{APP_INFO.version}</button><span className="rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground bg-muted">{versionType}</span></div></div>
               <div><div className="text-xs text-muted-foreground">{t('settings.about.versionHash')}</div><div className="mt-0.5 font-medium text-xs font-mono">{sysInfo?.gitCommit && sysInfo.gitCommit !== 'unknown' ? sysInfo.gitCommit : __GIT_SHA__}</div></div>
               <div><div className="text-xs text-muted-foreground">{t('settings.about.os')}</div><div className="mt-0.5 font-medium">{sysInfo?.osDisplayName || (sysInfo ? `${sysInfo.osName} ${sysInfo.osVersion}` : t('common.loading'))}</div></div>
               <div><div className="text-xs text-muted-foreground">{t('settings.about.architecture')}</div><div className="mt-0.5 font-medium">{sysInfo?.architecture ?? t('common.loading')}</div></div>
@@ -977,7 +995,7 @@ export default function Settings() {
     if (s.files === 0) return t('settings.launcher.cacheStatsEmpty')
     return t('settings.launcher.cacheStatsFiles', { count: s.files, size: formatCacheSize(s.bytes) })
   }
-  const { state: debugState } = useDebug()
+  const { state: debugState, unlock: unlockDebug } = useDebug()
   const [category, setCategory] = useState(() => {
     const params = new URLSearchParams(window.location.search)
     return params.get('tab') ?? 'launcher'
@@ -3026,7 +3044,7 @@ export default function Settings() {
           <TabContent direction="vertical" activeTab={category} tabId="toolbox"><ToolboxTab /></TabContent>
           <TabContent direction="vertical" activeTab={category} tabId="sync"><SyncTab /></TabContent>
           <TabContent direction="vertical" activeTab={category} tabId="plugins"><PluginStoreTab /></TabContent>
-          <TabContent direction="vertical" activeTab={category} tabId="about"><AboutTab sysInfo={sysInfo} licenseStatus={licenseStatus} onOpenLicenseDialog={() => setLicenseDialogOpen(true)} autoInstall={settings.updateAutoInstall !== false} onAutoInstallChange={(next) => update('updateAutoInstall', next)} /></TabContent>
+          <TabContent direction="vertical" activeTab={category} tabId="about"><AboutTab sysInfo={sysInfo} licenseStatus={licenseStatus} onOpenLicenseDialog={() => setLicenseDialogOpen(true)} autoInstall={settings.updateAutoInstall !== false} onAutoInstallChange={(next) => update('updateAutoInstall', next)} onUnlockDebug={() => { unlockDebug(); setCategory('debug') }} /></TabContent>
           <TabContent direction="vertical" activeTab={category} tabId="logs"><LogTab /></TabContent>
           <TabContent direction="vertical" activeTab={category} tabId="debug"><DebugTab /></TabContent>
 

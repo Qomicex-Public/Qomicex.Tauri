@@ -126,6 +126,17 @@ async fn export_to(
     let Some(path) = resolved else {
         return Err(ApiError::not_found("LOG_NOT_FOUND", "Log file not found"));
     };
+    // SAF content URI 由 Android ContentResolver 写入，不能当本地路径处理。
+    if crate::services::android_uri::is_content_uri(&body.dest) {
+        let src = path.clone();
+        let bytes = tokio::task::spawn_blocking(move || gzip_bytes(&src))
+            .await
+            .map_err(|e| ApiError::internal(format!("log export task failed: {e}")))??;
+        crate::services::android_uri::write_bytes_to_uri(&body.dest, &bytes)
+            .await
+            .map_err(|e| ApiError::bad_request("COPY_FAILED", e))?;
+        return Ok(Json(OpenPathResponse { path: body.dest }));
+    }
     let dest = PathBuf::from(&body.dest);
     // 同路径（含符号链接）导出会把源日志替换成压缩数据，直接拒绝。
     if is_same_file(&path, &dest) {
@@ -205,6 +216,22 @@ async fn export_all_to(
 ) -> ApiResult<Json<OpenPathResponse>> {
     let log_dir = state.data_dir.join("logs");
     let _ = std::fs::create_dir_all(&log_dir);
+    if let Some(uri) = body
+        .dest
+        .as_deref()
+        .filter(|dest| crate::services::android_uri::is_content_uri(dest))
+    {
+        let zip_bytes = match build_zip(&log_dir) {
+            Ok(b) => b,
+            Err(e) => return Err(ApiError::bad_request("ZIP_FAILED", e.to_string())),
+        };
+        crate::services::android_uri::write_bytes_to_uri(uri, &zip_bytes)
+            .await
+            .map_err(|e| ApiError::bad_request("ZIP_FAILED", e))?;
+        return Ok(Json(OpenPathResponse {
+            path: uri.to_string(),
+        }));
+    }
     let dest = body
         .dest
         .as_deref()
@@ -700,6 +727,7 @@ fn build_zip(dir: &Path) -> IoResult<Vec<u8>> {
     }
 
     let central_offset = body.len() as u32;
+    let central_len = central.len() as u32;
     body.append(&mut central);
 
     // End of central directory record.
@@ -708,7 +736,7 @@ fn build_zip(dir: &Path) -> IoResult<Vec<u8>> {
     write_u16(&mut body, 0); // disk with central dir
     write_u16(&mut body, count);
     write_u16(&mut body, count);
-    write_u32(&mut body, central.len() as u32);
+    write_u32(&mut body, central_len);
     write_u32(&mut body, central_offset);
     write_u16(&mut body, 0); // comment length
 
@@ -755,6 +783,20 @@ mod tests {
         assert!(!raw.contains("my-export.zip"), "自选命名的归档被再次打包");
         // 只在日志根目录排除：嵌套目录里的同名文件不是本端点产物
         assert!(raw.contains("nested/logs-nested.zip"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_zip_is_valid_archive() {
+        let dir = temp_dir();
+        std::fs::write(dir.join("a.log"), b"hello zip").unwrap();
+        let zip = build_zip(&dir).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip))
+            .expect("导出的 zip 应可被标准解析器读取");
+        let mut file = archive.by_name("a.log").expect("应包含 a.log");
+        let mut content = String::new();
+        file.read_to_string(&mut content).unwrap();
+        assert_eq!(content, "hello zip");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

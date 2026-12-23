@@ -264,6 +264,32 @@ async fn publish_file(temp_dir: &Path, root: &Path, file: &RendererFile) -> Resu
     Ok(())
 }
 
+/// Android 只使用根级 `.so` natives；旧启动失败残留的桌面布局子目录会遮蔽
+/// `java.library.path` 中的同名库，启动前清掉这些子目录。
+#[cfg(any(target_os = "android", test))]
+pub fn cleanup_stale_native_layouts(game_dir: &str, version: &str) {
+    let dir = Path::new(game_dir)
+        .join("versions")
+        .join(version)
+        .join(format!("{version}-natives"));
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let is_desktop_layout = ["linux", "macos", "windows"]
+            .iter()
+            .any(|os| name == *os || name.starts_with(&format!("{os}-")));
+        if is_desktop_layout {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
 pub async fn materialize_into_game_dir(libraries: &[Library], game_dir: &str) -> usize {
     let cache_root = runtime_dir();
     let game_libraries = Path::new(game_dir).join("libraries");
@@ -317,6 +343,30 @@ mod tests {
             natives: None,
             extract: None,
         }
+    }
+
+    #[test]
+    fn cleanup_removes_desktop_native_layouts_only() {
+        let root = std::env::temp_dir().join(format!("qmx-natives-clean-{}", uuid::Uuid::new_v4()));
+        let natives = root.join("versions/v1/v1-natives");
+        for rel in [
+            "linux/x64/org/lwjgl/a.so",
+            "linux-old-1/x64/a.so",
+            "macos/a.dylib",
+            "windows/a.dll",
+            "META-INF/MANIFEST.MF",
+        ] {
+            let path = natives.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        cleanup_stale_native_layouts(&root.to_string_lossy(), "v1");
+        assert!(!natives.join("linux").exists());
+        assert!(!natives.join("linux-old-1").exists());
+        assert!(!natives.join("macos").exists());
+        assert!(!natives.join("windows").exists());
+        assert!(natives.join("META-INF/MANIFEST.MF").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

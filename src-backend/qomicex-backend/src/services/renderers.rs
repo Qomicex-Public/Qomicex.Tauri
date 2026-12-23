@@ -27,6 +27,8 @@ pub const DEFAULT_RESOLUTION_SCALE_PERCENT: i32 = 100;
 pub const MIN_FRAME_RATE_CAP: i32 = 10;
 pub const MAX_FRAME_RATE_CAP: i32 = 260;
 
+const METADATA_FILE: &str = "qomicex-renderer.json";
+
 pub fn normalize_renderer_id(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -398,9 +400,193 @@ async fn existing_files_match(dir: &Path, files: &[RendererFile]) -> bool {
     !files.is_empty()
 }
 
+fn renderer_metadata_path(dir: &Path) -> PathBuf {
+    dir.join(METADATA_FILE)
+}
+
+fn read_renderer_metadata(dir: &Path) -> Option<RendererPackage> {
+    let body = std::fs::read_to_string(renderer_metadata_path(dir)).ok()?;
+    serde_json::from_str(&body).ok()
+}
+
+fn write_renderer_metadata(dir: &Path, package: &RendererPackage) {
+    let path = renderer_metadata_path(dir);
+    let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let bytes = match serde_json::to_vec_pretty(package) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(error = %error, "序列化渲染器元数据失败");
+            return;
+        }
+    };
+    if let Err(error) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &path)) {
+        let _ = std::fs::remove_file(&tmp);
+        tracing::warn!(error = %error, path = %path.display(), "写入渲染器元数据失败");
+    }
+}
+
+fn files_match_sync(dir: &Path, package: &RendererPackage) -> bool {
+    if package.files.is_empty()
+        || package
+            .files
+            .iter()
+            .any(|file| !is_safe_component(&file.name))
+    {
+        return false;
+    }
+    package.files.iter().all(|file| {
+        std::fs::metadata(dir.join(&file.name))
+            .map(|meta| meta.is_file() && meta.len() == file.size)
+            .unwrap_or(false)
+    })
+}
+
+fn fallback_renderer_license(id: &str) -> RendererLicense {
+    if id == DEFAULT_RENDERER {
+        RendererLicense {
+            name: "MIT".into(),
+            url: "https://github.com/BZLZHH/NG-GL4ES".into(),
+        }
+    } else {
+        RendererLicense {
+            name: "Unknown".into(),
+            url: String::new(),
+        }
+    }
+}
+
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let parts = |v: &str| -> Vec<u64> {
+        v.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    };
+    let (mut a, mut b) = (parts(a), parts(b));
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    a.cmp(&b)
+}
+
+fn installed_from_metadata(base: &Path, id: &str, arch: &str) -> Option<Installed> {
+    let root = base.join("renderers").join(id);
+    let mut versions: Vec<(String, PathBuf)> = std::fs::read_dir(&root)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let version = entry.file_name().to_string_lossy().into_owned();
+            Some((version, path))
+        })
+        .collect();
+    versions.sort_by(|a, b| version_cmp(&b.0, &a.0));
+    for (_, version_dir) in versions {
+        let dir = version_dir.join(arch);
+        let Some(package) = read_renderer_metadata(&dir) else {
+            continue;
+        };
+        if package.renderer != id || package.abi != arch || !files_match_sync(&dir, &package) {
+            continue;
+        }
+        let Some(first) = package.files.first() else {
+            continue;
+        };
+        let absolute = std::path::absolute(&dir).unwrap_or(dir);
+        return Some(installed(&package, absolute, &first.name));
+    }
+    None
+}
+
+fn renderer_required_libs(id: &str) -> Option<&'static [&'static str]> {
+    match id {
+        DEFAULT_RENDERER => Some(&["libng_gl4es.so", "libshaderconv.so"]),
+        _ => None,
+    }
+}
+
+/// 兼容旧版本安装目录（没有元数据文件）的离线启动兜底。
+fn installed_from_scan(base: &Path, id: &str, arch: &str) -> Option<Installed> {
+    let required = renderer_required_libs(id)?;
+    let main_lib = required[0];
+    let root = base.join("renderers").join(id);
+    let mut versions: Vec<(String, PathBuf)> = std::fs::read_dir(&root)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let version = entry.file_name().to_string_lossy().into_owned();
+            Some((version, path))
+        })
+        .collect();
+    versions.sort_by(|a, b| version_cmp(&b.0, &a.0));
+    for (version, version_dir) in versions {
+        let dir = version_dir.join(arch);
+        if renderer_metadata_path(&dir).exists() {
+            continue;
+        }
+        let lib_path = dir.join(main_lib);
+        let mut sizes = Vec::with_capacity(required.len());
+        let mut complete = true;
+        for name in required {
+            match std::fs::metadata(dir.join(name)) {
+                Ok(meta) if meta.is_file() && meta.len() > 0 => sizes.push(meta.len()),
+                _ => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if !complete {
+            continue;
+        }
+        let files = required
+            .iter()
+            .zip(sizes)
+            .map(|(name, size)| RendererFile {
+                name: (*name).to_string(),
+                url: String::new(),
+                sha1: String::new(),
+                size,
+            })
+            .collect();
+        let package = RendererPackage {
+            renderer: id.to_string(),
+            version,
+            abi: arch.to_string(),
+            files,
+            env: BTreeMap::new(),
+            license: fallback_renderer_license(id),
+            plugin: false,
+        };
+        let absolute = std::path::absolute(&dir).unwrap_or(dir);
+        return Some(installed(&package, absolute, main_lib));
+    }
+    None
+}
+
+fn installed_local(base: &Path, id: &str, arch: &str) -> Option<Installed> {
+    installed_from_metadata(base, id, arch).or_else(|| installed_from_scan(base, id, arch))
+}
+
 /// 确保指定渲染器已安装到本地，返回安装目录与 `lib_path`。
+///
+/// 启动路径本地优先：本地已有已安装渲染器时不再拉取清单。
 pub async fn ensure_installed(client: &reqwest::Client, id: &str) -> Result<Installed, String> {
-    ensure_installed_with(client, id, false).await
+    ensure_local_or_online(client, id).await
+}
+
+/// 显式下载入口：读取最新清单并按需安装（force=false 时允许命中本地大小缓存）。
+pub async fn ensure_installed_online(
+    client: &reqwest::Client,
+    id: &str,
+) -> Result<Installed, String> {
+    ensure_installed_online_with(client, id, false).await
 }
 
 /// 强制重新下载指定渲染器，忽略本地已有且大小匹配的文件。
@@ -408,10 +594,33 @@ pub async fn ensure_installed_force(
     client: &reqwest::Client,
     id: &str,
 ) -> Result<Installed, String> {
-    ensure_installed_with(client, id, true).await
+    ensure_installed_online_with(client, id, true).await
 }
 
-async fn ensure_installed_with(
+async fn ensure_local_or_online(client: &reqwest::Client, id: &str) -> Result<Installed, String> {
+    if id == MOBILEGLUES_RENDERER {
+        let Some(plugin) = crate::services::renderer_plugin::detect() else {
+            return Err(
+                "MobileGlues 插件未安装或签名校验失败；请安装官方 MobileGlues APK（https://github.com/MobileGL-Dev/MobileGlues）后重试"
+                    .to_string(),
+            );
+        };
+        return plugin_installed(plugin);
+    }
+    let base = crate::settings::resolve_base_dir();
+    let arch = target_arch().ok_or_else(|| {
+        format!(
+            "当前 CPU 架构（{}）没有对应的渲染器架构标识",
+            std::env::consts::ARCH
+        )
+    })?;
+    if let Some(local) = installed_local(&base, id, arch) {
+        return Ok(local);
+    }
+    ensure_installed_online_with(client, id, false).await
+}
+
+async fn ensure_installed_online_with(
     client: &reqwest::Client,
     id: &str,
     force: bool,
@@ -494,6 +703,7 @@ async fn ensure_package(
             )
         })?;
     if !force && existing_files_match(&dest, &package.files).await {
+        write_renderer_metadata(&dest, package);
         let dir = std::path::absolute(&dest).unwrap_or(dest);
         return Ok(installed(package, dir, &first_file.name));
     }
@@ -561,6 +771,7 @@ async fn ensure_package(
     if let Some(backup_path) = backup {
         let _ = tokio::fs::remove_dir_all(&backup_path).await;
     }
+    write_renderer_metadata(&dest, package);
 
     let dir = std::path::absolute(&dest).unwrap_or(dest);
     Ok(installed(package, dir, &first_file.name))
@@ -715,6 +926,40 @@ mod tests {
         assert!(err.contains("aaaa"), "错误应包含期望值: {err}");
         assert!(err.contains("bbbb"), "错误应包含实际值: {err}");
         assert!(verify_sha1("lib.so", "ABCD", "abcd").is_ok());
+    }
+
+    #[test]
+    fn versions_sort_numerically() {
+        assert_eq!(version_cmp("0.10.0", "0.9.0"), std::cmp::Ordering::Greater);
+        let mut versions = vec!["0.9.0", "0.10.0", "0.4.5"];
+        versions.sort_by(|a, b| version_cmp(b, a));
+        assert_eq!(versions, vec!["0.10.0", "0.9.0", "0.4.5"]);
+    }
+
+    #[test]
+    fn old_install_scan_requires_known_main_lib() {
+        let base = std::env::temp_dir().join(format!("qmx-renderer-scan-{}", uuid::Uuid::new_v4()));
+        let dir = base
+            .join("renderers")
+            .join("ng-gl4es")
+            .join("0.4.5")
+            .join("arm64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("libother.so"), b"x").unwrap();
+        assert!(installed_from_scan(&base, "ng-gl4es", "arm64").is_none());
+        std::fs::write(dir.join("libng_gl4es.so"), b"lib").unwrap();
+        assert!(
+            installed_from_scan(&base, "ng-gl4es", "arm64").is_none(),
+            "缺少必需辅助库时不应视为完整安装"
+        );
+        std::fs::write(dir.join("libshaderconv.so"), b"conv").unwrap();
+        let hit = installed_from_scan(&base, "ng-gl4es", "arm64").expect("应识别主库");
+        assert_eq!(
+            hit.lib_path.file_name().and_then(|n| n.to_str()),
+            Some("libng_gl4es.so")
+        );
+        assert!(installed_from_scan(&base, "unknown-renderer", "arm64").is_none());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(not(target_os = "android"))]
@@ -879,6 +1124,56 @@ mod tests {
         let c = install_lock(Path::new("/data/renderers/b"));
         assert!(Arc::ptr_eq(&a, &b));
         assert!(!Arc::ptr_eq(&a, &c));
+    }
+
+    #[test]
+    fn local_renderer_scan_finds_legacy_install_without_metadata() {
+        let base =
+            std::env::temp_dir().join(format!("qomicex-renderers-local-{}", uuid::Uuid::new_v4()));
+        let dir = base.join("renderers/ng-gl4es/0.4.5/arm64");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = dir.join("libng_gl4es.so");
+        std::fs::write(&lib, b"lib").unwrap();
+        std::fs::write(dir.join("libshaderconv.so"), b"conv").unwrap();
+        let installed =
+            installed_local(&base, DEFAULT_RENDERER, "arm64").expect("应识别无元数据的旧安装");
+        assert_eq!(installed.lib_path, lib);
+        assert_eq!(installed.version, "0.4.5");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_renderer_metadata_checks_file_size() {
+        let base =
+            std::env::temp_dir().join(format!("qomicex-renderers-meta-{}", uuid::Uuid::new_v4()));
+        let dir = base.join("renderers/ng-gl4es/0.4.5/arm64");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = dir.join("libng_gl4es.so");
+        std::fs::write(&lib, b"abc").unwrap();
+        let package = RendererPackage {
+            renderer: "ng-gl4es".into(),
+            version: "0.4.5".into(),
+            abi: "arm64".into(),
+            files: vec![RendererFile {
+                name: "libng_gl4es.so".into(),
+                url: "https://example.invalid/libng_gl4es.so".into(),
+                sha1: "0123456789012345678901234567890123456789".into(),
+                size: 3,
+            }],
+            env: BTreeMap::new(),
+            license: fallback_renderer_license(DEFAULT_RENDERER),
+            plugin: false,
+        };
+        write_renderer_metadata(&dir, &package);
+        let installed = installed_local(&base, DEFAULT_RENDERER, "arm64").expect("元数据应命中");
+        assert_eq!(installed.lib_path, lib);
+
+        std::fs::write(&lib, b"abcde").unwrap();
+        assert!(
+            installed_local(&base, DEFAULT_RENDERER, "arm64").is_none(),
+            "大小不匹配不应回退扫描接受损坏文件"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]
