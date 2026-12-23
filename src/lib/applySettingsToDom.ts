@@ -15,6 +15,7 @@
 
 import type { AppSettings } from '../api/settings.ts'
 import { setFrameCap } from './fps-limiter.ts'
+import { syncCardTone } from '../theme/card-tone.ts'
 
 /**
  * 把一份设置应用到 `<html>`（CSS 变量 + dataset）。
@@ -73,6 +74,7 @@ export function applySettingsToDom(s: AppSettings): void {
   // 0-100 → 0-1；默认 75（半透明，独立于卡片材质）
   const dialogOpacity = Math.min(100, Math.max(0, s.dialogOpacity ?? 75))
   root.style.setProperty('--dialog-opacity', String(dialogOpacity / 100))
+  syncCardTone()
 }
 
 /**
@@ -100,4 +102,5 @@ export function applyThemePreset(preset: AppSettings['themePreset'] | undefined)
     preset ?? (localStorage.getItem('qomicex-theme-preset') as AppSettings['themePreset'] | null) ?? 'default'
   if (effective && effective !== 'default') root.dataset.theme = effective
   else delete root.dataset.theme
+  syncCardTone()
 }

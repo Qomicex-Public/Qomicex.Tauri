@@ -134,7 +134,7 @@ export default function UpdateDialog({ open, plan, required = false, onClose }: 
         )}
 
         {!spanningEntries && (
-          <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] break-words rounded-lg bg-background p-3 text-sm leading-relaxed text-muted-foreground prose prose-sm dark:prose-invert max-w-none">
+          <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] break-words rounded-lg bg-background/50 p-3 text-sm leading-relaxed text-muted-foreground prose prose-sm dark:prose-invert max-w-none">
             <Markdown>{plan.changelog || t('dialogs.update.noNotes')}</Markdown>
           </div>
         )}

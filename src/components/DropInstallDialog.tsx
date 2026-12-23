@@ -316,7 +316,7 @@ export default function DropInstallDialog({ group, onClose, preferredInstanceId 
                         'flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm transition-colors',
                         selectedInstance?.id === inst.id
                           ? 'border-primary bg-primary/10 text-foreground'
-                          : 'border-border/60 bg-background text-muted-foreground hover:bg-accent/30',
+                          : 'border-border/60 bg-background/50 text-muted-foreground hover:bg-accent/30',
                       )}
                     >
                       <div className={cn(

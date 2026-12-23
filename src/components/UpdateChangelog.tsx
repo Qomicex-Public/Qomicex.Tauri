@@ -125,7 +125,7 @@ export default function UpdateChangelog({
 
   return (
     <div className="space-y-4">
-      <div className="max-h-72 space-y-4 overflow-y-auto [scrollbar-gutter:stable] rounded-lg bg-background p-3">
+      <div className="max-h-72 space-y-4 overflow-y-auto [scrollbar-gutter:stable] rounded-lg bg-background/50 p-3">
         {shown.map((entry) => (
           <VersionSection
             key={entry.version}

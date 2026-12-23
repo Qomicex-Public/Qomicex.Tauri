@@ -65,7 +65,7 @@ export function AnalysisResults({ result }: { result: LogAnalysisResult }) {
         {result.issues.map((issue, i) => (
           <div
             key={i}
-            className={`rounded-lg border-l-[3px] bg-background p-4 text-sm ${severityColor[issue.severity] || 'border-l-border'}`}
+            className={`rounded-lg border-l-[3px] bg-background/50 p-4 text-sm ${severityColor[issue.severity] || 'border-l-border'}`}
           >
             <div className="mb-1.5 flex items-center gap-2">
               <span className="text-xs font-medium text-muted-foreground">{categoryLabel(issue.category)}</span>

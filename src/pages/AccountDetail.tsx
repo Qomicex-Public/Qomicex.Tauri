@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, Download, Globe, LayoutGrid, Shirt, Trash2, Undo2, Upload } from 'lucide-react'
+import { ArrowLeft, Download, Globe, LayoutGrid, Trash2, Undo2, Upload } from 'lucide-react'
 import { RotateCw as RotateCwData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { getAccount, deleteAccount } from '../api/account.ts'
@@ -12,7 +12,6 @@ import { save } from '@tauri-apps/plugin-dialog'
 import { apiUrl, ApiError } from '../api/client.ts'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { SkinViewer3D } from '../components/SkinViewer3D.tsx'
-import { CapeManageDialog } from '../components/CapeManageDialog.tsx'
 import { SkinLibraryDrawer } from '../components/SkinLibraryDrawer.tsx'
 import { MicrosoftReauthDialog } from '../components/MicrosoftReauthDialog.tsx'
 import { useMessageBox } from '../components/ui'
@@ -41,7 +40,7 @@ export default function AccountDetail() {
   const [mcCapes, setMcCapes] = useState<McCape[]>([])
   const [capeImages, setCapeImages] = useState<Map<string, string>>(new Map())
   const [capeBusy, setCapeBusy] = useState(false)
-  const [capeDialogOpen, setCapeDialogOpen] = useState(false)
+  const [capeError, setCapeError] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [skinVersion, setSkinVersion] = useState(0)
   const [pendingFile, setPendingFile] = useState<File | null>(null)
@@ -51,6 +50,7 @@ export default function AccountDetail() {
   const [detectedModel, setDetectedModel] = useState<{ textureUrl: string; model: 'classic' | 'slim' } | null>(null)
   const [failedTextureUrl, setFailedTextureUrl] = useState<string | null>(null)
   const capeImagesRef = useRef<Map<string, string>>(new Map())
+  const capeRequestIdRef = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -84,36 +84,61 @@ export default function AccountDetail() {
   // 微软披风列表 + 缩略图加载
   async function loadMcCapes() {
     if (!uuid || account?.loginMethod !== 'Microsoft') return
+    const requestId = ++capeRequestIdRef.current
     setCapeBusy(true)
+    setCapeError(false)
     try {
       const capes = await getMcCapes(uuid)
-      setMcCapes(capes)
+      if (requestId !== capeRequestIdRef.current) return
       const entries = await Promise.all(
         capes.map(async (c) => [c.id, await getMcCapeImageUrl(uuid, c.id)] as const),
       )
-      const next = new Map(entries.filter(([, url]) => url) as [string, string][])
-      for (const url of capeImagesRef.current.values()) URL.revokeObjectURL(url)
+      if (requestId !== capeRequestIdRef.current) {
+        for (const [, url] of entries) if (url) URL.revokeObjectURL(url)
+        return
+      }
+      const previous = capeImagesRef.current
+      const next = new Map<string, string>()
+      let imageFailed = false
+      for (const [id, url] of entries) {
+        if (url) {
+          next.set(id, url)
+        } else {
+          imageFailed = true
+          const previousUrl = previous.get(id)
+          if (previousUrl) next.set(id, previousUrl)
+        }
+      }
+      for (const [id, previousUrl] of previous) {
+        if (next.get(id) === previousUrl) continue
+        URL.revokeObjectURL(previousUrl)
+      }
       capeImagesRef.current = next
+      setMcCapes(capes)
       setCapeImages(next)
-    } catch (e) {
-      if (isMicrosoftAuthError(e)) setShowMicrosoftReauth(true)
-      setMcCapes([])
+      setCapeError(imageFailed)
+    } catch {
+      if (requestId !== capeRequestIdRef.current) return
+      // 后台刷新失败保留上次成功的披风与预览，不用空列表覆盖；认证提示只在显式操作失败时弹
+      setCapeError(true)
     } finally {
-      setCapeBusy(false)
+      if (requestId === capeRequestIdRef.current) setCapeBusy(false)
     }
   }
 
   useEffect(() => {
+    // 切换账户时让旧请求失效并清掉上一账户的披风快照；同一账户刷新失败才保留
+    capeRequestIdRef.current += 1
+    setCapeBusy(false)
+    setMcCapes([])
+    setCapeImages(new Map())
+    setCapeError(false)
     loadMcCapes()
   }, [uuid, account?.loginMethod])
 
-  // 打开披风管理弹窗时刷新披风列表
-  useEffect(() => {
-    if (capeDialogOpen) loadMcCapes()
-  }, [capeDialogOpen])
-
   // 卸载时释放披风 blob URL
   useEffect(() => () => {
+    capeRequestIdRef.current += 1
     for (const url of capeImagesRef.current.values()) URL.revokeObjectURL(url)
   }, [])
 
@@ -335,11 +360,6 @@ export default function AccountDetail() {
             >
               <LayoutGrid className="mr-1 h-3 w-3" /> {t('accountDetail.skinLibrary')}
             </Button>
-            {account.loginMethod === 'Microsoft' && (
-              <Button variant="outline" size="sm" onClick={() => setCapeDialogOpen(true)}>
-                <Shirt className="mr-1 h-3 w-3" /> {t('accountDetail.switchCape')}
-              </Button>
-            )}
             {(account.loginMethod === 'Microsoft' || account.loginMethod === 'Offline') && (
               <>
                 <input ref={fileRef} type="file" accept="image/png" className="hidden" onChange={handleSkinUpload} />
@@ -385,14 +405,12 @@ export default function AccountDetail() {
         currentTextureUrl={textureUrl}
         currentModel={currentModel}
         onApplied={handleSkinRefresh}
-      />
-      <CapeManageDialog
-        open={capeDialogOpen}
-        onClose={() => setCapeDialogOpen(false)}
         mcCapes={mcCapes}
         capeImages={capeImages}
         capeBusy={capeBusy}
-        onToggle={handleCapeToggle}
+        capeError={capeError}
+        onCapeTabOpen={() => { void loadMcCapes() }}
+        onCapeToggle={handleCapeToggle}
       />
       <MicrosoftReauthDialog
         open={showMicrosoftReauth}

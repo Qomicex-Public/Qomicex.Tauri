@@ -93,7 +93,7 @@ export default function UpdateCompleteDialog({ open, notice, error, onClose }: P
               ? t('dialogs.updateComplete.failed.hintSystem')
               : t('dialogs.updateComplete.failed.hint')}
           </p>
-          <div className="break-words rounded-lg border bg-background p-2">
+          <div className="break-words rounded-lg border bg-background/50 p-2">
             <p className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
               {t('dialogs.updateComplete.failed.detail')}
             </p>
@@ -169,7 +169,7 @@ export default function UpdateCompleteDialog({ open, notice, error, onClose }: P
             />
           </div>
         ) : (
-          <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] break-words rounded-lg bg-background p-3 text-sm leading-relaxed text-muted-foreground prose prose-sm dark:prose-invert max-w-none">
+          <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] break-words rounded-lg bg-background/50 p-3 text-sm leading-relaxed text-muted-foreground prose prose-sm dark:prose-invert max-w-none">
             <Markdown>{notice.changelog || t('dialogs.update.noNotes')}</Markdown>
           </div>
         )}

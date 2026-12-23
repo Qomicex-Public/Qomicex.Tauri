@@ -30,6 +30,7 @@ import {
   validateIconTheme,
   type IconThemeDefinition,
 } from './icon-theme.ts'
+import { syncCardTone } from './card-tone.ts'
 
 const STYLE_ID = 'qomicex-theme-custom'
 const STORAGE_KEY = 'qomicex-active-theme'
@@ -64,12 +65,14 @@ function applyToDom(theme: ColorTheme | null): void {
   if (!theme) {
     if (el) el.remove()
     root.style.colorScheme = ''
+    syncCardTone()
     return
   }
   const style = el ?? Object.assign(document.createElement('style'), { id: STYLE_ID })
   style.textContent = themeToCssBlock(theme, SELECTOR)
   if (!el) document.head.appendChild(style)
   root.style.colorScheme = theme.scheme ?? 'light dark'
+  syncCardTone()
 }
 
 /** 注册一个内置/打包的 `.qtheme`（值已校验），供按 id 应用。可携带同名 icon-theme.json。 */

@@ -94,7 +94,7 @@ Uses CVA with the following variants:
 |---------|---------|-------|----------|
 | `default` | `bg-primary text-primary-foreground shadow` | `hover:bg-primary/90` | `opacity-50 pointer-events-none` |
 | `destructive` | `bg-destructive text-destructive-foreground shadow-sm` | `hover:bg-destructive/90` | same |
-| `outline` | `border border-input bg-background shadow-sm` | `hover:bg-accent hover:text-accent-foreground` | same |
+| `outline` | `border border-input bg-background/60 shadow-sm` | `hover:bg-accent hover:text-accent-foreground` | same |
 | `secondary` | `bg-secondary text-secondary-foreground shadow-sm` | `hover:bg-secondary/80` | same |
 | `ghost` | `text-muted-foreground` | `hover:bg-accent hover:text-accent-foreground` | same |
 | `link` | `text-primary underline-offset-4` | `hover:underline` | same |
@@ -123,7 +123,7 @@ Uses CVA with the following variants:
 
 ```html
 <!-- Overlay -->
-<div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm animate-in fade-in" />
+<div class="fixed inset-0 z-50 bg-background/70 backdrop-blur-sm animate-in fade-in" />
 
 <!-- Panel -->
 <div class="fixed left-[50%] top-[50%] z-50 translate-x-[-50%] translate-y-[-50%]
@@ -145,7 +145,7 @@ All form controls share a consistent look:
 |----------|-------|
 | Height | `h-9` |
 | Border | `rounded-md border border-input` |
-| Background | `bg-background` |
+| Background | `bg-background/60 backdrop-blur-sm` |
 | Padding | `px-3 py-1` |
 | Font | `text-sm shadow-sm transition-colors` |
 | Focus | `focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring` |
