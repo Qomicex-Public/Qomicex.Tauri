@@ -81,7 +81,7 @@ export default function LicenseActivationDialog({ open, onActivated, onClose }: 
             </div>
           </div>
         )}
-        <div className="rounded-lg bg-muted p-3 text-sm">
+        <div className="rounded-lg bg-muted/50 p-3 text-sm">
           <div className="flex items-center justify-between">
             <div className="text-xs text-muted-foreground">{t('dialogs.license.machineCode')}</div>
             <Tooltip content={copied ? t('common.copied') : t('dialogs.license.copyMachineCode')}>

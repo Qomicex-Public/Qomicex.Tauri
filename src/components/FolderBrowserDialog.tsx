@@ -53,7 +53,7 @@ export function FolderBrowserDialog() {
             <RotateCw className="h-3.5 w-3.5" />
           </Button>
         </div>
-        <div className="max-h-[55vh] min-h-[180px] overflow-y-auto rounded-lg border border-border bg-background p-1">
+        <div className="max-h-[55vh] min-h-[180px] overflow-y-auto rounded-lg border border-border bg-background/50 p-1">
           {loading ? (
             <p className="py-8 text-center text-xs text-muted-foreground">{t('instances.folderBrowserLoading')}</p>
           ) : error ? (

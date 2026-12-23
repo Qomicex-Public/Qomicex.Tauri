@@ -574,7 +574,7 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
       {/* Version Info */}
       <SettingSection title={t('settings.about.versionInfo')} icon={<Tag className="h-4 w-4" />}>
         <div className="p-4">
-          <div className="rounded-lg bg-background p-4 text-sm">
+          <div className="glass-surface rounded-lg bg-card p-4 text-sm">
             <div className="grid grid-cols-2 gap-3">
               <div><div className="text-xs text-muted-foreground">{t('settings.about.appVersion')}</div><div className="mt-0.5 flex items-center gap-2 font-medium"><button type="button" onClick={handleVersionTap} className="select-none">{APP_INFO.version}</button><span className="rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground bg-muted">{versionType}</span></div></div>
               <div><div className="text-xs text-muted-foreground">{t('settings.about.versionHash')}</div><div className="mt-0.5 font-medium text-xs font-mono">{sysInfo?.gitCommit && sysInfo.gitCommit !== 'unknown' ? sysInfo.gitCommit : __GIT_SHA__}</div></div>
@@ -592,7 +592,7 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
             {rendererLoading && !installedRenderer ? (
               <div className="text-sm text-muted-foreground">{t('common.loading')}</div>
             ) : installedRenderer ? (
-              <div className="rounded-lg bg-background p-4 text-sm space-y-1.5">
+              <div className="glass-surface rounded-lg bg-card p-4 text-sm space-y-1.5">
                 <div className="flex justify-between gap-4">
                   <span className="text-muted-foreground">{t('settings.about.rendererId')}</span>
                   <span className="font-mono">{installedRenderer.renderer}</span>
@@ -649,7 +649,7 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
               <span className="text-sm text-muted-foreground">ID: {licenseStatus.licenseId}</span>
             )}
           </div>
-          <div className="rounded-lg bg-muted p-3 text-sm space-y-1.5">
+          <div className="rounded-lg bg-muted/50 p-3 text-sm space-y-1.5">
             <div className="flex justify-between text-xs">
               <span className="text-muted-foreground">{t('settings.about.channel')}</span>
               <span>{licenseStatus.channel || '-'}</span>
@@ -2295,7 +2295,7 @@ export default function Settings() {
                 </div>
 
                   {scanning !== 'idle' && (
-                    <div className="flex items-center gap-3 rounded-lg bg-muted px-4 py-3">
+                    <div className="flex items-center gap-3 rounded-lg bg-muted/50 px-4 py-3">
                       <RotateCw className="h-4 w-4 animate-spin text-primary" />
                       <span className="text-sm text-muted-foreground">{t('settings.java.scanningRuntime')}</span>
                     </div>
@@ -2323,7 +2323,7 @@ export default function Settings() {
                         <div
                           key={i}
                           data-key={j.path}
-                          className="flex items-center gap-3 rounded-lg border border-border bg-background px-4 py-3 transition-colors hover:border-muted-foreground/30"
+                          className="glass-surface flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 transition-colors hover:!border-muted-foreground/30"
                         >
                           <div className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', j.state === 'Valid' ? 'bg-green-500/10 text-green-600' : 'bg-destructive/15 text-destructive')}>
                             <FontAwesomeIcon icon={faJava} className="h-5 w-5" />

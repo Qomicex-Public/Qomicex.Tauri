@@ -623,6 +623,18 @@
     0 8px 10px -6px rgb(0 0 0 / 0.2);
 }
 
+/* 深色默认材质：--card 是深色，但 --card-opacity 调到 0 时浅色壁纸会直接透出，
+   白色前景和次要文字失去对比度。给玻璃表面设一个深色底下限，仍能透出壁纸。
+   下限只匹配实际卡片为深色配色的情况：data-card-dark 由 theme/card-tone.ts 按当前
+   生效的 --card 写入，覆盖预设、自定义主题与插件覆盖。
+   侧边栏在内容区压暗层之外，下限再高一些保证图标可辨。 */
+:root[data-card-dark="true"][data-material="default"] .glass-surface {
+  background-color: hsl(var(--card) / max(var(--card-opacity, 0.5), 0.65));
+}
+:root[data-card-dark="true"][data-material="default"] .glass-surface:is(.capsule-sidebar, .classic-sidebar) {
+  background-color: hsl(var(--card) / max(var(--card-opacity, 0.5), 0.75));
+}
+
 /* 玻璃材质下重新采样背景用：临时关闭 backdrop-filter 再恢复，
    等价于 hover 触发的那次重绘（WebView2 首帧不采样的 workaround）。 */
 html.glass-repaint .glass-surface,

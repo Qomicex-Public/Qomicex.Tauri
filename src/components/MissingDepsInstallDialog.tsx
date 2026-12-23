@@ -330,7 +330,7 @@ function MissingDepsSkeleton() {
   return (
     <div className="space-y-1.5">
       {Array.from({ length: 4 }).map((_, i) => (
-        <Skeleton key={i} className="flex items-center gap-2 rounded-lg border border-border/60 bg-background px-3 py-2">
+        <Skeleton key={i} className="flex items-center gap-2 rounded-lg border border-border/60 bg-background/50 px-3 py-2">
           <div className="h-3.5 w-3.5 shrink-0 rounded-full bg-foreground/10" />
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="h-3 w-2/5 rounded bg-foreground/10" />
@@ -499,7 +499,7 @@ export default function MissingDepsInstallDialog({
                     data-key={row.modId}
                     className={cn(
                       'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs',
-                      pending ? 'border-border/60 bg-background'
+                      pending ? 'border-border/60 bg-background/50'
                         : installed ? 'border-emerald-500/30 bg-emerald-500/5'
                         : disabled ? 'border-sky-500/30 bg-sky-500/5'
                         : 'border-amber-500/30 bg-amber-500/5',

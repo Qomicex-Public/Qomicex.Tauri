@@ -126,7 +126,7 @@ export default function FavoriteEditDialog({ open, onClose, favorite, category, 
           <div
             role="group"
             aria-label={t('resource.favorites.edit.folderLabel')}
-            className="max-h-44 space-y-0.5 overflow-y-auto rounded-md border border-input bg-background p-1"
+            className="max-h-44 space-y-0.5 overflow-y-auto rounded-md border border-input bg-background/50 p-1"
           >
             {folders.length === 0 && (
               <p className="px-2 py-1.5 text-xs text-muted-foreground">{t('resource.favorites.edit.noFolders')}</p>
@@ -178,7 +178,7 @@ export default function FavoriteEditDialog({ open, onClose, favorite, category, 
 
         <div className="space-y-1.5">
           <Label>{t('resource.favorites.tags.label')}</Label>
-          <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2 py-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-input bg-background/60 px-2 py-1.5">
             {tags.map((tag) => (
               <Badge key={tag} variant="secondary" className="gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium">
                 {tag}
