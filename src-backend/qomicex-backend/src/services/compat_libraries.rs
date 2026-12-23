@@ -20,7 +20,7 @@
 //! 非 legacy 不删除官方库：官方 x64 natives 与注入项同名，追加在后、后解压覆盖。
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -182,9 +182,63 @@ async fn cached_converted(
     if let Some(hit) = cache_get(&key) {
         return Some(hit);
     }
-    let value = fetch(client, os, arch, bucket).await?;
-    cache_put(key, value.clone());
-    Some(value)
+    let path = adaptation_cache_path(os, arch, bucket);
+    let cached = read_adaptation_cache(&path);
+    if let Some((fresh, raw)) = cached.as_ref() {
+        if *fresh {
+            if let Some(value) = raw.versions.get(bucket).map(convert) {
+                cache_put(key, value.clone());
+                return Some(value);
+            }
+        }
+    }
+    if let Some(value) = fetch(client, os, arch, bucket).await {
+        cache_put(key, value.clone());
+        return Some(value);
+    }
+    if let Some((_, raw)) = cached {
+        if let Some(value) = raw.versions.get(bucket).map(convert) {
+            tracing::warn!(os, arch, bucket, "适配库清单获取失败，回退本地缓存");
+            cache_put(key, value.clone());
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn adaptation_cache_path(os: &str, arch: &str, bucket: &str) -> PathBuf {
+    crate::settings::resolve_base_dir()
+        .join("QML")
+        .join("cache")
+        .join(format!("adaptation-{os}-{arch}-{bucket}.json"))
+}
+
+fn read_adaptation_cache(path: &Path) -> Option<(bool, RawResponse)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let fresh = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .map(|age| age < ADAPTATION_TTL)
+        .unwrap_or(false);
+    let content = std::fs::read_to_string(path).ok()?;
+    let body = serde_json::from_str::<RawResponse>(&content).ok()?;
+    Some((fresh, body))
+}
+
+fn write_adaptation_cache(path: &Path, body: &str) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if let Err(error) = std::fs::create_dir_all(parent) {
+        tracing::warn!(error = %error, path = %parent.display(), "创建适配库缓存目录失败");
+        return;
+    }
+    let tmp = path.with_extension("json.tmp");
+    if let Err(error) = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        tracing::warn!(error = %error, path = %path.display(), "写入适配库缓存失败");
+    }
 }
 
 /// 供 LWJGL 初始化预下载复用的按桶清单库列表。
@@ -213,14 +267,22 @@ async fn fetch(client: &reqwest::Client, os: &str, arch: &str, bucket: &str) -> 
         tracing::info!(status = %response.status(), %url, "兼容库适配清单无可用条目");
         return None;
     }
-    let body = match response.json::<RawResponse>().await {
+    let body = match response.text().await {
+        Ok(body) => body,
+        Err(e) => {
+            tracing::warn!(error = %e, %url, "兼容库适配清单读取失败");
+            return None;
+        }
+    };
+    let parsed = match serde_json::from_str::<RawResponse>(&body) {
         Ok(body) => body,
         Err(e) => {
             tracing::warn!(error = %e, %url, "兼容库适配清单解析失败");
             return None;
         }
     };
-    body.versions.get(bucket).map(convert)
+    write_adaptation_cache(&adaptation_cache_path(os, arch, bucket), &body);
+    parsed.versions.get(bucket).map(convert)
 }
 
 fn convert(raw: &RawBucket) -> Converted {
@@ -503,6 +565,20 @@ mod tests {
         assert_eq!(android_platform_arch("arm"), Some("arm32"));
         assert_eq!(android_platform_arch("x86_64"), Some("x64"));
         assert_eq!(android_platform_arch("x86"), None);
+    }
+
+    #[test]
+    fn adaptation_disk_cache_roundtrip() {
+        let path = std::env::temp_dir().join(format!(
+            "qmx-adaptation-cache-{}/adaptation-android-x64-3.3.3.json",
+            uuid::Uuid::new_v4()
+        ));
+        let body = r#"{"versions":{"3.3.3":{"libraries":[{"name":"org.lwjgl:lwjgl:3.3.3:natives-android-x64"}]}}}"#;
+        write_adaptation_cache(&path, body);
+        let (fresh, raw) = read_adaptation_cache(&path).expect("缓存应可读回");
+        assert!(fresh);
+        assert!(raw.versions.contains_key("3.3.3"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

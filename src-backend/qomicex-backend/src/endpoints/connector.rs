@@ -1102,6 +1102,11 @@ async fn host_instance(
                                 opts.on_stage = Some(on_stage);
                                 opts
                             };
+                            #[cfg(target_os = "android")]
+                            crate::services::lwjgl::cleanup_stale_native_layouts(
+                                &instance_clone.game_dir,
+                                &instance_clone.name,
+                            );
                             let launch_fut = core.launch().launch(launch_options);
                             tokio::pin!(launch_fut);
                             let result = loop {

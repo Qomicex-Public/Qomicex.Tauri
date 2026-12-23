@@ -59,7 +59,7 @@ async fn download_renderer(
     let installed = if query.force {
         renderers::ensure_installed_force(&state.http_client, id).await
     } else {
-        renderers::ensure_installed(&state.http_client, id).await
+        renderers::ensure_installed_online(&state.http_client, id).await
     }
     .map_err(|e| ApiError::bad_request("RENDERER_INSTALL_FAILED", e))?;
     Ok(Json(RendererDownloadResponse {

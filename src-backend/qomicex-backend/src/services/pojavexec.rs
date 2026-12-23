@@ -27,6 +27,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
 pub const LIB_NAME: &str = "libpojavexec.so";
 
+const METADATA_FILE: &str = "pojavexec.json";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PojavexecLicense {
     pub name: String,
@@ -84,6 +86,56 @@ fn dest_path(base: &Path) -> PathBuf {
     install_dir(base).join(LIB_NAME)
 }
 
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+fn metadata_path(base: &Path) -> PathBuf {
+    install_dir(base).join(METADATA_FILE)
+}
+
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+fn has_elf_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && bytes[..4] == *b"\x7fELF"
+}
+
+/// 启动离线兜底：旧版本只留下 `.so` 没有元数据时，按 ELF 头判定可用文件。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn fallback_license() -> PojavexecLicense {
+    PojavexecLicense {
+        name: "LGPL-3.0-only".to_string(),
+        url: "https://github.com/PojavLauncherTeam/PojavLauncher/blob/v3_openjdk/LICENSE"
+            .to_string(),
+    }
+}
+
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+fn read_metadata(base: &Path) -> Option<PojavexecPackage> {
+    let body = std::fs::read_to_string(metadata_path(base)).ok()?;
+    serde_json::from_str(&body).ok()
+}
+
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+fn write_metadata(base: &Path, package: &PojavexecPackage) {
+    let path = metadata_path(base);
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if let Err(error) = std::fs::create_dir_all(parent) {
+        tracing::warn!(error = %error, path = %parent.display(), "创建 POJAVEXEC 元数据目录失败");
+        return;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let bytes = match serde_json::to_vec_pretty(package) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(error = %error, "序列化 POJAVEXEC 元数据失败");
+            return;
+        }
+    };
+    if let Err(error) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &path)) {
+        let _ = std::fs::remove_file(&tmp);
+        tracing::warn!(error = %error, path = %path.display(), "写入 POJAVEXEC 元数据失败");
+    }
+}
+
 /// 公开清单：仅 Android 请求接口，其他平台返回空列表。
 pub async fn list(client: &reqwest::Client) -> Vec<PojavexecPackage> {
     match fetch_packages(client).await {
@@ -139,6 +191,8 @@ async fn fetch_manifest(
 }
 
 /// 确保 POJAVEXEC 原生库已安装到固定路径。桌面平台返回 `Ok(None)`。
+///
+/// 启动路径本地优先：本地已有可用库时不再访问网络清单；缺失或损坏时才联网下载。
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
 pub async fn ensure_installed(client: &reqwest::Client) -> Result<Option<Installed>, String> {
     #[cfg(not(target_os = "android"))]
@@ -149,39 +203,96 @@ pub async fn ensure_installed(client: &reqwest::Client) -> Result<Option<Install
     #[cfg(target_os = "android")]
     {
         let base = crate::settings::resolve_base_dir();
-        let packages = fetch_packages(client).await.map_err(|e| {
-            format!(
-                "POJAVEXEC 不可用：{e}；请检查网络后重试，清单地址 {ADAPTATION_BASE}/api/pojavexec"
-            )
-        })?;
-        if packages.is_empty() {
-            return Err(format!(
-                "POJAVEXEC 清单为空（当前平台无可用条目或清单请求失败）；请检查网络或到 {ADAPTATION_BASE}/api/pojavexec 获取清单"
-            ));
+        if let Some(local) = local_installed(&base).await {
+            return Ok(Some(local));
         }
-        let arch = crate::services::renderers::target_arch().ok_or_else(|| {
+        ensure_installed_remote(client).await.map(Some)
+    }
+}
+
+/// 显式下载/更新入口：始终读取最新清单并校验安装。
+pub async fn ensure_installed_online(
+    client: &reqwest::Client,
+) -> Result<Option<Installed>, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = client;
+        Ok(None)
+    }
+    #[cfg(target_os = "android")]
+    {
+        ensure_installed_remote(client).await.map(Some)
+    }
+}
+
+#[cfg(target_os = "android")]
+async fn local_installed(base: &Path) -> Option<Installed> {
+    let dest = dest_path(base);
+    let meta = tokio::fs::metadata(&dest).await.ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    if let Some(package) = read_metadata(base) {
+        let Some(file) = package.files.iter().find(|f| f.name == LIB_NAME) else {
+            return None;
+        };
+        if !file_matches(&dest, file).await {
+            tracing::warn!(
+                path = %dest.display(),
+                "本地 POJAVEXEC 与元数据不符，尝试重新获取清单"
+            );
+            return None;
+        }
+        let path = std::path::absolute(&dest).unwrap_or(dest);
+        return Some(installed(&package, path));
+    }
+    let bytes = tokio::fs::read(&dest).await.ok()?;
+    if !has_elf_magic(&bytes) {
+        tracing::warn!(path = %dest.display(), "本地 POJAVEXEC 不是有效 ELF，尝试重新获取清单");
+        return None;
+    }
+    let path = std::path::absolute(&dest).unwrap_or(dest);
+    Some(Installed {
+        path,
+        version: "installed".to_string(),
+        license: fallback_license(),
+    })
+}
+
+#[cfg(target_os = "android")]
+async fn ensure_installed_remote(client: &reqwest::Client) -> Result<Installed, String> {
+    let base = crate::settings::resolve_base_dir();
+    let packages = fetch_packages(client).await.map_err(|e| {
+        format!("POJAVEXEC 不可用：{e}；请检查网络后重试，清单地址 {ADAPTATION_BASE}/api/pojavexec")
+    })?;
+    if packages.is_empty() {
+        return Err(format!(
+            "POJAVEXEC 清单为空（当前平台无可用条目或清单请求失败）；请检查网络或到 {ADAPTATION_BASE}/api/pojavexec 获取清单"
+        ));
+    }
+    let arch = crate::services::renderers::target_arch().ok_or_else(|| {
+        format!(
+            "当前 CPU 架构（{}）没有对应的 POJAVEXEC 架构标识",
+            std::env::consts::ARCH
+        )
+    })?;
+    let package = packages
+        .into_iter()
+        .find(|p| p.abi == arch)
+        .ok_or_else(|| {
             format!(
-                "当前 CPU 架构（{}）没有对应的 POJAVEXEC 架构标识",
-                std::env::consts::ARCH
+                "POJAVEXEC 清单中没有适用于架构 {arch} 的条目；可用项请到 {ADAPTATION_BASE}/api/pojavexec 查看"
             )
         })?;
-        let package = packages
-            .into_iter()
-            .find(|p| p.abi == arch)
-            .ok_or_else(|| {
-                format!(
-                    "POJAVEXEC 清单中没有适用于架构 {arch} 的条目；可用项请到 {ADAPTATION_BASE}/api/pojavexec 查看"
-                )
-            })?;
-        ensure_package(client, &base, &package).await.map(Some)
-    }
+    ensure_package(client, &base, &package).await
 }
 
 /// 只读状态：桌面恒为未安装；Android 检查固定路径并尝试从清单补全版本与许可。
 pub async fn status(client: &reqwest::Client) -> Status {
     #[cfg(target_os = "android")]
     {
-        let path = dest_path(&crate::settings::resolve_base_dir());
+        let base = crate::settings::resolve_base_dir();
+        let path = dest_path(&base);
         let exists = tokio::fs::metadata(&path)
             .await
             .map(|meta| meta.is_file())
@@ -196,13 +307,23 @@ pub async fn status(client: &reqwest::Client) -> Status {
         }
         let mut version = None;
         let mut license = None;
-        if let Ok(packages) = fetch_packages(client).await {
-            if let Some(arch) = crate::services::renderers::target_arch() {
-                if let Some(package) = packages.iter().find(|p| p.abi == arch) {
-                    if let Some(file) = package.files.iter().find(|f| f.name == LIB_NAME) {
-                        if file_matches(&path, file).await {
-                            version = Some(package.version.clone());
-                            license = Some(package.license.clone());
+        if let Some(package) = read_metadata(&base) {
+            if let Some(file) = package.files.iter().find(|f| f.name == LIB_NAME) {
+                if file_matches(&path, file).await {
+                    version = Some(package.version.clone());
+                    license = Some(package.license.clone());
+                }
+            }
+        }
+        if version.is_none() {
+            if let Ok(packages) = fetch_packages(client).await {
+                if let Some(arch) = crate::services::renderers::target_arch() {
+                    if let Some(package) = packages.iter().find(|p| p.abi == arch) {
+                        if let Some(file) = package.files.iter().find(|f| f.name == LIB_NAME) {
+                            if file_matches(&path, file).await {
+                                version = Some(package.version.clone());
+                                license = Some(package.license.clone());
+                            }
                         }
                     }
                 }
@@ -253,6 +374,7 @@ async fn ensure_package(
 
     let dest = dest_path(base);
     if file_matches(&dest, file).await {
+        write_metadata(base, package);
         let path = std::path::absolute(&dest).unwrap_or(dest);
         return Ok(installed(package, path));
     }
@@ -301,6 +423,7 @@ async fn ensure_package(
         ));
     }
     let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+    write_metadata(base, package);
 
     let path = std::path::absolute(&dest).unwrap_or(dest);
     Ok(installed(package, path))
@@ -378,6 +501,22 @@ mod tests {
     fn parses_empty_manifest() {
         let items = parse_manifest(r#"{"data":[]}"#).expect("空清单应可解析");
         assert!(items.is_empty());
+    }
+
+    #[test]
+    fn recognizes_elf_header() {
+        assert!(has_elf_magic(b"\x7fELF\x02\x01"));
+        assert!(!has_elf_magic(b"\x7fEL"));
+        assert!(!has_elf_magic(b"not elf"));
+    }
+
+    #[test]
+    fn metadata_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("qomicex-poja-meta-{}", uuid::Uuid::new_v4()));
+        let package = parse_manifest(SAMPLE).expect("样例清单应可解析").remove(0);
+        write_metadata(&dir, &package);
+        assert_eq!(read_metadata(&dir), Some(package));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
