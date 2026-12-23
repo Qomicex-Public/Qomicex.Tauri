@@ -52,6 +52,7 @@ import { APP_INFO } from './constants/credits.ts'
 import { applyThemeColor } from './lib/themeColor.ts'
 import { applySettingsToDom, applyThemePreset } from './lib/applySettingsToDom.ts'
 import { restoreSavedTheme } from './theme/index.ts'
+import { syncCardTone } from './theme/card-tone.ts'
 
 import { loadCustomRuntimes, scanRuntimes, getRuntimes, hasAnyRuntimes } from './stores/javaStore.ts'
 import { SplashScreen } from './components/SplashScreen.tsx'
@@ -773,6 +774,7 @@ Console - Qomicex Launcher ======================================`)
   // 恢复持久化的自定义 .qtheme（无已保存主题时 no-op，不影响既有 light/dark/预设流）。
   useEffect(() => {
     restoreSavedTheme()
+    syncCardTone()
   }, [])
 
   // 全局未捕获异常由 main.tsx 的 installGlobalErrorLogging 统一上报，避免重复监听。

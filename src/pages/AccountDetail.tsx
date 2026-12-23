@@ -50,6 +50,7 @@ export default function AccountDetail() {
   const [detectedModel, setDetectedModel] = useState<{ textureUrl: string; model: 'classic' | 'slim' } | null>(null)
   const [failedTextureUrl, setFailedTextureUrl] = useState<string | null>(null)
   const capeImagesRef = useRef<Map<string, string>>(new Map())
+  const capeRequestIdRef = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -83,28 +84,52 @@ export default function AccountDetail() {
   // 微软披风列表 + 缩略图加载
   async function loadMcCapes() {
     if (!uuid || account?.loginMethod !== 'Microsoft') return
+    const requestId = ++capeRequestIdRef.current
     setCapeBusy(true)
     setCapeError(false)
     try {
       const capes = await getMcCapes(uuid)
-      setMcCapes(capes)
+      if (requestId !== capeRequestIdRef.current) return
       const entries = await Promise.all(
         capes.map(async (c) => [c.id, await getMcCapeImageUrl(uuid, c.id)] as const),
       )
-      const next = new Map(entries.filter(([, url]) => url) as [string, string][])
-      for (const url of capeImagesRef.current.values()) URL.revokeObjectURL(url)
+      if (requestId !== capeRequestIdRef.current) {
+        for (const [, url] of entries) if (url) URL.revokeObjectURL(url)
+        return
+      }
+      const previous = capeImagesRef.current
+      const next = new Map<string, string>()
+      let imageFailed = false
+      for (const [id, url] of entries) {
+        if (url) {
+          next.set(id, url)
+        } else {
+          imageFailed = true
+          const previousUrl = previous.get(id)
+          if (previousUrl) next.set(id, previousUrl)
+        }
+      }
+      for (const [id, previousUrl] of previous) {
+        if (next.get(id) === previousUrl) continue
+        URL.revokeObjectURL(previousUrl)
+      }
       capeImagesRef.current = next
+      setMcCapes(capes)
       setCapeImages(next)
+      setCapeError(imageFailed)
     } catch {
+      if (requestId !== capeRequestIdRef.current) return
       // 后台刷新失败保留上次成功的披风与预览，不用空列表覆盖；认证提示只在显式操作失败时弹
       setCapeError(true)
     } finally {
-      setCapeBusy(false)
+      if (requestId === capeRequestIdRef.current) setCapeBusy(false)
     }
   }
 
   useEffect(() => {
-    // 切换账户时清掉上一账户的披风快照；同一账户刷新失败才保留
+    // 切换账户时让旧请求失效并清掉上一账户的披风快照；同一账户刷新失败才保留
+    capeRequestIdRef.current += 1
+    setCapeBusy(false)
     setMcCapes([])
     setCapeImages(new Map())
     setCapeError(false)
@@ -113,6 +138,7 @@ export default function AccountDetail() {
 
   // 卸载时释放披风 blob URL
   useEffect(() => () => {
+    capeRequestIdRef.current += 1
     for (const url of capeImagesRef.current.values()) URL.revokeObjectURL(url)
   }, [])
 

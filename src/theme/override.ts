@@ -14,6 +14,8 @@
  * 安全性：仅接受白名单 token + 严格 `H S% L%` 格式，拒绝任意 CSS 注入。
  */
 
+import { syncCardTone } from './card-tone.ts'
+
 const STYLE_ID = 'qomicex-plugin-theme-override'
 const SELECTOR = ':root:root'
 
@@ -54,8 +56,10 @@ export function applyThemeOverride(vars: Record<string, string>): void {
     document.head.appendChild(el)
   }
   el.textContent = css
+  syncCardTone()
 }
 
 export function clearThemeOverride(): void {
   document.getElementById(STYLE_ID)?.remove()
+  syncCardTone()
 }
