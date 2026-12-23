@@ -20,10 +20,10 @@ pub(crate) async fn write_bytes_to_uri(dest: &str, bytes: &[u8]) -> Result<(), S
         .await
         .map_err(|error| format!("创建导出临时目录失败：{error}"))?;
     let temp_path = temp_dir.join(format!("android-uri-{}.tmp", uuid::Uuid::new_v4()));
-    tokio::fs::write(&temp_path, bytes)
-        .await
-        .map_err(|error| format!("写入导出临时文件失败：{error}"))?;
-    let result = copy_file_to_uri(&temp_path, dest).await;
+    let result = match tokio::fs::write(&temp_path, bytes).await {
+        Ok(()) => copy_file_to_uri(&temp_path, dest).await,
+        Err(error) => Err(format!("写入导出临时文件失败：{error}")),
+    };
     let _ = tokio::fs::remove_file(&temp_path).await;
     result
 }

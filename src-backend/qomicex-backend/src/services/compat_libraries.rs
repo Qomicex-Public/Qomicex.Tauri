@@ -234,7 +234,7 @@ fn write_adaptation_cache(path: &Path, body: &str) {
         tracing::warn!(error = %error, path = %parent.display(), "创建适配库缓存目录失败");
         return;
     }
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
     if let Err(error) = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         tracing::warn!(error = %error, path = %path.display(), "写入适配库缓存失败");
@@ -281,8 +281,11 @@ async fn fetch(client: &reqwest::Client, os: &str, arch: &str, bucket: &str) -> 
             return None;
         }
     };
-    write_adaptation_cache(&adaptation_cache_path(os, arch, bucket), &body);
-    parsed.versions.get(bucket).map(convert)
+    let converted = parsed.versions.get(bucket).map(convert);
+    if converted.is_some() {
+        write_adaptation_cache(&adaptation_cache_path(os, arch, bucket), &body);
+    }
+    converted
 }
 
 fn convert(raw: &RawBucket) -> Converted {
@@ -578,6 +581,12 @@ mod tests {
         let (fresh, raw) = read_adaptation_cache(&path).expect("缓存应可读回");
         assert!(fresh);
         assert!(raw.versions.contains_key("3.3.3"));
+        let tmp_files: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(tmp_files.is_empty(), "写入后不应残留临时文件");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

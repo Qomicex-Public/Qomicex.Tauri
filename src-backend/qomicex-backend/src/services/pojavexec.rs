@@ -92,8 +92,19 @@ fn metadata_path(base: &Path) -> PathBuf {
 }
 
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-fn has_elf_magic(bytes: &[u8]) -> bool {
-    bytes.len() >= 4 && bytes[..4] == *b"\x7fELF"
+fn elf_matches_arch(bytes: &[u8], arch: &str) -> bool {
+    if bytes.len() < 20 || bytes[..4] != *b"\x7fELF" {
+        return false;
+    }
+    let class = bytes[4];
+    let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+    match arch {
+        "arm64" => class == 2 && machine == 0xB7,
+        "arm32" => class == 1 && machine == 0x28,
+        "x64" => class == 2 && machine == 0x3E,
+        "x86" => class == 1 && machine == 0x03,
+        _ => false,
+    }
 }
 
 /// 启动离线兜底：旧版本只留下 `.so` 没有元数据时，按 ELF 头判定可用文件。
@@ -113,26 +124,32 @@ fn read_metadata(base: &Path) -> Option<PojavexecPackage> {
 }
 
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-fn write_metadata(base: &Path, package: &PojavexecPackage) {
+fn write_metadata(base: &Path, package: &PojavexecPackage) -> bool {
     let path = metadata_path(base);
     let Some(parent) = path.parent() else {
-        return;
+        return false;
     };
-    if let Err(error) = std::fs::create_dir_all(parent) {
-        tracing::warn!(error = %error, path = %parent.display(), "创建 POJAVEXEC 元数据目录失败");
-        return;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let bytes = match serde_json::to_vec_pretty(package) {
-        Ok(bytes) => bytes,
+    let result = (|| -> Result<(), String> {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("创建 POJAVEXEC 元数据目录失败（{}）：{e}", parent.display()))?;
+        let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
+        let bytes = serde_json::to_vec_pretty(package)
+            .map_err(|e| format!("序列化 POJAVEXEC 元数据失败：{e}"))?;
+        std::fs::write(&tmp, bytes)
+            .and_then(|_| std::fs::rename(&tmp, &path))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                format!("写入 POJAVEXEC 元数据失败：{e}")
+            })
+    })();
+    match result {
+        Ok(()) => true,
         Err(error) => {
-            tracing::warn!(error = %error, "序列化 POJAVEXEC 元数据失败");
-            return;
+            tracing::warn!(error = %error, path = %path.display());
+            // 新包已落盘但元数据写入失败时，清掉仍描述旧包的缓存，让后续启动回退到 ELF 架构校验。
+            let _ = std::fs::remove_file(&path);
+            false
         }
-    };
-    if let Err(error) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &path)) {
-        let _ = std::fs::remove_file(&tmp);
-        tracing::warn!(error = %error, path = %path.display(), "写入 POJAVEXEC 元数据失败");
     }
 }
 
@@ -232,7 +249,12 @@ async fn local_installed(base: &Path) -> Option<Installed> {
     if !meta.is_file() || meta.len() == 0 {
         return None;
     }
+    let arch = crate::services::renderers::target_arch()?;
     if let Some(package) = read_metadata(base) {
+        if package.abi != arch {
+            tracing::warn!(abi = %package.abi, arch, "本地 POJAVEXEC 元数据架构不匹配，尝试重新获取清单");
+            return None;
+        }
         let Some(file) = package.files.iter().find(|f| f.name == LIB_NAME) else {
             return None;
         };
@@ -247,8 +269,8 @@ async fn local_installed(base: &Path) -> Option<Installed> {
         return Some(installed(&package, path));
     }
     let bytes = tokio::fs::read(&dest).await.ok()?;
-    if !has_elf_magic(&bytes) {
-        tracing::warn!(path = %dest.display(), "本地 POJAVEXEC 不是有效 ELF，尝试重新获取清单");
+    if !elf_matches_arch(&bytes, arch) {
+        tracing::warn!(path = %dest.display(), arch, "本地 POJAVEXEC 不是当前架构的有效 ELF，尝试重新获取清单");
         return None;
     }
     let path = std::path::absolute(&dest).unwrap_or(dest);
@@ -305,19 +327,22 @@ pub async fn status(client: &reqwest::Client) -> Status {
                 license: None,
             };
         }
+        let arch = crate::services::renderers::target_arch();
         let mut version = None;
         let mut license = None;
         if let Some(package) = read_metadata(&base) {
-            if let Some(file) = package.files.iter().find(|f| f.name == LIB_NAME) {
-                if file_matches(&path, file).await {
-                    version = Some(package.version.clone());
-                    license = Some(package.license.clone());
+            if arch == Some(package.abi.as_str()) {
+                if let Some(file) = package.files.iter().find(|f| f.name == LIB_NAME) {
+                    if file_matches(&path, file).await {
+                        version = Some(package.version.clone());
+                        license = Some(package.license.clone());
+                    }
                 }
             }
         }
         if version.is_none() {
             if let Ok(packages) = fetch_packages(client).await {
-                if let Some(arch) = crate::services::renderers::target_arch() {
+                if let Some(arch) = arch {
                     if let Some(package) = packages.iter().find(|p| p.abi == arch) {
                         if let Some(file) = package.files.iter().find(|f| f.name == LIB_NAME) {
                             if file_matches(&path, file).await {
@@ -374,7 +399,7 @@ async fn ensure_package(
 
     let dest = dest_path(base);
     if file_matches(&dest, file).await {
-        write_metadata(base, package);
+        let _ = write_metadata(base, package);
         let path = std::path::absolute(&dest).unwrap_or(dest);
         return Ok(installed(package, path));
     }
@@ -423,7 +448,7 @@ async fn ensure_package(
         ));
     }
     let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-    write_metadata(base, package);
+    let _ = write_metadata(base, package);
 
     let path = std::path::absolute(&dest).unwrap_or(dest);
     Ok(installed(package, path))
@@ -504,17 +529,26 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_elf_header() {
-        assert!(has_elf_magic(b"\x7fELF\x02\x01"));
-        assert!(!has_elf_magic(b"\x7fEL"));
-        assert!(!has_elf_magic(b"not elf"));
+    fn elf_header_matches_arch() {
+        let mut elf = vec![0u8; 20];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[18..20].copy_from_slice(&0xB7u16.to_le_bytes());
+        assert!(elf_matches_arch(&elf, "arm64"));
+        assert!(!elf_matches_arch(&elf, "x64"));
+        assert!(!elf_matches_arch(&elf, "arm32"));
+        let mut x64 = elf.clone();
+        x64[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+        assert!(elf_matches_arch(&x64, "x64"));
+        assert!(!elf_matches_arch(b"\x7fEL", "x64"));
+        assert!(!elf_matches_arch(b"not elf at all, 20 bytes", "x64"));
     }
 
     #[test]
     fn metadata_roundtrip() {
         let dir = std::env::temp_dir().join(format!("qomicex-poja-meta-{}", uuid::Uuid::new_v4()));
         let package = parse_manifest(SAMPLE).expect("样例清单应可解析").remove(0);
-        write_metadata(&dir, &package);
+        assert!(write_metadata(&dir, &package));
         assert_eq!(read_metadata(&dir), Some(package));
         let _ = std::fs::remove_dir_all(&dir);
     }

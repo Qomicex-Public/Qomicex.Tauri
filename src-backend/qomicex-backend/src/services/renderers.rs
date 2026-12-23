@@ -411,7 +411,7 @@ fn read_renderer_metadata(dir: &Path) -> Option<RendererPackage> {
 
 fn write_renderer_metadata(dir: &Path, package: &RendererPackage) {
     let path = renderer_metadata_path(dir);
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
     let bytes = match serde_json::to_vec_pretty(package) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -455,6 +455,19 @@ fn fallback_renderer_license(id: &str) -> RendererLicense {
     }
 }
 
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let parts = |v: &str| -> Vec<u64> {
+        v.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    };
+    let (mut a, mut b) = (parts(a), parts(b));
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    a.cmp(&b)
+}
+
 fn installed_from_metadata(base: &Path, id: &str, arch: &str) -> Option<Installed> {
     let root = base.join("renderers").join(id);
     let mut versions: Vec<(String, PathBuf)> = std::fs::read_dir(&root)
@@ -469,7 +482,7 @@ fn installed_from_metadata(base: &Path, id: &str, arch: &str) -> Option<Installe
             Some((version, path))
         })
         .collect();
-    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    versions.sort_by(|a, b| version_cmp(&b.0, &a.0));
     for (_, version_dir) in versions {
         let dir = version_dir.join(arch);
         let Some(package) = read_renderer_metadata(&dir) else {
@@ -487,8 +500,16 @@ fn installed_from_metadata(base: &Path, id: &str, arch: &str) -> Option<Installe
     None
 }
 
+fn renderer_main_lib(id: &str) -> Option<&'static str> {
+    match id {
+        DEFAULT_RENDERER => Some("libng_gl4es.so"),
+        _ => None,
+    }
+}
+
 /// 兼容旧版本安装目录（没有元数据文件）的离线启动兜底。
 fn installed_from_scan(base: &Path, id: &str, arch: &str) -> Option<Installed> {
+    let main_lib = renderer_main_lib(id)?;
     let root = base.join("renderers").join(id);
     let mut versions: Vec<(String, PathBuf)> = std::fs::read_dir(&root)
         .ok()?
@@ -502,40 +523,26 @@ fn installed_from_scan(base: &Path, id: &str, arch: &str) -> Option<Installed> {
             Some((version, path))
         })
         .collect();
-    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    versions.sort_by(|a, b| version_cmp(&b.0, &a.0));
     for (version, version_dir) in versions {
         let dir = version_dir.join(arch);
         if renderer_metadata_path(&dir).exists() {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let lib_path = dir.join(main_lib);
+        let Ok(meta) = std::fs::metadata(&lib_path) else {
             continue;
         };
-        let mut libs: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.is_file()
-                    && path.extension().and_then(|ext| ext.to_str()) == Some("so")
-                    && std::fs::metadata(path)
-                        .map(|meta| meta.len() > 0)
-                        .unwrap_or(false)
-            })
-            .collect();
-        libs.sort();
-        let Some(lib_path) = libs.into_iter().next() else {
+        if !meta.is_file() || meta.len() == 0 {
             continue;
-        };
-        let Some(name) = lib_path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let size = std::fs::metadata(&lib_path).map(|meta| meta.len()).ok()?;
+        }
+        let size = meta.len();
         let package = RendererPackage {
             renderer: id.to_string(),
             version,
             abi: arch.to_string(),
             files: vec![RendererFile {
-                name: name.to_string(),
+                name: main_lib.to_string(),
                 url: String::new(),
                 sha1: String::new(),
                 size,
@@ -545,7 +552,7 @@ fn installed_from_scan(base: &Path, id: &str, arch: &str) -> Option<Installed> {
             plugin: false,
         };
         let absolute = std::path::absolute(&dir).unwrap_or(dir);
-        return Some(installed(&package, absolute, name));
+        return Some(installed(&package, absolute, main_lib));
     }
     None
 }
@@ -906,6 +913,35 @@ mod tests {
         assert!(err.contains("aaaa"), "错误应包含期望值: {err}");
         assert!(err.contains("bbbb"), "错误应包含实际值: {err}");
         assert!(verify_sha1("lib.so", "ABCD", "abcd").is_ok());
+    }
+
+    #[test]
+    fn versions_sort_numerically() {
+        assert_eq!(version_cmp("0.10.0", "0.9.0"), std::cmp::Ordering::Greater);
+        let mut versions = vec!["0.9.0", "0.10.0", "0.4.5"];
+        versions.sort_by(|a, b| version_cmp(b, a));
+        assert_eq!(versions, vec!["0.10.0", "0.9.0", "0.4.5"]);
+    }
+
+    #[test]
+    fn old_install_scan_requires_known_main_lib() {
+        let base = std::env::temp_dir().join(format!("qmx-renderer-scan-{}", uuid::Uuid::new_v4()));
+        let dir = base
+            .join("renderers")
+            .join("ng-gl4es")
+            .join("0.4.5")
+            .join("arm64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("libother.so"), b"x").unwrap();
+        assert!(installed_from_scan(&base, "ng-gl4es", "arm64").is_none());
+        std::fs::write(dir.join("libng_gl4es.so"), b"lib").unwrap();
+        let hit = installed_from_scan(&base, "ng-gl4es", "arm64").expect("应识别主库");
+        assert_eq!(
+            hit.lib_path.file_name().and_then(|n| n.to_str()),
+            Some("libng_gl4es.so")
+        );
+        assert!(installed_from_scan(&base, "unknown-renderer", "arm64").is_none());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(not(target_os = "android"))]
