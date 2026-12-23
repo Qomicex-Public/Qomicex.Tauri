@@ -79,7 +79,11 @@ export function CrashAnalysisDialog({ open, instanceId, title, message, detail, 
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-sm">
-      <div className="glass-surface flex w-full max-w-2xl flex-col rounded-xl border bg-card shadow-2xl max-h-[85vh]">
+      {/* 透明度跟随对话框设置而非卡片材质，与通用 Dialog 一致 */}
+      <div
+        className="glass-surface flex w-full max-w-2xl flex-col rounded-xl border bg-card shadow-2xl max-h-[85vh]"
+        style={{ backgroundColor: 'hsl(var(--card) / var(--dialog-opacity, 0.75))' }}
+      >
         <div className="flex items-center justify-between border-b px-5 py-4">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-destructive/10">

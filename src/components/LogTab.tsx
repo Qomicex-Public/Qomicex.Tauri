@@ -240,7 +240,7 @@ export default function LogTab() {
                   <div
                     onContextMenu={(e) => handleContextMenu(e, entry)}
                     onClick={() => openPreview(entry)}
-                    className="glass-surface flex items-center gap-3 rounded-lg border px-4 py-3 transition-colors cursor-pointer hover:border-muted-foreground/30 border-border bg-card"
+                    className="glass-surface flex items-center gap-3 rounded-lg border px-4 py-3 transition-colors cursor-pointer hover:!border-muted-foreground/30 border-border bg-card"
                   >
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                       <FileText className="h-4 w-4" />

@@ -192,7 +192,7 @@ function DependenciesCard({ resourceId, source, versions, gameVersion, loader, f
               <Link
                 key={d.projectId}
                 to={`/resource-center/${encodeURIComponent(d.projectId)}?source=${dSource}&category=mod${depFrom}`}
-                className="glass-surface anim-row flex items-center gap-2.5 rounded-lg border border-border/60 bg-card px-3 py-2 text-xs hover:shadow-sm"
+                className="glass-surface anim-row flex items-center gap-2.5 rounded-lg border border-border/60 bg-card px-3 py-2 text-xs transition-colors hover:!bg-accent/30"
               >
                 {d.iconUrl ? (
                   <img src={d.iconUrl} alt="" className="h-6 w-6 rounded object-cover" loading="lazy" />
@@ -1156,7 +1156,7 @@ export default function ResourceDetailPage() {
                       ) : (
                         <>
                         {displayedVersions.map((version) => (
-                          <div key={version.id} className="glass-surface anim-row rounded-xl border border-border/60 bg-card p-3 hover:shadow-sm">
+                          <div key={version.id} className="glass-surface anim-row rounded-xl border border-border/60 bg-card p-3 transition-colors hover:!bg-accent/30">
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0 flex-1 space-y-2">
                                 <div>

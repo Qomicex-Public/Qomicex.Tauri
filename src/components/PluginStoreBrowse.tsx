@@ -267,7 +267,7 @@ export default function PluginStoreBrowse() {
                     <div
                       key={item.slug}
                       data-key={item.slug}
-                      className="glass-surface flex cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 transition-colors hover:border-primary/40"
+                      className="glass-surface flex cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 transition-colors hover:!border-primary/40"
                       onClick={() => void openDetail(item)}
                     >
                       <div className="flex items-start gap-3">

@@ -258,10 +258,12 @@ export default function Layout() {
         </>
       )}
       <div className="relative z-10 flex flex-1 min-w-0">
-        {/* 侧边栏列与内容区共用同一层压暗遮罩，否则胶囊四周的壁纸比内容区更亮 */}
+        {/* 侧边栏列与内容区共用同一层压暗遮罩，否则胶囊四周的壁纸比内容区更亮；遮罩不拦截侧边栏点击 */}
         <div className="relative flex shrink-0">
-          <div className="absolute inset-0 bg-background/50" style={{ backdropFilter: blur > 0 ? `blur(${blur}px)` : 'none' }} />
-          <Sidebar />
+          <div className="pointer-events-none absolute inset-0 bg-background/50" style={{ backdropFilter: blur > 0 ? `blur(${blur}px)` : 'none' }} />
+          <div className="relative z-10 flex">
+            <Sidebar />
+          </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col min-w-0">
           {!isLinux && !isMacos && <TitleBar />}

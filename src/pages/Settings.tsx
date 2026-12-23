@@ -2305,7 +2305,7 @@ export default function Settings() {
                         <div
                           key={i}
                           data-key={j.path}
-                          className="glass-surface flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 transition-colors hover:border-muted-foreground/30"
+                          className="glass-surface flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 transition-colors hover:!border-muted-foreground/30"
                         >
                           <div className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', j.state === 'Valid' ? 'bg-green-500/10 text-green-600' : 'bg-destructive/15 text-destructive')}>
                             <FontAwesomeIcon icon={faJava} className="h-5 w-5" />
