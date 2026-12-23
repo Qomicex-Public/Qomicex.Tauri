@@ -500,16 +500,17 @@ fn installed_from_metadata(base: &Path, id: &str, arch: &str) -> Option<Installe
     None
 }
 
-fn renderer_main_lib(id: &str) -> Option<&'static str> {
+fn renderer_required_libs(id: &str) -> Option<&'static [&'static str]> {
     match id {
-        DEFAULT_RENDERER => Some("libng_gl4es.so"),
+        DEFAULT_RENDERER => Some(&["libng_gl4es.so", "libshaderconv.so"]),
         _ => None,
     }
 }
 
 /// 兼容旧版本安装目录（没有元数据文件）的离线启动兜底。
 fn installed_from_scan(base: &Path, id: &str, arch: &str) -> Option<Installed> {
-    let main_lib = renderer_main_lib(id)?;
+    let required = renderer_required_libs(id)?;
+    let main_lib = required[0];
     let root = base.join("renderers").join(id);
     let mut versions: Vec<(String, PathBuf)> = std::fs::read_dir(&root)
         .ok()?
@@ -530,23 +531,35 @@ fn installed_from_scan(base: &Path, id: &str, arch: &str) -> Option<Installed> {
             continue;
         }
         let lib_path = dir.join(main_lib);
-        let Ok(meta) = std::fs::metadata(&lib_path) else {
-            continue;
-        };
-        if !meta.is_file() || meta.len() == 0 {
+        let mut sizes = Vec::with_capacity(required.len());
+        let mut complete = true;
+        for name in required {
+            match std::fs::metadata(dir.join(name)) {
+                Ok(meta) if meta.is_file() && meta.len() > 0 => sizes.push(meta.len()),
+                _ => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if !complete {
             continue;
         }
-        let size = meta.len();
+        let files = required
+            .iter()
+            .zip(sizes)
+            .map(|(name, size)| RendererFile {
+                name: (*name).to_string(),
+                url: String::new(),
+                sha1: String::new(),
+                size,
+            })
+            .collect();
         let package = RendererPackage {
             renderer: id.to_string(),
             version,
             abi: arch.to_string(),
-            files: vec![RendererFile {
-                name: main_lib.to_string(),
-                url: String::new(),
-                sha1: String::new(),
-                size,
-            }],
+            files,
             env: BTreeMap::new(),
             license: fallback_renderer_license(id),
             plugin: false,
@@ -935,6 +948,11 @@ mod tests {
         std::fs::write(dir.join("libother.so"), b"x").unwrap();
         assert!(installed_from_scan(&base, "ng-gl4es", "arm64").is_none());
         std::fs::write(dir.join("libng_gl4es.so"), b"lib").unwrap();
+        assert!(
+            installed_from_scan(&base, "ng-gl4es", "arm64").is_none(),
+            "缺少必需辅助库时不应视为完整安装"
+        );
+        std::fs::write(dir.join("libshaderconv.so"), b"conv").unwrap();
         let hit = installed_from_scan(&base, "ng-gl4es", "arm64").expect("应识别主库");
         assert_eq!(
             hit.lib_path.file_name().and_then(|n| n.to_str()),
@@ -1116,6 +1134,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let lib = dir.join("libng_gl4es.so");
         std::fs::write(&lib, b"lib").unwrap();
+        std::fs::write(dir.join("libshaderconv.so"), b"conv").unwrap();
         let installed =
             installed_local(&base, DEFAULT_RENDERER, "arm64").expect("应识别无元数据的旧安装");
         assert_eq!(installed.lib_path, lib);

@@ -97,6 +97,14 @@ fn elf_matches_arch(bytes: &[u8], arch: &str) -> bool {
         return false;
     }
     let class = bytes[4];
+    let header_len = match class {
+        1 => 52,
+        2 => 64,
+        _ => return false,
+    };
+    if bytes.len() < header_len {
+        return false;
+    }
     let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
     match arch {
         "arm64" => class == 2 && machine == 0xB7,
@@ -530,13 +538,17 @@ mod tests {
 
     #[test]
     fn elf_header_matches_arch() {
-        let mut elf = vec![0u8; 20];
+        let mut elf = vec![0u8; 64];
         elf[..4].copy_from_slice(b"\x7fELF");
         elf[4] = 2;
         elf[18..20].copy_from_slice(&0xB7u16.to_le_bytes());
         assert!(elf_matches_arch(&elf, "arm64"));
         assert!(!elf_matches_arch(&elf, "x64"));
         assert!(!elf_matches_arch(&elf, "arm32"));
+        assert!(
+            !elf_matches_arch(&elf[..20], "arm64"),
+            "截断的 ELF 头应被拒绝"
+        );
         let mut x64 = elf.clone();
         x64[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
         assert!(elf_matches_arch(&x64, "x64"));
