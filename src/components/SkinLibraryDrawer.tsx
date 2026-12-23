@@ -78,6 +78,8 @@ interface Props {
   mcCapes: McCape[]
   capeImages: Map<string, string>
   capeBusy: boolean
+  capeError: boolean
+  onCapeTabOpen: () => void
   onCapeToggle: (cape: McCape) => void
 }
 
@@ -102,6 +104,8 @@ export function SkinLibraryDrawer({
   mcCapes,
   capeImages,
   capeBusy,
+  capeError,
+  onCapeTabOpen,
   onCapeToggle,
 }: Props) {
   const { t, lang } = useI18n()
@@ -149,6 +153,8 @@ export function SkinLibraryDrawer({
   selectionRef.current = selection
   // 玩家查询也带版本号，切走标签后旧结果不再覆盖选择。
   const playerQueryVersion = useRef(0)
+  const onCapeTabOpenRef = useRef(onCapeTabOpen)
+  onCapeTabOpenRef.current = onCapeTabOpen
 
   const [playerQuery, setPlayerQuery] = useState('')
   const [playerLoading, setPlayerLoading] = useState(false)
@@ -218,6 +224,10 @@ export function SkinLibraryDrawer({
       cancelled = true
     }
   }, [open])
+
+  useEffect(() => {
+    if (open && tab === 'cape') onCapeTabOpenRef.current()
+  }, [open, tab])
 
   useEffect(() => {
     if (!open || tab !== 'online') return
@@ -803,11 +813,14 @@ export function SkinLibraryDrawer({
 
         <TabContent activeTab={tab} tabId="cape">
           <div className="space-y-3">
+            {capeError && <ErrorBanner text={t('dialogs.skinLibrary.loadFailed')} />}
             {mcCapes.length === 0 ? (
-              <EmptyState
-                icon={<Shirt className="h-5 w-5" />}
-                text={capeBusy ? t('common.loading') : t('dialogs.cape.noCapes')}
-              />
+              capeError ? null : (
+                <EmptyState
+                  icon={<Shirt className="h-5 w-5" />}
+                  text={capeBusy ? t('common.loading') : t('dialogs.cape.noCapes')}
+                />
+              )
             ) : (
               <div ref={capeListRef} data-cape-grid className="grid grid-cols-3 gap-3">
                 {mcCapes.map((c) => {

@@ -40,6 +40,7 @@ export default function AccountDetail() {
   const [mcCapes, setMcCapes] = useState<McCape[]>([])
   const [capeImages, setCapeImages] = useState<Map<string, string>>(new Map())
   const [capeBusy, setCapeBusy] = useState(false)
+  const [capeError, setCapeError] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [skinVersion, setSkinVersion] = useState(0)
   const [pendingFile, setPendingFile] = useState<File | null>(null)
@@ -83,6 +84,7 @@ export default function AccountDetail() {
   async function loadMcCapes() {
     if (!uuid || account?.loginMethod !== 'Microsoft') return
     setCapeBusy(true)
+    setCapeError(false)
     try {
       const capes = await getMcCapes(uuid)
       setMcCapes(capes)
@@ -93,22 +95,21 @@ export default function AccountDetail() {
       for (const url of capeImagesRef.current.values()) URL.revokeObjectURL(url)
       capeImagesRef.current = next
       setCapeImages(next)
-    } catch (e) {
-      if (isMicrosoftAuthError(e)) setShowMicrosoftReauth(true)
-      setMcCapes([])
+    } catch {
+      // 后台刷新失败保留上次成功的披风与预览，不用空列表覆盖；认证提示只在显式操作失败时弹
+      setCapeError(true)
     } finally {
       setCapeBusy(false)
     }
   }
 
   useEffect(() => {
+    // 切换账户时清掉上一账户的披风快照；同一账户刷新失败才保留
+    setMcCapes([])
+    setCapeImages(new Map())
+    setCapeError(false)
     loadMcCapes()
   }, [uuid, account?.loginMethod])
-
-  // 打开皮肤库抽屉时刷新披风列表（披风页签在抽屉内）
-  useEffect(() => {
-    if (libraryOpen) loadMcCapes()
-  }, [libraryOpen])
 
   // 卸载时释放披风 blob URL
   useEffect(() => () => {
@@ -381,6 +382,8 @@ export default function AccountDetail() {
         mcCapes={mcCapes}
         capeImages={capeImages}
         capeBusy={capeBusy}
+        capeError={capeError}
+        onCapeTabOpen={() => { void loadMcCapes() }}
         onCapeToggle={handleCapeToggle}
       />
       <MicrosoftReauthDialog
