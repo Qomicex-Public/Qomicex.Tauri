@@ -38,6 +38,25 @@ fn pack_target(pack: &Path) -> PathBuf {
     pack.with_extension("")
 }
 
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn unpack_temp_path(target: &Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "unpack".to_string());
+    target.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()))
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn is_valid_jar(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    zip::ZipArchive::new(file)
+        .map(|archive| archive.len() > 0)
+        .unwrap_or(false)
+}
+
 /// 在 ELF 的 `.symtab` 中查找符号值（相对加载基址的虚拟地址）。
 pub(crate) fn find_symbol_value(elf: &[u8], name: &str) -> Option<u64> {
     if elf.len() < 52 || &elf[..4] != b"\x7fELF" {
@@ -157,6 +176,7 @@ mod android {
     use std::sync::Mutex;
 
     static UNPACK_LOCK: Mutex<()> = Mutex::new(());
+    static FAILED_PACKS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     struct Pack200Main {
         function: extern "C" fn(c_int, *mut *mut c_char) -> c_int,
@@ -190,30 +210,41 @@ mod android {
             return 0;
         }
         let name = unsafe { CStr::from_ptr(info.dlpi_name) }.to_string_lossy();
-        if name == state.0 || name.ends_with("/unpack200") {
+        if name == state.0 {
             state.1 = info.dlpi_addr as usize;
             return 1;
         }
         0
     }
 
+    fn publish_unpacked(temp: &Path, target: &Path) -> Result<(), String> {
+        if std::fs::rename(temp, target).is_ok() {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(target);
+        std::fs::rename(temp, target)
+            .map_err(|error| format!("发布 {} 失败：{error}", target.display()))
+    }
+
     impl Pack200Main {
         fn load(binary: &Path) -> Result<Self, String> {
-            let bytes = std::fs::read(binary)
-                .map_err(|error| format!("读取 {} 失败：{error}", binary.display()))?;
+            let canonical = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+            let bytes = std::fs::read(&canonical)
+                .map_err(|error| format!("读取 {} 失败：{error}", canonical.display()))?;
             let symbol = find_symbol_value(&bytes, "main")
-                .ok_or_else(|| format!("{} 中找不到 main 符号", binary.display()))?;
-            let path = CString::new(binary.to_string_lossy().as_bytes())
+                .ok_or_else(|| format!("{} 中找不到 main 符号", canonical.display()))?;
+            let path_text = canonical.to_string_lossy().into_owned();
+            let path = CString::new(path_text.as_bytes())
                 .map_err(|error| format!("unpack200 路径非法：{error}"))?;
             let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
             if handle.is_null() {
                 return Err(format!(
                     "dlopen {} 失败：{}",
-                    binary.display(),
+                    canonical.display(),
                     last_dl_error()
                 ));
             }
-            let mut state = (binary.to_string_lossy().into_owned(), 0usize);
+            let mut state = (path_text, 0usize);
             unsafe {
                 libc::dl_iterate_phdr(
                     Some(find_base_callback),
@@ -221,7 +252,7 @@ mod android {
                 );
             }
             if state.1 == 0 {
-                return Err(format!("找不到已加载的 {}", binary.display()));
+                return Err(format!("找不到已加载的 {}", canonical.display()));
             }
             let address = state.1.wrapping_add(symbol as usize);
             let function: extern "C" fn(c_int, *mut *mut c_char) -> c_int =
@@ -232,13 +263,12 @@ mod android {
             })
         }
 
-        fn unpack(&self, pack: &Path, target: &Path) -> Result<i32, String> {
+        fn unpack(&self, pack: &Path, out: &Path) -> Result<i32, String> {
             let args = [
                 CString::new("unpack200").map_err(|error| error.to_string())?,
-                CString::new("-r").map_err(|error| error.to_string())?,
                 CString::new(pack.to_string_lossy().as_bytes())
                     .map_err(|error| error.to_string())?,
-                CString::new(target.to_string_lossy().as_bytes())
+                CString::new(out.to_string_lossy().as_bytes())
                     .map_err(|error| error.to_string())?,
             ];
             let mut pointers: Vec<*mut c_char> =
@@ -250,65 +280,95 @@ mod android {
         }
     }
 
-    pub(crate) fn unpack_jre_pack200(java_home: &Path) {
+    pub(crate) fn unpack_jre_pack200(java_home: &Path) -> Result<(), String> {
         let _guard = UNPACK_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let mut packs = Vec::new();
         collect_pack_files(&java_home.join("lib"), 0, &mut packs);
         if packs.is_empty() {
-            return;
+            return Ok(());
         }
         packs.sort();
         let binary = java_home.join("bin").join("unpack200");
         let mut unpacker: Option<Pack200Main> = None;
         let mut unpacked = 0usize;
+        let mut first_error: Option<String> = None;
         for pack in packs {
             let target = pack_target(&pack);
-            let target_ready = std::fs::metadata(&target)
-                .map(|meta| meta.is_file() && meta.len() > 0)
-                .unwrap_or(false);
-            if target_ready {
+            if is_valid_jar(&target) {
                 let _ = std::fs::remove_file(&pack);
+                continue;
+            }
+            let already_failed = {
+                let failed = FAILED_PACKS
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                failed.contains(&pack)
+            };
+            if already_failed {
+                first_error.get_or_insert_with(|| format!("{} 此前解包失败", pack.display()));
                 continue;
             }
             if unpacker.is_none() {
                 match Pack200Main::load(&binary) {
                     Ok(value) => unpacker = Some(value),
                     Err(error) => {
-                        tracing::warn!(error = %error, "无法解包 JRE Pack200 文件");
-                        return;
+                        tracing::warn!(error = %error, "无法加载 JRE unpack200");
+                        return Err(error);
                     }
                 }
             }
             let Some(loader) = unpacker.as_ref() else {
-                return;
+                return Err("JRE unpack200 未就绪".to_string());
             };
-            match loader.unpack(&pack, &target) {
-                Ok(0) if target.is_file() => {
-                    unpacked += 1;
+            let temp = unpack_temp_path(&target);
+            let result = match loader.unpack(&pack, &temp) {
+                Ok(0) if is_valid_jar(&temp) => publish_unpacked(&temp, &target),
+                Ok(code) => Err(format!("unpack200 返回 {code}")),
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => {
                     let _ = std::fs::remove_file(&pack);
-                }
-                Ok(code) => {
-                    tracing::warn!(pack = %pack.display(), code, "unpack200 返回失败");
+                    unpacked += 1;
                 }
                 Err(error) => {
-                    tracing::warn!(pack = %pack.display(), error = %error, "unpack200 调用失败");
+                    let _ = std::fs::remove_file(&temp);
+                    {
+                        let mut failed = FAILED_PACKS
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if !failed.contains(&pack) {
+                            failed.push(pack.clone());
+                        }
+                    }
+                    tracing::warn!(pack = %pack.display(), error = %error, "解包 JRE Pack200 失败");
+                    first_error.get_or_insert_with(|| format!("{}：{error}", pack.display()));
                 }
             }
         }
         if unpacked > 0 {
             tracing::info!(unpacked, java_home = %java_home.display(), "已解包 JRE 8 Pack200 归档");
         }
+        match first_error {
+            Some(error) => Err(format!("JRE Pack200 解包未完成：{error}")),
+            None => Ok(()),
+        }
     }
 }
 
 /// 安装或启动前补齐 JRE 8 布局并解包 `.pack`（Android 生效）。
-pub(crate) fn prepare_jre_pack200(java_home: &Path) {
+pub(crate) fn prepare_jre_pack200(java_home: &Path) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    android::unpack_jre_pack200(java_home);
+    {
+        android::unpack_jre_pack200(java_home)
+    }
     #[cfg(not(target_os = "android"))]
-    let _ = java_home;
+    {
+        let _ = java_home;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -382,6 +442,34 @@ mod tests {
             pack_target(Path::new("/jre/lib/rt.jar.pack")),
             PathBuf::from("/jre/lib/rt.jar")
         );
+    }
+
+    #[test]
+    fn validates_jar_and_temp_path() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("qmx-jar-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let bad = root.join("bad.jar");
+        std::fs::write(&bad, b"not a zip").unwrap();
+        assert!(!is_valid_jar(&bad));
+        let good = root.join("rt.jar");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&good).unwrap());
+        zip.start_file(
+            "java/lang/Object.class",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"class").unwrap();
+        zip.finish().unwrap();
+        assert!(is_valid_jar(&good));
+        let temp = unpack_temp_path(&good);
+        assert_eq!(temp.parent(), good.parent());
+        assert!(temp
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(".tmp"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

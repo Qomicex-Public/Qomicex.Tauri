@@ -2610,14 +2610,14 @@ pub(crate) async fn resolve_java_path(
     user_java_path: &Option<String>,
 ) -> Result<String, String> {
     if let Some(path) = user_java_path.as_ref().filter(|p| !p.is_empty()) {
-        java::prepare_android_jre(path);
+        java::prepare_android_jre(path).await?;
         return Ok(path.clone());
     }
     let required_java = required_java_version(game_dir, name);
     let loader_lower = instance_loader(game_dir, name).unwrap_or_default();
     let effective_required = apply_loader_java_requirement(&loader_lower, name, required_java);
     if let Some(path) = java::default_java_path_for(core, effective_required) {
-        java::prepare_android_jre(&path);
+        java::prepare_android_jre(&path).await?;
         return Ok(path);
     }
     // 候选集必须和 `/java/list`（手动选择器）一致：启动前自动下载的 Java 经
@@ -2627,7 +2627,7 @@ pub(crate) async fn resolve_java_path(
     let picked = java::select_java_runtime(candidates, effective_required)
         .map(|java| java.path)
         .ok_or_else(|| java::java_runtime_missing_message(effective_required))?;
-    java::prepare_android_jre(&picked);
+    java::prepare_android_jre(&picked).await?;
     Ok(picked)
 }
 
