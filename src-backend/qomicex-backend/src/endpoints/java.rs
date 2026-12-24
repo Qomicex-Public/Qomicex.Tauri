@@ -567,7 +567,16 @@ impl JavaRuntimeStore {
             if java_home.as_os_str().is_empty() {
                 continue;
             }
-            normalize_android_jre_layout(java_home);
+            let home = java_home.to_path_buf();
+            match tokio::task::spawn_blocking(move || normalize_android_jre_layout(&home)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(path = %java_home.display(), error = %error, "JRE 准备失败");
+                }
+                Err(error) => {
+                    tracing::warn!(path = %java_home.display(), error = %error, "JRE 准备任务失败");
+                }
+            }
             let options = JavaSearchOptions {
                 mode: JavaSearchMode::Custom,
                 custom_root_path: Some(java_home.to_string_lossy().into_owned()),
@@ -926,7 +935,10 @@ impl JavaDownloadService {
         for (archive_path, file_name) in &archives {
             extract_archive(archive_path, &PathBuf::from(&target_dir), file_name)?;
         }
-        normalize_android_jre_layout(&PathBuf::from(&target_dir));
+        let prepare_dir = PathBuf::from(&target_dir);
+        tokio::task::spawn_blocking(move || normalize_android_jre_layout(&prepare_dir))
+            .await
+            .map_err(|error| format!("JRE 准备任务失败：{error}"))??;
         if self.is_cancelled(task_id) {
             return Ok(TaskExit::Cancelled);
         }
@@ -2204,13 +2216,13 @@ fn resolve_pkg_symlink_chain(root: &Path, relative: &Path) -> Result<PathBuf, St
 /// Qomicex.Libraries 分发的 Android JRE 8（FCL 构建）把原生库放在
 /// `lib/<abi>/{jli,server}`，平台层按 JDK 17 布局查找 `lib/libjli.so`、
 /// `lib/server/libjvm.so`。两种布局都接受，缺失目标时补齐。
-fn normalize_android_jre_layout(dir: &Path) {
+fn normalize_android_jre_layout(dir: &Path) -> Result<(), String> {
     if !cfg!(any(target_os = "android", test)) {
-        return;
+        return Ok(());
     }
     let lib = dir.join("lib");
     let Ok(entries) = std::fs::read_dir(&lib) else {
-        return;
+        return Ok(());
     };
     for entry in entries.flatten() {
         let abi = entry.path();
@@ -2254,6 +2266,28 @@ fn normalize_android_jre_layout(dir: &Path) {
                 publish_file(&path, &target);
             }
         }
+    }
+    crate::services::android_pack200::prepare_jre_pack200(dir)
+}
+
+/// 启动前补齐 Android JRE 布局与 JRE 8 的 `.pack` 解包（桌面无操作）。
+pub(crate) async fn prepare_android_jre(java_path: &str) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let path = java_path.to_string();
+        tokio::task::spawn_blocking(move || {
+            let Some(home) = Path::new(&path).parent().and_then(Path::parent) else {
+                return Ok(());
+            };
+            normalize_android_jre_layout(home)
+        })
+        .await
+        .map_err(|error| format!("JRE 准备任务失败：{error}"))?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = java_path;
+        Ok(())
     }
 }
 
@@ -2588,7 +2622,7 @@ mod tests {
         std::fs::write(abi.join("server/libjvm.so"), b"jvm").unwrap();
         std::fs::write(abi.join("libjava.so"), b"java").unwrap();
         std::fs::write(abi.join("jvm.cfg"), b"-server KNOWN").unwrap();
-        normalize_android_jre_layout(&root);
+        normalize_android_jre_layout(&root).unwrap();
         assert_eq!(std::fs::read(lib.join("libjli.so")).unwrap(), b"jli");
         assert_eq!(std::fs::read(lib.join("server/libjvm.so")).unwrap(), b"jvm");
         assert_eq!(std::fs::read(lib.join("libjava.so")).unwrap(), b"java");
@@ -2614,7 +2648,7 @@ mod tests {
         std::fs::write(abi.join("jli/libjli.so"), b"jli").unwrap();
         std::fs::write(abi.join("server/libjvm.so"), b"jvm").unwrap();
         std::fs::write(home.join("bin/java"), b"#!/bin/sh\n").unwrap();
-        normalize_android_jre_layout(&home);
+        normalize_android_jre_layout(&home).unwrap();
         assert!(lib.join("libjli.so").is_file());
         assert!(lib.join("server/libjvm.so").is_file());
         let _ = std::fs::remove_dir_all(&root);
