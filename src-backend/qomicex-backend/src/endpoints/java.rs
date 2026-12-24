@@ -2255,10 +2255,25 @@ fn normalize_android_jre_layout(dir: &Path) {
             }
         }
     }
+    crate::services::android_pack200::prepare_jre_pack200(dir);
 }
 
 /// 复制到同目录临时文件后再发布，失败时删除临时文件，避免半成品被后续
 /// `exists()` 当作已完成目标；目标已存在时放弃发布，不覆盖已有文件。
+/// 启动前补齐 Android JRE 布局与 JRE 8 的 `.pack` 解包（桌面无操作）。
+pub(crate) fn prepare_android_jre(java_path: &str) {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(home) = Path::new(java_path).parent().and_then(Path::parent) {
+            normalize_android_jre_layout(home);
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = java_path;
+    }
+}
+
 fn publish_file(source: &Path, target: &Path) {
     let Some(file_name) = target.file_name().and_then(|n| n.to_str()) else {
         return;

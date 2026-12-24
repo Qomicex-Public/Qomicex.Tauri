@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod account;
+pub mod android_pack200;
 pub mod android_uri;
 pub mod archive;
 pub mod auto_memory;
