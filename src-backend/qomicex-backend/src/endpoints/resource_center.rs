@@ -1256,6 +1256,21 @@ async fn search_aggregate_category(
 const CN_CANDIDATE_LIMIT: usize = 20;
 const CN_CF_MAX_SEARCH: usize = 5;
 
+/// 累计前缀按上游单页上限拆成 `(page, page_size)` 取数序列（page 从 1 起）。
+///
+/// 每页 `page_size` 取 `min(fetch_size, page_limit)` 且翻页时保持不变：CurseForge
+/// 以 `index = (page - 1) * pageSize` 计算偏移，尾页改小 page_size 会让后续页错位。
+/// 尾页多取的部分由调用方按剩余条数截断。
+fn prefix_request_pages(fetch_size: i32, page_limit: i32) -> Vec<(i32, i32)> {
+    let fetch_size = fetch_size.max(0);
+    if fetch_size == 0 || page_limit <= 0 {
+        return Vec::new();
+    }
+    let step = fetch_size.min(page_limit);
+    let pages = (fetch_size - 1) / step + 1;
+    (1..=pages).map(|page| (page, step)).collect()
+}
+
 async fn search_cn_candidates(
     state: &SharedState,
     candidates: &[crate::endpoints::mcmod::CnSearchCandidate],
@@ -1320,13 +1335,7 @@ async fn search_cn_candidates(
                 // Modrinth 单次 search 的 limit 上限为 100，累计前缀超出时按页续取。
                 const MR_PAGE_LIMIT: i32 = 100;
                 let mut remaining = fetch_size;
-                let mut mr_page = 1i32;
-                while remaining > 0 {
-                    let request_size = if mr_page == 1 {
-                        remaining.min(MR_PAGE_LIMIT)
-                    } else {
-                        MR_PAGE_LIMIT
-                    };
+                for (mr_page, request_size) in prefix_request_pages(fetch_size, MR_PAGE_LIMIT) {
                     let Ok((items, t)) = search_one(
                         state,
                         "modrinth",
@@ -1353,7 +1362,6 @@ async fn search_cn_candidates(
                     if got < request_size {
                         break;
                     }
-                    mr_page += 1;
                 }
             }
         } else if source.eq_ignore_ascii_case("curseforge") {
@@ -1362,22 +1370,36 @@ async fn search_cn_candidates(
                 if term.is_empty() {
                     continue;
                 }
-                if let Ok((items, t)) = search_one(
-                    state,
-                    "curseforge",
-                    term,
-                    category,
-                    game_version,
-                    loader,
-                    sort,
-                    tags,
-                    1,
-                    fetch_size,
-                )
-                .await
-                {
-                    total = total.saturating_add(t);
-                    push_items(&mut merged, items);
+                // CurseForge 搜索 API 的 pageSize 上限是 50，累计前缀超出时按页续取。
+                const CF_PAGE_LIMIT: i32 = 50;
+                let mut remaining = fetch_size;
+                for (cf_page, request_size) in prefix_request_pages(fetch_size, CF_PAGE_LIMIT) {
+                    let Ok((items, t)) = search_one(
+                        state,
+                        "curseforge",
+                        term,
+                        category,
+                        game_version,
+                        loader,
+                        sort,
+                        tags,
+                        cf_page,
+                        request_size,
+                    )
+                    .await
+                    else {
+                        break;
+                    };
+                    if cf_page == 1 {
+                        total = total.saturating_add(t);
+                    }
+                    let got = items.len() as i32;
+                    let taken = remaining.min(got) as usize;
+                    push_items(&mut merged, items.into_iter().take(taken).collect());
+                    remaining -= taken as i32;
+                    if got < request_size {
+                        break;
+                    }
                 }
             }
         }
@@ -4430,6 +4452,18 @@ mod favorites_tests {
             let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
             assert_eq!(ids, expected_downloads, "sort={sort:?} 应保持下载量降序");
         }
+    }
+
+    /// 累计前缀按上游单页上限拆分：第 3 页起 page_size 仍恒定，CurseForge 的 index 不错位。
+    #[test]
+    fn prefix_request_pages_caps_page_size_and_keeps_stride() {
+        assert_eq!(
+            prefix_request_pages(120, 50),
+            vec![(1, 50), (2, 50), (3, 50)]
+        );
+        assert_eq!(prefix_request_pages(30, 50), vec![(1, 30)]);
+        assert_eq!(prefix_request_pages(200, 100), vec![(1, 100), (2, 100)]);
+        assert!(prefix_request_pages(0, 50).is_empty());
     }
 
     /// 中文候选的相关度查询必须用解析出的英文 slug/term，原始中文会被过滤为空。
