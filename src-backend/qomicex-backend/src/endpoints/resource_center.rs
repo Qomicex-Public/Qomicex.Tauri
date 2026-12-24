@@ -959,8 +959,9 @@ async fn search(
         total = total.saturating_add(t);
         merged.extend(items);
     }
-    // 全局排序（跨源按下载量可比）后切出请求页。
-    let window = aggregate_window(merged, page, page_size);
+    // 全局排序（按下载量或相关度，跨源可比）后切出请求页。
+    let relevance = RelevanceQuery::from_terms(std::iter::once(keyword.as_str()));
+    let window = aggregate_window(merged, page, page_size, sort.as_deref(), &relevance);
     Ok(Json(ResourceSearchResponse {
         items: window,
         // total 收敛到实际可浏览的上限（见 aggregate_honest_total 的说明）。
@@ -991,7 +992,7 @@ const AGGREGATE_TYPES: [&str; 6] = [
 /// [`aggregate_honest_total`] 把 total 收敛到这个上限。
 const MAX_AGGREGATE_FETCH: i32 = 200;
 
-/// 聚合窗口裁剪：按 `(source,id)` 去重 → 按下载量降序 → 切出
+/// 聚合窗口裁剪：按 `(source,id)` 去重 → 全局排序 → 切出
 /// `[(page-1)×pageSize, page×pageSize)`。
 ///
 /// **为什么必须是「先全局排序再切窗口」**：各源各自取第 N 页再合并排序时，全局顺序与
@@ -999,10 +1000,15 @@ const MAX_AGGREGATE_FETCH: i32 = 200;
 /// 见 ADR-105）在第一页排序后必然被 `truncate` 掉，而第 2 页又从各源的
 /// `offset = pageSize` 开始，于是这些条目**永远无法被浏览到**，但 `total` 里却统计了
 /// 它们（CodeRabbit 在 PR #187 指出的问题）。改为累计取前缀后切窗口，分页即连续。
+///
+/// 排序：`sort=relevance` 且查询词有英文/数字字符时按 [`RelevanceQuery::rank`] 降序
+/// （同分按下载量降序）；其余情况按下载量降序，与既有行为一致。
 fn aggregate_window(
     merged: Vec<ResourceItemDto>,
     page: i32,
     page_size: i32,
+    sort: Option<&str>,
+    relevance: &RelevanceQuery,
 ) -> Vec<ResourceItemDto> {
     let mut seen: HashSet<(String, String)> = HashSet::new();
     // 同一工程可能以多种类型命中（如既是 mod 又是 datapack），按 (source,id) 去重，
@@ -1011,13 +1017,96 @@ fn aggregate_window(
         .into_iter()
         .filter(|it| seen.insert((it.source.clone(), it.id.clone())))
         .collect();
-    deduped.sort_by_key(|it| std::cmp::Reverse(it.download_count));
+    sort_aggregate_items(&mut deduped, sort, relevance);
     let offset = ((page - 1).max(0) as usize) * page_size.max(0) as usize;
     deduped
         .into_iter()
         .skip(offset)
         .take(page_size.max(0) as usize)
         .collect()
+}
+
+fn is_relevance_sort(sort: Option<&str>) -> bool {
+    sort.is_some_and(|s| s.eq_ignore_ascii_case("relevance"))
+}
+
+/// 聚合归并的全局排序。
+fn sort_aggregate_items(
+    items: &mut [ResourceItemDto],
+    sort: Option<&str>,
+    relevance: &RelevanceQuery,
+) {
+    if is_relevance_sort(sort) && !relevance.terms.is_empty() {
+        // 稳定排序：同分同下载量时保留各源原始顺序。
+        items.sort_by_cached_key(|it| std::cmp::Reverse((relevance.rank(it), it.download_count)));
+    } else {
+        items.sort_by_key(|it| std::cmp::Reverse(it.download_count));
+    }
+}
+
+/// 相关度排序的查询词（小写 ASCII 字母/数字序列）。
+///
+/// 中文关键词解析后可能得到多个英文候选词，故按词逐个评分并取最高值。
+#[derive(Default)]
+struct RelevanceQuery {
+    terms: Vec<Vec<char>>,
+}
+
+impl RelevanceQuery {
+    fn from_terms<'a>(terms: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            terms: terms
+                .into_iter()
+                .map(ascii_alnum_chars)
+                .filter(|t| !t.is_empty())
+                .collect(),
+        }
+    }
+
+    /// (标题, 标签, 简介) 的字符重叠占比（百万分比）。
+    ///
+    /// 按元组字典序比较：标题匹配优先于标签匹配，标签匹配优先于简介匹配。
+    /// 标题与文本只统计英文/数字字符（`英文名称字符重叠占比`）。
+    fn rank(&self, item: &ResourceItemDto) -> (u32, u32, u32) {
+        let mut title = 0u32;
+        let mut tags = 0u32;
+        let mut description = 0u32;
+        for term in &self.terms {
+            title = title.max(overlap_ratio(term, &item.title));
+            let tag_best = item
+                .categories
+                .iter()
+                .map(|tag| overlap_ratio(term, tag))
+                .max()
+                .unwrap_or(0);
+            tags = tags.max(tag_best);
+            description = description.max(overlap_ratio(term, &item.description));
+        }
+        (title, tags, description)
+    }
+}
+
+fn ascii_alnum_chars(s: &str) -> Vec<char> {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// 查询词字符在文本中的重叠占比（百万分比）；按多重集计数，重复字符不会重复计分。
+fn overlap_ratio(term: &[char], text: &str) -> u32 {
+    if term.is_empty() {
+        return 0;
+    }
+    let mut pool = ascii_alnum_chars(text);
+    let mut hit = 0usize;
+    for ch in term {
+        if let Some(pos) = pool.iter().position(|c| c == ch) {
+            pool.swap_remove(pos);
+            hit += 1;
+        }
+    }
+    (hit as u64 * 1_000_000 / term.len() as u64) as u32
 }
 
 /// 聚合对外报告的 `total`：把各源 total 之和收敛到**实际可浏览**的范围内。
@@ -1132,7 +1221,8 @@ async fn search_aggregate_category(
     }
     // 全局排序后切出请求页（分页连续性见 `aggregate_window` 的说明），
     // total 收敛到实际可浏览的上限（见 `aggregate_honest_total`）。
-    let window = aggregate_window(merged, page, page_size);
+    let relevance = RelevanceQuery::from_terms(std::iter::once(keyword));
+    let window = aggregate_window(merged, page, page_size, sort, &relevance);
     Ok((window, aggregate_honest_total(total)))
 }
 
@@ -1237,7 +1327,20 @@ async fn search_cn_candidates(
         }
     }
 
-    merged.sort_by_key(|it| std::cmp::Reverse(it.download_count));
+    // 中文关键词按解析出的英文候选词评分；与聚合窗口共用同一秩键。
+    let relevance = RelevanceQuery::from_terms(
+        candidates
+            .iter()
+            .flat_map(|c| {
+                [
+                    c.mr_slug.as_deref(),
+                    c.cf_slug.as_deref(),
+                    Some(c.term.as_str()),
+                ]
+            })
+            .flatten(),
+    );
+    sort_aggregate_items(&mut merged, sort, &relevance);
     merged.truncate(page_size as usize);
     let total = merged.len() as i32;
     (merged, total)
@@ -4184,10 +4287,11 @@ mod favorites_tests {
         pool.extend((0..3).map(|i| mk("technic", &format!("tc{i}"), 0)));
 
         let page_size = 10;
+        let no_relevance = RelevanceQuery::default();
         // 逐页取窗口（模拟带累计前缀的真实取数：每页用完整的 pool 当「已取前缀」）
         let mut seen: Vec<String> = Vec::new();
         for page in 1..=4 {
-            let w = aggregate_window(pool.clone(), page, page_size);
+            let w = aggregate_window(pool.clone(), page, page_size, None, &no_relevance);
             for it in &w {
                 assert!(!seen.contains(&it.id), "条目 {} 跨页重复", it.id);
                 seen.push(it.id.clone());
@@ -4201,7 +4305,7 @@ mod favorites_tests {
             );
         }
         // 第 1 页仍必须是最高下载量在前（排序语义不变）
-        let first = aggregate_window(pool, 1, page_size);
+        let first = aggregate_window(pool, 1, page_size, None, &no_relevance);
         assert_eq!(first[0].download_count, 1000);
         assert!(first.iter().all(|it| it.download_count > 0));
     }
@@ -4222,13 +4326,102 @@ mod favorites_tests {
             slug: id.to_string(),
             category: "mod".to_string(),
         };
-        assert!(aggregate_window(Vec::new(), 1, 10).is_empty());
+        let no_relevance = RelevanceQuery::default();
+        assert!(aggregate_window(Vec::new(), 1, 10, None, &no_relevance).is_empty());
         // 越界页
-        assert!(aggregate_window(vec![mk("a")], 5, 10).is_empty());
+        assert!(aggregate_window(vec![mk("a")], 5, 10, None, &no_relevance).is_empty());
         // page=0 视作第 1 页（offset 钳位），不 panic
-        assert_eq!(aggregate_window(vec![mk("a")], 0, 10).len(), 1);
+        assert_eq!(
+            aggregate_window(vec![mk("a")], 0, 10, None, &no_relevance).len(),
+            1
+        );
         // pageSize=0 → 空且不 panic
-        assert!(aggregate_window(vec![mk("a")], 1, 0).is_empty());
+        assert!(aggregate_window(vec![mk("a")], 1, 0, None, &no_relevance).is_empty());
+    }
+
+    /// 聚合相关度排序：标题 > 标签 > 简介，各层按查询词英文/数字字符重叠占比。
+    #[test]
+    fn aggregate_relevance_ranks_title_then_tags_then_description() {
+        let mk =
+            |id: &str, title: &str, tags: &[&str], desc: &str, downloads: i64| ResourceItemDto {
+                id: id.to_string(),
+                title: title.to_string(),
+                description: desc.to_string(),
+                author: String::new(),
+                icon_url: String::new(),
+                download_count: downloads,
+                source: "modrinth".to_string(),
+                categories: tags.iter().map(|t| t.to_string()).collect(),
+                project_url: String::new(),
+                slug: id.to_string(),
+                category: "mod".to_string(),
+            };
+
+        // 下载量故意倒挂：仅简介命中最高，标题命中最低。
+        // tag / desc 两条用同一标题，确保比较的是标签层与简介层的优先级。
+        let pool = vec![
+            mk(
+                "desc",
+                "Unrelated",
+                &[],
+                "A lightweight sodium replacement",
+                9000,
+            ),
+            mk("tag", "Unrelated", &["sodium"], "", 900),
+            mk("title", "Sodium Extra", &[], "", 90),
+        ];
+        let query = RelevanceQuery::from_terms(std::iter::once("sodium"));
+        let out = aggregate_window(pool.clone(), 1, 10, Some("relevance"), &query);
+        let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(ids, vec!["title", "tag", "desc"]);
+
+        // 下载量排序（缺省与显式 downloads）结果不受影响。
+        let expected_downloads = vec!["desc", "tag", "title"];
+        for sort in [None, Some("downloads")] {
+            let out = aggregate_window(pool.clone(), 1, 10, sort, &query);
+            let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+            assert_eq!(ids, expected_downloads, "sort={sort:?} 应保持下载量降序");
+        }
+    }
+
+    /// 相关度同层内按重叠占比，再按下载量；无英文关键词时回退下载量排序。
+    #[test]
+    fn aggregate_relevance_ties_break_by_downloads_and_empty_keyword_falls_back() {
+        let mk = |id: &str, title: &str, downloads: i64| ResourceItemDto {
+            id: id.to_string(),
+            title: title.to_string(),
+            description: String::new(),
+            author: String::new(),
+            icon_url: String::new(),
+            download_count: downloads,
+            source: "modrinth".to_string(),
+            categories: Vec::new(),
+            project_url: String::new(),
+            slug: id.to_string(),
+            category: "mod".to_string(),
+        };
+        let pool = vec![
+            mk("partial", "So", 5000),
+            mk("full_low", "Sodium", 10),
+            mk("full_high", "Sodium Extra", 100),
+        ];
+        let query = RelevanceQuery::from_terms(std::iter::once("sodium"));
+        let out = aggregate_window(pool.clone(), 1, 10, Some("relevance"), &query);
+        let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+        // full_* 的重叠占比都是 100%，按下载量降序；partial 占比更低排最后。
+        assert_eq!(ids, vec!["full_high", "full_low", "partial"]);
+
+        // 空关键词 / 纯中文关键词（无英文数字字符）→ 与下载量排序一致。
+        for keyword in ["", "钠"] {
+            let query = RelevanceQuery::from_terms(std::iter::once(keyword));
+            let out = aggregate_window(pool.clone(), 1, 10, Some("relevance"), &query);
+            let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+            assert_eq!(
+                ids,
+                vec!["partial", "full_high", "full_low"],
+                "keyword={keyword:?} 应回退下载量排序"
+            );
+        }
     }
 
     /// **回归护栏（详情页崩溃）**：空数组必须显式下发，不能因
@@ -4501,7 +4694,13 @@ mod favorites_tests {
             slug: "same".to_string(),
             category: cat.to_string(),
         };
-        let out = aggregate_window(vec![mk("mod", 5), mk("datapack", 9)], 1, 10);
+        let out = aggregate_window(
+            vec![mk("mod", 5), mk("datapack", 9)],
+            1,
+            10,
+            None,
+            &RelevanceQuery::default(),
+        );
         assert_eq!(out.len(), 1, "同 (source,id) 应去重");
     }
 

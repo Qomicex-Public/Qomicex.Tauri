@@ -1549,6 +1549,10 @@ data: {"type":"progress","installs":[...],"javaDownloads":[...],"resources":[...
 > 后端现在会丢弃不兼容的 loader（等价于不筛选）而不是让列表变空。可用取值见
 > `/api/resources/loaders`。
 
+> **聚合排序**：`source=all` 或 `category=aggregate` 时后端先取各源累计前缀、合并去重，
+> 再统一排序切页。`sort=relevance` 按「标题（英文/数字字符重叠占比）> 标签 > 简介」
+> 重排，同分按下载量降序；其余 `sort` 与缺省仍按下载量降序。
+
 ### GET `/api/resources/loaders?source={src}&category={c}`
 
 返回该「来源 + 资源类型」组合下**真正可用**的加载器选项（#163），供资源中心的
