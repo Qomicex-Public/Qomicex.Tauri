@@ -1109,6 +1109,24 @@ fn overlap_ratio(term: &[char], text: &str) -> u32 {
     (hit as u64 * 1_000_000 / term.len() as u64) as u32
 }
 
+/// 中文关键词解析出的英文候选对应的相关度查询。
+fn relevance_query_for_candidates(
+    candidates: &[crate::endpoints::mcmod::CnSearchCandidate],
+) -> RelevanceQuery {
+    RelevanceQuery::from_terms(
+        candidates
+            .iter()
+            .flat_map(|c| {
+                [
+                    c.mr_slug.as_deref(),
+                    c.cf_slug.as_deref(),
+                    Some(c.term.as_str()),
+                ]
+            })
+            .flatten(),
+    )
+}
+
 /// 聚合对外报告的 `total`：把各源 total 之和收敛到**实际可浏览**的范围内。
 ///
 /// 聚合每次只取 `min(page × pageSize, MAX_AGGREGATE_FETCH)` 条前缀，因此可浏览的条目
@@ -1221,13 +1239,20 @@ async fn search_aggregate_category(
     }
     // 全局排序后切出请求页（分页连续性见 `aggregate_window` 的说明），
     // total 收敛到实际可浏览的上限（见 `aggregate_honest_total`）。
-    let relevance = RelevanceQuery::from_terms(std::iter::once(keyword));
+    // 纯中文关键词解析出候选时，最终归并仍按候选的英文 slug/term 评分；否则中文字符
+    // 被过滤后查询为空，会覆盖 mod/datapack 候选分支已有的相关度顺序。
+    let relevance = if cn_candidates.is_empty() {
+        RelevanceQuery::from_terms(std::iter::once(keyword))
+    } else {
+        relevance_query_for_candidates(cn_candidates)
+    };
     let window = aggregate_window(merged, page, page_size, sort, &relevance);
     Ok((window, aggregate_honest_total(total)))
 }
 
 /// 中文关键词候选检索：Modrinth 批量取回候选 slug + 首候选搜索补充；
-/// CurseForge 对前几个候选逐个搜索；跨源/跨候选按 (source, id) 去重，按下载量排序截断。
+/// CurseForge 对前几个候选逐个搜索；跨源/跨候选按 (source, id) 去重，按累计前缀统一
+/// 排序后切出请求窗口（与 `aggregate_window` 同口径）。
 const CN_CANDIDATE_LIMIT: usize = 20;
 const CN_CF_MAX_SEARCH: usize = 5;
 
@@ -1250,8 +1275,15 @@ async fn search_cn_candidates(
         vec![src]
     };
 
+    // 先取累计前缀（`page × pageSize`，封顶 MAX_AGGREGATE_FETCH），合并去重并统一排序后
+    // 再切出请求页：否则 `total` 被压到一页以内，前端会提前判定「已显示全部」。
+    let fetch_size = (page.max(1))
+        .saturating_mul(page_size.max(1))
+        .min(MAX_AGGREGATE_FETCH);
+
     let mut merged: Vec<ResourceItemDto> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut total = 0i32;
     let mut push_items = |merged: &mut Vec<ResourceItemDto>, items: Vec<ResourceItemDto>| {
         for it in items {
             let key = (it.source.clone(), it.id.clone());
@@ -1275,6 +1307,7 @@ async fn search_cn_candidates(
                 category.unwrap_or(""),
             )
             .await;
+            total = total.saturating_add(items.len() as i32);
             push_items(&mut merged, items);
             // 首候选（含 mr slug 或非空 term）搜索补充：让主 mod 相关结果也能出现。
             let first = candidates.iter().find_map(|c| {
@@ -1284,21 +1317,43 @@ async fn search_cn_candidates(
                     .filter(|s| !s.is_empty())
             });
             if let Some(term) = first {
-                if let Ok((items, _)) = search_one(
-                    state,
-                    "modrinth",
-                    &term,
-                    category,
-                    game_version,
-                    loader,
-                    sort,
-                    tags,
-                    page,
-                    page_size,
-                )
-                .await
-                {
-                    push_items(&mut merged, items);
+                // Modrinth 单次 search 的 limit 上限为 100，累计前缀超出时按页续取。
+                const MR_PAGE_LIMIT: i32 = 100;
+                let mut remaining = fetch_size;
+                let mut mr_page = 1i32;
+                while remaining > 0 {
+                    let request_size = if mr_page == 1 {
+                        remaining.min(MR_PAGE_LIMIT)
+                    } else {
+                        MR_PAGE_LIMIT
+                    };
+                    let Ok((items, t)) = search_one(
+                        state,
+                        "modrinth",
+                        &term,
+                        category,
+                        game_version,
+                        loader,
+                        sort,
+                        tags,
+                        mr_page,
+                        request_size,
+                    )
+                    .await
+                    else {
+                        break;
+                    };
+                    if mr_page == 1 {
+                        total = total.saturating_add(t);
+                    }
+                    let got = items.len() as i32;
+                    let taken = remaining.min(got) as usize;
+                    push_items(&mut merged, items.into_iter().take(taken).collect());
+                    remaining -= taken as i32;
+                    if got < request_size {
+                        break;
+                    }
+                    mr_page += 1;
                 }
             }
         } else if source.eq_ignore_ascii_case("curseforge") {
@@ -1307,7 +1362,7 @@ async fn search_cn_candidates(
                 if term.is_empty() {
                     continue;
                 }
-                if let Ok((items, _)) = search_one(
+                if let Ok((items, t)) = search_one(
                     state,
                     "curseforge",
                     term,
@@ -1316,11 +1371,12 @@ async fn search_cn_candidates(
                     loader,
                     sort,
                     tags,
-                    page,
-                    page_size,
+                    1,
+                    fetch_size,
                 )
                 .await
                 {
+                    total = total.saturating_add(t);
                     push_items(&mut merged, items);
                 }
             }
@@ -1328,22 +1384,14 @@ async fn search_cn_candidates(
     }
 
     // 中文关键词按解析出的英文候选词评分；与聚合窗口共用同一秩键。
-    let relevance = RelevanceQuery::from_terms(
-        candidates
-            .iter()
-            .flat_map(|c| {
-                [
-                    c.mr_slug.as_deref(),
-                    c.cf_slug.as_deref(),
-                    Some(c.term.as_str()),
-                ]
-            })
-            .flatten(),
+    let window = aggregate_window(
+        merged,
+        page,
+        page_size,
+        sort,
+        &relevance_query_for_candidates(candidates),
     );
-    sort_aggregate_items(&mut merged, sort, &relevance);
-    merged.truncate(page_size as usize);
-    let total = merged.len() as i32;
-    (merged, total)
+    (window, aggregate_honest_total(total))
 }
 
 /// 按 Modrinth slug 批量取回工程（`/v2/projects?ids=[...]`），按游戏版本/加载器过滤。
@@ -4382,6 +4430,38 @@ mod favorites_tests {
             let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
             assert_eq!(ids, expected_downloads, "sort={sort:?} 应保持下载量降序");
         }
+    }
+
+    /// 中文候选的相关度查询必须用解析出的英文 slug/term，原始中文会被过滤为空。
+    #[test]
+    fn cn_candidate_relevance_query_uses_resolved_terms() {
+        use crate::endpoints::mcmod::CnSearchCandidate;
+        let mk = |id: &str, title: &str, desc: &str| ResourceItemDto {
+            id: id.to_string(),
+            title: title.to_string(),
+            description: desc.to_string(),
+            author: String::new(),
+            icon_url: String::new(),
+            download_count: 0,
+            source: "modrinth".to_string(),
+            categories: Vec::new(),
+            project_url: String::new(),
+            slug: id.to_string(),
+            category: "mod".to_string(),
+        };
+        let candidates = vec![CnSearchCandidate {
+            mr_slug: Some("sodium".to_string()),
+            cf_slug: None,
+            term: "sodium".to_string(),
+        }];
+        let query = relevance_query_for_candidates(&candidates);
+        let pool = vec![
+            mk("desc", "Unrelated", "sodium replacement"),
+            mk("title", "Sodium Extra", ""),
+        ];
+        let out = aggregate_window(pool, 1, 10, Some("relevance"), &query);
+        let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(ids, vec!["title", "desc"]);
     }
 
     /// 相关度同层内按重叠占比，再按下载量；无英文关键词时回退下载量排序。

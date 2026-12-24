@@ -1549,9 +1549,12 @@ data: {"type":"progress","installs":[...],"javaDownloads":[...],"resources":[...
 > 后端现在会丢弃不兼容的 loader（等价于不筛选）而不是让列表变空。可用取值见
 > `/api/resources/loaders`。
 
-> **聚合排序**：`source=all` 或 `category=aggregate` 时后端先取各源累计前缀、合并去重，
-> 再统一排序切页。`sort=relevance` 按「标题（英文/数字字符重叠占比）> 标签 > 简介」
-> 重排，同分按下载量降序；其余 `sort` 与缺省仍按下载量降序。
+> **聚合排序**：`source=all` 或 `category=aggregate` 时后端先取各源累计前缀（`page × pageSize`，
+> 封顶 200）、合并去重，再统一排序切页；中文候选搜索分支同样按累计前缀切窗口。
+> `sort=relevance` 按「标题（英文/数字字符重叠占比）> 标签 > 简介」重排，同分按下载量降序；
+> 查询词不含英文/数字字符（空关键词，或纯中文且未解析出候选）时回退下载量降序；其余 `sort`
+> 与缺省仍按下载量降序。例外：`source=all` 且 `category=save` 仅走 CurseForge 单源，不经过
+> 聚合归并，`sort` 直接交给 CurseForge（如 `sort=updated` 按更新时间）。
 
 ### GET `/api/resources/loaders?source={src}&category={c}`
 
