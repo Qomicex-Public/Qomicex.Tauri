@@ -19,6 +19,7 @@ import com.qomicex.platform.PlatformBridge
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.ArrayDeque
 
 /**
  * 运行游戏 JVM 的独立进程服务（android:process=":game"）。
@@ -30,32 +31,80 @@ class GameService : Service() {
     private val channelId = "qomicex_game"
     @Volatile
     private var callbackRef: IGameCallback? = null
+    private val logLock = Any()
+    private val pendingLogs = ArrayDeque<Pair<Int, String>>()
+
+    /** 把 :game 进程日志同时写入 logcat 与主进程回调；回调和未连接时先缓存。 */
+    private fun emitLog(line: String, stream: Int = 1) {
+        Log.i(TAG, line)
+        val message = "[android-game] $line"
+        val callback = synchronized(logLock) {
+            val current = callbackRef
+            if (current == null) {
+                if (pendingLogs.size >= 500) pendingLogs.removeFirst()
+                pendingLogs.addLast(stream to message)
+                null
+            } else {
+                current
+            }
+        }
+        if (callback != null) {
+            try {
+                callback.onLog(stream, message)
+            } catch (_: RemoteException) {
+            }
+        }
+    }
+
+    private fun flushPendingLogs(callback: IGameCallback) {
+        val queued = synchronized(logLock) {
+            val list = pendingLogs.toList()
+            pendingLogs.clear()
+            list
+        }
+        for ((stream, line) in queued) {
+            try {
+                callback.onLog(stream, line)
+            } catch (_: RemoteException) {
+            }
+        }
+    }
 
     private val binder = object : IGameService.Stub() {
         override fun start(planJson: String, callback: IGameCallback) {
             ensureForeground()
-            callbackRef = callback
+            synchronized(logLock) { callbackRef = callback }
+            flushPendingLogs(callback)
+            emitLog("start: pid=${android.os.Process.myPid()} planBytes=${planJson.length}")
             installExitHook(planJson)
             Thread({
+                emitLog("JVM 线程开始")
                 val resolvedPlan = resolveStartPlan(planJson)
-                val code = PlatformBridge.runJvmInService(resolvedPlan) { stream, line ->
-                    try {
-                        callback.onLog(stream, line)
-                    } catch (_: RemoteException) {
-                        // 主进程已退出，游戏继续直到自身结束。
+                val code = try {
+                    PlatformBridge.runJvmInService(resolvedPlan) { stream, line ->
+                        try {
+                            callback.onLog(stream, line)
+                        } catch (_: RemoteException) {
+                            // 主进程已退出，游戏继续直到自身结束。
+                        }
                     }
+                } catch (error: Throwable) {
+                    emitLog("runJvmInService 抛出异常: ${error.stackTraceToString()}")
+                    -1
                 }
+                emitLog("JVM 返回退出码 $code")
                 try {
                     callback.onExit(code)
                 } catch (_: RemoteException) {
                 }
-                callbackRef = null
+                synchronized(logLock) { callbackRef = null }
                 removeForeground()
                 stopSelf()
             }, "qomicex-game-jvm").start()
         }
 
         override fun stop() {
+            emitLog("stop: kill pid=${android.os.Process.myPid()}")
             android.os.Process.killProcess(android.os.Process.myPid())
         }
 
@@ -64,6 +113,7 @@ class GameService : Service() {
             true
         } catch (error: Throwable) {
             Log.e(TAG, "setSurface 失败", error)
+            emitLog("setSurface 失败: ${error.stackTraceToString()}")
             false
         }
 
@@ -118,11 +168,14 @@ class GameService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        emitLog("onCreate: pid=${android.os.Process.myPid()} dataDir=${applicationInfo.dataDir}")
         val installed = ExecBridge.install(applicationInfo.dataDir)
         if (!installed) {
             Log.e(TAG, "ExecBridge 未加载，输入与 Surface 调用会失败")
+            emitLog("ExecBridge 未加载，输入与 Surface 调用会失败")
             return
         }
+        emitLog("ExecBridge 已加载")
         ExecBridge.grabStateListener = { grabbing ->
             try {
                 callbackRef?.onGrabStateChanged(grabbing)
@@ -133,12 +186,14 @@ class GameService : Service() {
             Log.i(TAG, "ExecBridge getContentScale=${ExecBridge.getContentScale()}")
         } catch (error: Throwable) {
             Log.e(TAG, "ExecBridge getContentScale 失败", error)
+            emitLog("ExecBridge getContentScale 失败: ${error.message}")
         }
     }
 
     override fun onDestroy() {
+        emitLog("onDestroy")
         ExecBridge.grabStateListener = null
-        callbackRef = null
+        synchronized(logLock) { callbackRef = null }
         removeForeground()
         super.onDestroy()
     }
@@ -155,6 +210,7 @@ class GameService : Service() {
             block()
         } catch (error: Throwable) {
             Log.e(TAG, "$name 失败", error)
+            emitLog("$name 失败: ${error.message}")
         }
     }
 
@@ -167,6 +223,13 @@ class GameService : Service() {
     private fun resolveStartPlan(planJson: String): String {
         return try {
             val plan = JSONObject(planJson)
+            val target = plan.optJSONObject("target")
+            val targetName = target?.let {
+                it.optString("mainClass").ifEmpty { it.optString("path") }
+            } ?: "<unknown>"
+            emitLog(
+                "plan: javaHome=${plan.optString("javaHome")} cwd=${plan.optString("cwd")} target=$targetName"
+            )
             val args = plan.optJSONArray("jvmArgs") ?: return planJson
             stagePublicNatives(args)
             val key = "-Djava.library.path="
@@ -184,9 +247,11 @@ class GameService : Service() {
                     args.put(index, if (value.isEmpty()) "$key$execDir" else "$current:$execDir")
                 }
             }
+            emitLog("启动计划改写完成（${args.length()} 个 JVM 参数）")
             plan.toString()
         } catch (error: Throwable) {
             Log.e(TAG, "解析启动计划失败，保持原 java.library.path", error)
+            emitLog("解析启动计划失败，保持原 java.library.path: ${error.stackTraceToString()}")
             planJson
         }
     }
@@ -205,6 +270,7 @@ class GameService : Service() {
         stage.deleteRecursively()
         if (!stage.mkdirs()) {
             Log.w(TAG, "无法创建私有 natives 目录: ${stage.absolutePath}")
+            emitLog("无法创建私有 natives 目录: ${stage.absolutePath}")
             return
         }
         val staged = mutableSetOf<String>()
@@ -217,6 +283,7 @@ class GameService : Service() {
                     file.copyTo(File(stage, file.name), overwrite = true)
                 } catch (error: Throwable) {
                     Log.w(TAG, "复制 natives 失败: ${file.absolutePath}", error)
+                    emitLog("复制 natives 失败: ${file.absolutePath}: ${error.message}")
                 }
             }
             staged.add(dir)
@@ -260,16 +327,20 @@ class GameService : Service() {
         }
         if (javaHome.isEmpty()) {
             Log.w(TAG, "plan 缺少 javaHome，跳过退出码 hook")
+            emitLog("plan 缺少 javaHome，跳过退出码 hook")
             return
         }
         val exitFile = File(filesDir, EXIT_CODE_FILE)
-        val installed = nativeInstallExitHook(javaHome, exitFile.absolutePath)
-        if (!installed) {
-            Log.w(TAG, "退出码 hook 安装失败，将回退 -1")
+        val error = nativeInstallExitHook(javaHome, exitFile.absolutePath)
+        if (error.isNullOrEmpty()) {
+            emitLog("退出码 hook 已安装: javaHome=$javaHome")
+        } else {
+            Log.w(TAG, "退出码 hook 安装失败，将回退 -1: $error")
+            emitLog("退出码 hook 安装失败，将回退 -1: $error")
         }
     }
 
-    private external fun nativeInstallExitHook(javaHome: String, exitFile: String): Boolean
+    private external fun nativeInstallExitHook(javaHome: String, exitFile: String): String?
 
     private fun notificationPermissionGranted(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||

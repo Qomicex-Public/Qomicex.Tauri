@@ -1450,6 +1450,10 @@ async fn launch_instance(
             };
             #[cfg(target_os = "android")]
             crate::services::lwjgl::cleanup_stale_native_layouts(&game_dir, &name);
+            // Android 的 JVM 运行在远端 :game 进程，handle.pid() 恒为 None（core 用 0 作为哨兵）；
+            // 先登记实例日志映射，避免 core launch 阶段预排队/首帧输出因 pid 未知被丢弃。
+            #[cfg(target_os = "android")]
+            game_log.register(&instance_id, 0);
             let result = core
                 .launch()
                 .launch(options)
@@ -1470,6 +1474,8 @@ async fn launch_instance(
                     core.launch().kill_blocking(pid);
                     tracing::info!(instance = %instance_id, pid, "launch: cancelled after process start");
                     tracker.cancel_and_remove(&instance_id);
+                    #[cfg(target_os = "android")]
+                    game_log.release(&instance_id);
                     return;
                 }
                 tracing::info!(instance = %instance_id, pid, "launch: game started");
@@ -1505,8 +1511,12 @@ async fn launch_instance(
                 // 流程被复活成错误进度，前端 dialog 关了又弹回）。
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
                     tracker.cancel_and_remove(&instance_id);
+                    #[cfg(target_os = "android")]
+                    game_log.release(&instance_id);
                     return;
                 }
+                #[cfg(target_os = "android")]
+                game_log.release(&instance_id);
                 let _ = std::fs::create_dir_all(std::path::Path::new(&game_dir).join("logs"));
                 let _ = std::fs::write(
                     std::path::Path::new(&game_dir).join("logs/launch-errors.log"),

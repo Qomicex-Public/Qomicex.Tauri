@@ -48,6 +48,17 @@ fn log_dir() -> PathBuf {
     dir
 }
 
+/// 让日志目录固定到应用数据目录（Android 在 `QOMICEX_HOME` 就绪前先调用过 `log_line`，
+/// 否则会落到不可写的相对路径）。已打开的文件句柄关闭后重新按新目录打开。
+pub fn set_base_dir(dir: PathBuf) {
+    let logs = dir.join("logs");
+    let _ = std::fs::create_dir_all(&logs);
+    let mut file = LOG_FILE.lock().unwrap();
+    let mut dir_guard = LOG_DIR.lock().unwrap();
+    *file = None;
+    *dir_guard = Some(logs);
+}
+
 /// 写一行到 `{BaseDir}/logs/qomicex-tauri.log`，同时回显 stderr。
 pub fn log_line(tag: &str, msg: &str) {
     let line = format!(
@@ -111,6 +122,10 @@ impl log::Log for CrateLogger {
 
 /// 注册 `log` crate 全局 backend（进程早期调用一次；已有 backend 时静默跳过）。
 pub fn init_log_backend() {
-    let _ = log::set_boxed_logger(Box::new(CrateLogger));
-    log::set_max_level(log::LevelFilter::Debug);
+    use std::sync::Once;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let _ = log::set_boxed_logger(Box::new(CrateLogger));
+        log::set_max_level(log::LevelFilter::Debug);
+    });
 }
