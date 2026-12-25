@@ -1211,6 +1211,10 @@ async fn launch_instance(
 
     let tracker = state.launch_tracker.clone();
     let game_log = state.game_log.clone();
+    #[cfg(target_os = "android")]
+    let log_owned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(target_os = "android")]
+    let log_owned_task = log_owned.clone();
     let core = state.core.clone();
     let download_manager = state.download_manager_snapshot().manager.clone();
     let game_dir = instance.game_dir.clone();
@@ -1453,7 +1457,10 @@ async fn launch_instance(
             // Android 的 JVM 运行在远端 :game 进程，handle.pid() 恒为 None（core 用 0 作为哨兵）；
             // 先登记实例日志映射，避免 core launch 阶段预排队/首帧输出因 pid 未知被丢弃。
             #[cfg(target_os = "android")]
-            game_log.register(&instance_id, 0);
+            {
+                let owned = game_log.try_register(&instance_id, 0)?;
+                log_owned_task.store(owned, std::sync::atomic::Ordering::SeqCst);
+            }
             let result = core
                 .launch()
                 .launch(options)
@@ -1475,7 +1482,9 @@ async fn launch_instance(
                     tracing::info!(instance = %instance_id, pid, "launch: cancelled after process start");
                     tracker.cancel_and_remove(&instance_id);
                     #[cfg(target_os = "android")]
-                    game_log.release(&instance_id);
+                    if log_owned.load(std::sync::atomic::Ordering::SeqCst) {
+                        game_log.release(&instance_id);
+                    }
                     return;
                 }
                 tracing::info!(instance = %instance_id, pid, "launch: game started");
@@ -1512,11 +1521,15 @@ async fn launch_instance(
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
                     tracker.cancel_and_remove(&instance_id);
                     #[cfg(target_os = "android")]
-                    game_log.release(&instance_id);
+                    if log_owned.load(std::sync::atomic::Ordering::SeqCst) {
+                        game_log.release(&instance_id);
+                    }
                     return;
                 }
                 #[cfg(target_os = "android")]
-                game_log.release(&instance_id);
+                if log_owned.load(std::sync::atomic::Ordering::SeqCst) {
+                    game_log.release(&instance_id);
+                }
                 let _ = std::fs::create_dir_all(std::path::Path::new(&game_dir).join("logs"));
                 let _ = std::fs::write(
                     std::path::Path::new(&game_dir).join("logs/launch-errors.log"),
