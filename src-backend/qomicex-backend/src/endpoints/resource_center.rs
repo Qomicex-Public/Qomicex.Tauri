@@ -856,7 +856,7 @@ async fn search(
             page,
             page_size,
         )
-        .await;
+        .await?;
         return Ok(Json(ResourceSearchResponse {
             items,
             total,
@@ -1197,7 +1197,7 @@ async fn search_aggregate_category(
         if !cn_candidates.is_empty() && (ty == "mod" || ty == "datapack") {
             // 中文候选分支必须与其它分支取**同一个累计前缀**（CodeRabbit 在 PR #187
             // 指出）：否则中文搜索的后续页不是同一累计结果集的连续窗口，会漏项/重复。
-            let (items, total) = search_cn_candidates(
+            search_cn_candidates(
                 state,
                 cn_candidates,
                 platform,
@@ -1209,8 +1209,7 @@ async fn search_aggregate_category(
                 1,
                 fetch_size,
             )
-            .await;
-            Ok((items, total))
+            .await
         } else {
             search_one(
                 state,
@@ -1273,6 +1272,9 @@ fn prefix_request_pages(fetch_size: i32, page_limit: i32) -> Vec<(i32, i32)> {
 
 /// `search_cn_candidates` 的单页取数依赖：生产实现走 `search_one` / Modrinth 批量接口，
 /// 测试注入桩以校验候选分页的请求页、偏移与累计 total。
+type CnCandidatePageFuture<'a> =
+    Pin<Box<dyn Future<Output = ApiResult<(Vec<ResourceItemDto>, i32)>> + Send + 'a>>;
+
 trait CnCandidateSearch: Send + Sync {
     fn search_page<'a>(
         &'a self,
@@ -1280,7 +1282,7 @@ trait CnCandidateSearch: Send + Sync {
         keyword: &'a str,
         page: i32,
         page_size: i32,
-    ) -> Pin<Box<dyn Future<Output = ApiResult<(Vec<ResourceItemDto>, i32)>> + Send + 'a>>;
+    ) -> CnCandidatePageFuture<'a>;
 
     fn mr_projects_by_slugs<'a>(
         &'a self,
@@ -1304,7 +1306,7 @@ impl CnCandidateSearch for LiveCnCandidateSearch<'_> {
         keyword: &'a str,
         page: i32,
         page_size: i32,
-    ) -> Pin<Box<dyn Future<Output = ApiResult<(Vec<ResourceItemDto>, i32)>> + Send + 'a>> {
+    ) -> CnCandidatePageFuture<'a> {
         Box::pin(async move {
             search_one(
                 self.state,
@@ -1350,7 +1352,7 @@ async fn search_cn_candidates(
     tags: Option<&str>,
     page: i32,
     page_size: i32,
-) -> (Vec<ResourceItemDto>, i32) {
+) -> ApiResult<(Vec<ResourceItemDto>, i32)> {
     let search = LiveCnCandidateSearch {
         state,
         category,
@@ -1369,7 +1371,7 @@ async fn search_cn_candidates_with(
     sort: Option<&str>,
     page: i32,
     page_size: i32,
-) -> (Vec<ResourceItemDto>, i32) {
+) -> ApiResult<(Vec<ResourceItemDto>, i32)> {
     let sources: Vec<&str> = if src.eq_ignore_ascii_case("all") {
         // 中文搜索仅作用于 mod/datapack，不含 FTB（modpack 不解析中文）。
         vec!["modrinth", "curseforge"]
@@ -1385,6 +1387,8 @@ async fn search_cn_candidates_with(
 
     let mut merged: Vec<ResourceItemDto> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
+    // total 是近似值：汇总各候选的上游总数与 Modrinth slug 批量结果数，未按 (source, id)
+    // 去重，可能大于实际可浏览条目数；不能用 merged.len() 代替（只覆盖当前累计前缀）。
     let mut total = 0i32;
     let mut push_items = |merged: &mut Vec<ResourceItemDto>, items: Vec<ResourceItemDto>| {
         for it in items {
@@ -1416,12 +1420,9 @@ async fn search_cn_candidates_with(
                 const MR_PAGE_LIMIT: i32 = 100;
                 let mut remaining = fetch_size;
                 for (mr_page, request_size) in prefix_request_pages(fetch_size, MR_PAGE_LIMIT) {
-                    let Ok((items, t)) = search
+                    let (items, t) = search
                         .search_page("modrinth", &term, mr_page, request_size)
-                        .await
-                    else {
-                        break;
-                    };
+                        .await?;
                     if mr_page == 1 {
                         total = total.saturating_add(t);
                     }
@@ -1444,12 +1445,9 @@ async fn search_cn_candidates_with(
                 const CF_PAGE_LIMIT: i32 = 50;
                 let mut remaining = fetch_size;
                 for (cf_page, request_size) in prefix_request_pages(fetch_size, CF_PAGE_LIMIT) {
-                    let Ok((items, t)) = search
+                    let (items, t) = search
                         .search_page("curseforge", term, cf_page, request_size)
-                        .await
-                    else {
-                        break;
-                    };
+                        .await?;
                     if cf_page == 1 {
                         total = total.saturating_add(t);
                     }
@@ -1473,7 +1471,7 @@ async fn search_cn_candidates_with(
         sort,
         &relevance_query_for_candidates(candidates),
     );
-    (window, aggregate_honest_total(total))
+    Ok((window, aggregate_honest_total(total)))
 }
 
 /// 按 Modrinth slug 批量取回工程（`/v2/projects?ids=[...]`），按游戏版本/加载器过滤。
@@ -4530,6 +4528,7 @@ mod favorites_tests {
         pool: Vec<ResourceItemDto>,
         calls: Mutex<Vec<(String, String, i32, i32)>>,
         offsets: Mutex<Vec<i32>>,
+        fail_page: Option<i32>,
     }
 
     impl FakeCnSearch {
@@ -4538,7 +4537,13 @@ mod favorites_tests {
                 pool,
                 calls: Mutex::new(Vec::new()),
                 offsets: Mutex::new(Vec::new()),
+                fail_page: None,
             }
+        }
+
+        fn fail_on_page(mut self, page: i32) -> Self {
+            self.fail_page = Some(page);
+            self
         }
     }
 
@@ -4549,8 +4554,7 @@ mod favorites_tests {
             keyword: &'a str,
             page: i32,
             page_size: i32,
-        ) -> Pin<Box<dyn Future<Output = ApiResult<(Vec<ResourceItemDto>, i32)>> + Send + 'a>>
-        {
+        ) -> CnCandidatePageFuture<'a> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push((
                     source.to_string(),
@@ -4561,6 +4565,9 @@ mod favorites_tests {
                 // 模拟 CurseForge：pageSize 上限 50，偏移按 (page - 1) * pageSize。
                 if page_size > 50 {
                     return Err(ApiError::bad_request("cf_page_size", "pageSize 上限 50"));
+                }
+                if self.fail_page == Some(page) {
+                    return Err(ApiError::upstream("stub failure"));
                 }
                 let offset = (page - 1) * page_size;
                 self.offsets.lock().unwrap().push(offset);
@@ -4618,7 +4625,9 @@ mod favorites_tests {
         // 第 1 页：fetch_size=20，单次请求 page=1/pageSize=20。
         let search = FakeCnSearch::new(pool.clone());
         let (items, total) =
-            search_cn_candidates_with(&search, &candidates, "curseforge", None, 1, 20).await;
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 1, 20)
+                .await
+                .unwrap();
         assert_eq!(page_ids(items), expected_ids(0..20));
         assert_eq!(total, 70);
         assert_eq!(
@@ -4630,7 +4639,9 @@ mod favorites_tests {
         // 第 2 页：fetch_size=40，仍单次请求 page=1/pageSize=40。
         let search = FakeCnSearch::new(pool.clone());
         let (items, total) =
-            search_cn_candidates_with(&search, &candidates, "curseforge", None, 2, 20).await;
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 2, 20)
+                .await
+                .unwrap();
         assert_eq!(page_ids(items), expected_ids(20..40));
         assert_eq!(total, 70);
         assert_eq!(
@@ -4642,7 +4653,9 @@ mod favorites_tests {
         // 第 3 页：fetch_size=60 超出单页上限 50，续取 page=1/2，偏移 0/50，截取前 60 条切窗口。
         let search = FakeCnSearch::new(pool.clone());
         let (items, total) =
-            search_cn_candidates_with(&search, &candidates, "curseforge", None, 3, 20).await;
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 3, 20)
+                .await
+                .unwrap();
         assert_eq!(page_ids(items), expected_ids(40..60));
         assert_eq!(total, 70);
         assert_eq!(
@@ -4653,6 +4666,28 @@ mod favorites_tests {
             ]
         );
         assert_eq!(*search.offsets.lock().unwrap(), vec![0, 50]);
+
+        // 续页失败必须返回错误（不能以不完整前缀切窗口当成功响应），让前端保留页码重试。
+        let search = FakeCnSearch::new(pool.clone()).fail_on_page(2);
+        let result =
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 3, 20).await;
+        assert!(result.is_err(), "CurseForge 第 2 次续页失败应向上返回错误");
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![
+                ("curseforge".to_string(), "sodium".to_string(), 1, 50),
+                ("curseforge".to_string(), "sodium".to_string(), 2, 50),
+            ]
+        );
+
+        // Modrinth 首候选续取同样传播错误。
+        let search = FakeCnSearch::new(pool.clone()).fail_on_page(1);
+        let result = search_cn_candidates_with(&search, &candidates, "modrinth", None, 1, 20).await;
+        assert!(result.is_err(), "Modrinth 搜索失败应向上返回错误");
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![("modrinth".to_string(), "sodium".to_string(), 1, 20)]
+        );
     }
 
     /// 中文候选的相关度查询必须用解析出的英文 slug/term，原始中文会被过滤为空。
