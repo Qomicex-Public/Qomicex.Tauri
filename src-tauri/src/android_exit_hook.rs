@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 
 use jni::objects::{JObject, JString};
-use jni::sys::jboolean;
+use jni::sys::jstring;
 use jni::JNIEnv;
 
 static EXIT_FD: AtomicI32 = AtomicI32::new(-1);
@@ -373,7 +373,7 @@ pub extern "system" fn Java_com_tauri_1app_qomicex_1launcher_GameService_nativeI
     _this: JObject,
     java_home: JString,
     exit_file: JString,
-) -> jboolean {
+) -> jstring {
     let outcome =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
             let java_home: String = env
@@ -388,15 +388,18 @@ pub extern "system" fn Java_com_tauri_1app_qomicex_1launcher_GameService_nativeI
             eprintln!("[android-exit-hook] installed libjli relocations={patched}");
             Ok(())
         }));
-    match outcome {
-        Ok(Ok(())) => 1,
+    let message = match outcome {
+        Ok(Ok(())) => String::new(),
         Ok(Err(error)) => {
             eprintln!("[android-exit-hook] install failed: {error}");
-            0
+            error
         }
         Err(_) => {
             eprintln!("[android-exit-hook] panicked");
-            0
+            "nativeInstallExitHook panicked".to_string()
         }
-    }
+    };
+    env.new_string(message)
+        .map(|value| value.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }

@@ -195,6 +195,15 @@ pub async fn run_server_embedded() -> Result<(), String> {
     run_server_inner(false, false).await
 }
 
+/// 移动端嵌入式后端挂载路由前调用：安装 tracing subscriber 与 IO 捕获，
+/// 桌面 sidecar 由 `run_server_inner` 完成同一套初始化。
+pub fn init_embedded_logging() {
+    crate::services::trace::ensure_sinks();
+    init_tracing();
+    static IO_CAPTURE: std::sync::Once = std::sync::Once::new();
+    IO_CAPTURE.call_once(crate::services::trace::start_io_capture);
+}
+
 /// 进程内嵌入入口（移动端 Tauri，见 ADR-146）：构建共享状态与完整路由，由宿主自行
 /// bind 与 serve，后端不接管进程级生命周期（panic hook、stdout 捕获、父进程看护）。
 ///
