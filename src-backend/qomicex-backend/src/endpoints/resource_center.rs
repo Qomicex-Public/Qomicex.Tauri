@@ -1271,6 +1271,74 @@ fn prefix_request_pages(fetch_size: i32, page_limit: i32) -> Vec<(i32, i32)> {
     (1..=pages).map(|page| (page, step)).collect()
 }
 
+/// `search_cn_candidates` 的单页取数依赖：生产实现走 `search_one` / Modrinth 批量接口，
+/// 测试注入桩以校验候选分页的请求页、偏移与累计 total。
+trait CnCandidateSearch: Send + Sync {
+    fn search_page<'a>(
+        &'a self,
+        source: &'a str,
+        keyword: &'a str,
+        page: i32,
+        page_size: i32,
+    ) -> Pin<Box<dyn Future<Output = ApiResult<(Vec<ResourceItemDto>, i32)>> + Send + 'a>>;
+
+    fn mr_projects_by_slugs<'a>(
+        &'a self,
+        slugs: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Vec<ResourceItemDto>> + Send + 'a>>;
+}
+
+struct LiveCnCandidateSearch<'a> {
+    state: &'a SharedState,
+    category: Option<&'a str>,
+    game_version: Option<&'a str>,
+    loader: Option<&'a str>,
+    sort: Option<&'a str>,
+    tags: Option<&'a str>,
+}
+
+impl CnCandidateSearch for LiveCnCandidateSearch<'_> {
+    fn search_page<'a>(
+        &'a self,
+        source: &'a str,
+        keyword: &'a str,
+        page: i32,
+        page_size: i32,
+    ) -> Pin<Box<dyn Future<Output = ApiResult<(Vec<ResourceItemDto>, i32)>> + Send + 'a>> {
+        Box::pin(async move {
+            search_one(
+                self.state,
+                source,
+                keyword,
+                self.category,
+                self.game_version,
+                self.loader,
+                self.sort,
+                self.tags,
+                page,
+                page_size,
+            )
+            .await
+        })
+    }
+
+    fn mr_projects_by_slugs<'a>(
+        &'a self,
+        slugs: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Vec<ResourceItemDto>> + Send + 'a>> {
+        Box::pin(async move {
+            fetch_mr_projects_by_slugs(
+                &self.state.http_client,
+                slugs,
+                self.game_version,
+                self.loader,
+                self.category.unwrap_or(""),
+            )
+            .await
+        })
+    }
+}
+
 async fn search_cn_candidates(
     state: &SharedState,
     candidates: &[crate::endpoints::mcmod::CnSearchCandidate],
@@ -1280,6 +1348,25 @@ async fn search_cn_candidates(
     loader: Option<&str>,
     sort: Option<&str>,
     tags: Option<&str>,
+    page: i32,
+    page_size: i32,
+) -> (Vec<ResourceItemDto>, i32) {
+    let search = LiveCnCandidateSearch {
+        state,
+        category,
+        game_version,
+        loader,
+        sort,
+        tags,
+    };
+    search_cn_candidates_with(&search, candidates, src, sort, page, page_size).await
+}
+
+async fn search_cn_candidates_with(
+    search: &dyn CnCandidateSearch,
+    candidates: &[crate::endpoints::mcmod::CnSearchCandidate],
+    src: &str,
+    sort: Option<&str>,
     page: i32,
     page_size: i32,
 ) -> (Vec<ResourceItemDto>, i32) {
@@ -1314,14 +1401,7 @@ async fn search_cn_candidates(
                 .iter()
                 .filter_map(|c| c.mr_slug.clone())
                 .collect();
-            let items = fetch_mr_projects_by_slugs(
-                &state.http_client,
-                &slugs,
-                game_version,
-                loader,
-                category.unwrap_or(""),
-            )
-            .await;
+            let items = search.mr_projects_by_slugs(&slugs).await;
             total = total.saturating_add(items.len() as i32);
             push_items(&mut merged, items);
             // 首候选（含 mr slug 或非空 term）搜索补充：让主 mod 相关结果也能出现。
@@ -1336,19 +1416,9 @@ async fn search_cn_candidates(
                 const MR_PAGE_LIMIT: i32 = 100;
                 let mut remaining = fetch_size;
                 for (mr_page, request_size) in prefix_request_pages(fetch_size, MR_PAGE_LIMIT) {
-                    let Ok((items, t)) = search_one(
-                        state,
-                        "modrinth",
-                        &term,
-                        category,
-                        game_version,
-                        loader,
-                        sort,
-                        tags,
-                        mr_page,
-                        request_size,
-                    )
-                    .await
+                    let Ok((items, t)) = search
+                        .search_page("modrinth", &term, mr_page, request_size)
+                        .await
                     else {
                         break;
                     };
@@ -1374,19 +1444,9 @@ async fn search_cn_candidates(
                 const CF_PAGE_LIMIT: i32 = 50;
                 let mut remaining = fetch_size;
                 for (cf_page, request_size) in prefix_request_pages(fetch_size, CF_PAGE_LIMIT) {
-                    let Ok((items, t)) = search_one(
-                        state,
-                        "curseforge",
-                        term,
-                        category,
-                        game_version,
-                        loader,
-                        sort,
-                        tags,
-                        cf_page,
-                        request_size,
-                    )
-                    .await
+                    let Ok((items, t)) = search
+                        .search_page("curseforge", term, cf_page, request_size)
+                        .await
                     else {
                         break;
                     };
@@ -4464,6 +4524,135 @@ mod favorites_tests {
         assert_eq!(prefix_request_pages(30, 50), vec![(1, 30)]);
         assert_eq!(prefix_request_pages(200, 100), vec![(1, 100), (2, 100)]);
         assert!(prefix_request_pages(0, 50).is_empty());
+    }
+
+    struct FakeCnSearch {
+        pool: Vec<ResourceItemDto>,
+        calls: Mutex<Vec<(String, String, i32, i32)>>,
+        offsets: Mutex<Vec<i32>>,
+    }
+
+    impl FakeCnSearch {
+        fn new(pool: Vec<ResourceItemDto>) -> Self {
+            Self {
+                pool,
+                calls: Mutex::new(Vec::new()),
+                offsets: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl CnCandidateSearch for FakeCnSearch {
+        fn search_page<'a>(
+            &'a self,
+            source: &'a str,
+            keyword: &'a str,
+            page: i32,
+            page_size: i32,
+        ) -> Pin<Box<dyn Future<Output = ApiResult<(Vec<ResourceItemDto>, i32)>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push((
+                    source.to_string(),
+                    keyword.to_string(),
+                    page,
+                    page_size,
+                ));
+                // 模拟 CurseForge：pageSize 上限 50，偏移按 (page - 1) * pageSize。
+                if page_size > 50 {
+                    return Err(ApiError::bad_request("cf_page_size", "pageSize 上限 50"));
+                }
+                let offset = (page - 1) * page_size;
+                self.offsets.lock().unwrap().push(offset);
+                let items = self
+                    .pool
+                    .iter()
+                    .skip(offset as usize)
+                    .take(page_size as usize)
+                    .cloned()
+                    .collect();
+                Ok((items, self.pool.len() as i32))
+            })
+        }
+
+        fn mr_projects_by_slugs<'a>(
+            &'a self,
+            _slugs: &'a [String],
+        ) -> Pin<Box<dyn Future<Output = Vec<ResourceItemDto>> + Send + 'a>> {
+            Box::pin(async { Vec::new() })
+        }
+    }
+
+    /// 单源 CurseForge 中文候选分页：pageSize=20 时第 1~3 页按单页上限 50 续取累计前缀，
+    /// 请求偏移连续、窗口条目稳定，total 只取首个上游页的返回值。
+    #[tokio::test]
+    async fn cn_candidates_single_curseforge_uses_cumulative_prefix_pages() {
+        use crate::endpoints::mcmod::CnSearchCandidate;
+        let pool: Vec<ResourceItemDto> = (0..70i64)
+            .map(|i| ResourceItemDto {
+                id: format!("mod-{i}"),
+                title: format!("Sodium {i}"),
+                description: String::new(),
+                author: String::new(),
+                icon_url: String::new(),
+                download_count: 10_000 - i,
+                source: "curseforge".to_string(),
+                categories: Vec::new(),
+                project_url: String::new(),
+                slug: format!("mod-{i}"),
+                category: "mod".to_string(),
+            })
+            .collect();
+        let candidates = vec![CnSearchCandidate {
+            mr_slug: None,
+            cf_slug: None,
+            term: "sodium".to_string(),
+        }];
+        let page_ids = |items: Vec<ResourceItemDto>| -> Vec<String> {
+            items.into_iter().map(|it| it.id).collect()
+        };
+        let expected_ids = |range: std::ops::Range<i64>| -> Vec<String> {
+            range.map(|i| format!("mod-{i}")).collect()
+        };
+
+        // 第 1 页：fetch_size=20，单次请求 page=1/pageSize=20。
+        let search = FakeCnSearch::new(pool.clone());
+        let (items, total) =
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 1, 20).await;
+        assert_eq!(page_ids(items), expected_ids(0..20));
+        assert_eq!(total, 70);
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![("curseforge".to_string(), "sodium".to_string(), 1, 20)]
+        );
+        assert_eq!(*search.offsets.lock().unwrap(), vec![0]);
+
+        // 第 2 页：fetch_size=40，仍单次请求 page=1/pageSize=40。
+        let search = FakeCnSearch::new(pool.clone());
+        let (items, total) =
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 2, 20).await;
+        assert_eq!(page_ids(items), expected_ids(20..40));
+        assert_eq!(total, 70);
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![("curseforge".to_string(), "sodium".to_string(), 1, 40)]
+        );
+        assert_eq!(*search.offsets.lock().unwrap(), vec![0]);
+
+        // 第 3 页：fetch_size=60 超出单页上限 50，续取 page=1/2，偏移 0/50，截取前 60 条切窗口。
+        let search = FakeCnSearch::new(pool.clone());
+        let (items, total) =
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 3, 20).await;
+        assert_eq!(page_ids(items), expected_ids(40..60));
+        assert_eq!(total, 70);
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![
+                ("curseforge".to_string(), "sodium".to_string(), 1, 50),
+                ("curseforge".to_string(), "sodium".to_string(), 2, 50),
+            ]
+        );
+        assert_eq!(*search.offsets.lock().unwrap(), vec![0, 50]);
     }
 
     /// 中文候选的相关度查询必须用解析出的英文 slug/term，原始中文会被过滤为空。
