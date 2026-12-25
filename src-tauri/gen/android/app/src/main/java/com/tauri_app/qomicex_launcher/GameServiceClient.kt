@@ -34,12 +34,15 @@ object GameServiceClient {
     private fun launch(planJson: String): Long {
         val handle = nextHandle.getAndIncrement()
         pendingPlans[handle] = planJson
+        emitLog(handle, "[android-client] 启动游戏服务 handle=$handle planBytes=${planJson.length}")
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                emitLog(handle, "[android-client] GameService 已连接 handle=$handle binder=${binder != null}")
                 val service = IGameService.Stub.asInterface(binder)
                 val plan = pendingPlans.remove(handle)
                 // 无 binder 或 plan 已被消费：必须给出终态，否则 Rust 侧 wait() 永远阻塞。
                 if (service == null || plan == null) {
+                    emitLog(handle, "[android-client] 服务连接异常 service=${service != null} plan=${plan != null}")
                     deliverExitOnce(handle, -1)
                     unbind(handle)
                     return
@@ -53,6 +56,7 @@ object GameServiceClient {
                     }
 
                     override fun onExit(code: Int) {
+                        emitLog(handle, "[android-client] onExit code=$code")
                         GameSurfaceOverlay.hide()
                         readNativeExitCode()?.let { File(appContext.filesDir, GameService.EXIT_CODE_FILE).delete() }
                         deliverExitOnce(handle, code)
@@ -65,7 +69,8 @@ object GameServiceClient {
                 }
                 try {
                     service.start(plan, callback)
-                } catch (_: RemoteException) {
+                } catch (error: RemoteException) {
+                    emitLog(handle, "[android-client] service.start 抛出 RemoteException: $error")
                     deliverExitOnce(handle, -1)
                     unbind(handle)
                     return
@@ -74,9 +79,12 @@ object GameServiceClient {
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                emitLog(handle, "[android-client] GameService 进程断开（可能崩溃/被杀）")
                 GameSurfaceOverlay.hide()
                 services.remove(handle)
-                deliverExitOnce(handle, readNativeExitCode() ?: -1)
+                val nativeCode = readNativeExitCode()
+                emitLog(handle, "[android-client] 断开时读取退出码: ${nativeCode ?: "<缺失>"}")
+                deliverExitOnce(handle, nativeCode ?: -1)
                 // 连接还挂着时 BIND_AUTO_CREATE 会让系统按连接重建服务，形成每秒一次的重启循环。
                 unbind(handle)
             }
@@ -87,11 +95,21 @@ object GameServiceClient {
         ContextCompat.startForegroundService(appContext, intent)
         // bindService 失败时 onServiceConnected 永不触发，这里必须给出终态。
         if (!appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+            emitLog(handle, "[android-client] bindService 失败")
             deliverExitOnce(handle, -1)
             pendingPlans.remove(handle)
             unbind(handle)
         }
         return handle
+    }
+
+    private fun emitLog(handle: Long, line: String) {
+        GameLogBuffer.append(line)
+        GameLogBuffer.notifyListeners()
+        try {
+            PlatformBridge.deliverJvmLog(handle, 1, line)
+        } catch (_: Throwable) {
+        }
     }
 
     fun stopActiveGames() {
@@ -101,10 +119,12 @@ object GameServiceClient {
     }
 
     private fun stop(handle: Long) {
+        emitLog(handle, "[android-client] 请求停止游戏 handle=$handle")
         GameSurfaceOverlay.hide()
         try {
             services[handle]?.stop()
-        } catch (_: RemoteException) {
+        } catch (error: RemoteException) {
+            emitLog(handle, "[android-client] 停止游戏抛 RemoteException: $error")
         }
         // :game 被 kill 后既不回调 onExit 也不会触发 onServiceDisconnected（此处随后 unbind），
         // 必须在 unbind 前补终态，否则 Rust 侧 wait() 永远阻塞。

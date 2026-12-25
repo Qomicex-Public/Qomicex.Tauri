@@ -1211,6 +1211,10 @@ async fn launch_instance(
 
     let tracker = state.launch_tracker.clone();
     let game_log = state.game_log.clone();
+    #[cfg(target_os = "android")]
+    let log_owned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(target_os = "android")]
+    let log_owned_task = log_owned.clone();
     let core = state.core.clone();
     let download_manager = state.download_manager_snapshot().manager.clone();
     let game_dir = instance.game_dir.clone();
@@ -1450,6 +1454,13 @@ async fn launch_instance(
             };
             #[cfg(target_os = "android")]
             crate::services::lwjgl::cleanup_stale_native_layouts(&game_dir, &name);
+            // Android 的 JVM 运行在远端 :game 进程，handle.pid() 恒为 None（core 用 0 作为哨兵）；
+            // 先登记实例日志映射，避免 core launch 阶段预排队/首帧输出因 pid 未知被丢弃。
+            #[cfg(target_os = "android")]
+            {
+                let owned = game_log.try_register(&instance_id, 0)?;
+                log_owned_task.store(owned, std::sync::atomic::Ordering::SeqCst);
+            }
             let result = core
                 .launch()
                 .launch(options)
@@ -1470,6 +1481,10 @@ async fn launch_instance(
                     core.launch().kill_blocking(pid);
                     tracing::info!(instance = %instance_id, pid, "launch: cancelled after process start");
                     tracker.cancel_and_remove(&instance_id);
+                    #[cfg(target_os = "android")]
+                    if log_owned.load(std::sync::atomic::Ordering::SeqCst) {
+                        game_log.release(&instance_id);
+                    }
                     return;
                 }
                 tracing::info!(instance = %instance_id, pid, "launch: game started");
@@ -1505,7 +1520,15 @@ async fn launch_instance(
                 // 流程被复活成错误进度，前端 dialog 关了又弹回）。
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
                     tracker.cancel_and_remove(&instance_id);
+                    #[cfg(target_os = "android")]
+                    if log_owned.load(std::sync::atomic::Ordering::SeqCst) {
+                        game_log.release(&instance_id);
+                    }
                     return;
+                }
+                #[cfg(target_os = "android")]
+                if log_owned.load(std::sync::atomic::Ordering::SeqCst) {
+                    game_log.release(&instance_id);
                 }
                 let _ = std::fs::create_dir_all(std::path::Path::new(&game_dir).join("logs"));
                 let _ = std::fs::write(
@@ -1534,6 +1557,23 @@ async fn launch_instance(
         detail: None,
         stage: Some("starting".to_string()),
     }))
+}
+
+/// 只有真实 OS PID 才做进程存活探测；Android 远程 :game 进程的 0 哨兵不能当死进程。
+fn should_probe_process_alive(process_id: i32) -> bool {
+    process_id > 0
+}
+
+#[cfg(test)]
+mod launch_progress_tests {
+    use super::should_probe_process_alive;
+
+    #[test]
+    fn android_zero_pid_is_not_probed_as_dead_process() {
+        assert!(!should_probe_process_alive(0));
+        assert!(!should_probe_process_alive(-1));
+        assert!(should_probe_process_alive(1234));
+    }
 }
 
 /// GET /api/instance/{id}/launch/progress — mirror the C# handler.
@@ -1569,7 +1609,11 @@ async fn launch_progress(
         // 的兜底场景（watcher 不会再来结算），此处报 completed 并代为结算时长
         // （watcher 未接管 ⇒ 不存在双算）。
         if let Some(ps) = tracker.get_state(&instance_id) {
-            if !crate::services::launch_tracker::process_alive(ps.process_id) {
+            // Android 的 JVM 在 :game 进程，handle.pid() 为 None，core 以 0 作为哨兵；
+            // 0 不是可探测的 OS PID，必须等 :game 退出事件由 crash_watcher 结算并释放日志映射。
+            if should_probe_process_alive(ps.process_id)
+                && !crate::services::launch_tracker::process_alive(ps.process_id)
+            {
                 tracker.remove_state(&instance_id);
                 crate::services::crash_watcher::settle_play_time(
                     &state.instance,

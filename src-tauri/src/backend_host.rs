@@ -109,6 +109,7 @@ async fn start(app: &tauri::AppHandle) -> Result<RunningBackend, String> {
         }
     }
     let token = uuid::Uuid::new_v4().simple().to_string();
+    qomicex_backend::init_embedded_logging();
     let (state, router) = qomicex_backend::embedded_router_with_token(token.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await

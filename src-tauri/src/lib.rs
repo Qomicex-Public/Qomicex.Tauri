@@ -335,10 +335,13 @@ fn parse_debug_port() -> Option<u16> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // 尽早注册 log crate backend：依赖库的
-    // log::debug!/error!（请求 URL、响应体、失败原因）否则被静默丢弃。
-    logger::init_log_backend();
-    tauri_log!("log", "log backend registered (level=debug)");
+    // 桌面尽早注册 log crate backend；Android 需先确定数据目录，
+    // 在 setup 里设置 QOMICEX_HOME 并重绑日志目录后再注册，避免落到不可写路径。
+    #[cfg(not(target_os = "android"))]
+    {
+        logger::init_log_backend();
+        tauri_log!("log", "log backend registered (level=debug)");
+    }
 
     // WebKit 渲染回退必须早于 webview 创建（环境变量只在初始化时读取一次）。
     webkit::apply_compat_env();
@@ -416,6 +419,17 @@ pub fn run() {
         .manage(deep_link::PendingDeepLink::default())
         .manage(deep_link::DeepLinkRegistration::default())
         .setup(move |app| {
+            #[cfg(target_os = "android")]
+            {
+                if let Ok(data_dir) = app.path().app_data_dir() {
+                    if std::fs::create_dir_all(&data_dir).is_ok() {
+                        std::env::set_var("QOMICEX_HOME", &data_dir);
+                        crate::logger::set_base_dir(data_dir);
+                    }
+                }
+                crate::logger::init_log_backend();
+                tauri_log!("android", "android log backend initialized");
+            }
             // 深链监听必须早于前端挂载：冷启动 URL 在此处取走并存入 PendingDeepLink，
             // 前端挂载时经 take_pending_deep_link 消费（事件在无接收方时会丢）。
             deep_link::init(app.handle());

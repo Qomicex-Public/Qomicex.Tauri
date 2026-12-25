@@ -76,13 +76,7 @@ impl GameLogService {
         });
     }
 
-    /// 记录游戏进程 PID 归属到某实例（启动成功后调用），并确保缓冲存在。
-    pub fn register(&self, instance_id: &str, pid: i32) {
-        self.by_pid
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(pid, instance_id.to_string());
-        // 仅确保缓冲存在（subscribe 也会按需创建，这里保持幂等）。
+    fn ensure_buffer(&self, instance_id: &str) {
         let mut guard = self.buffers.lock().unwrap_or_else(|p| p.into_inner());
         guard
             .entry(instance_id.to_string())
@@ -90,6 +84,33 @@ impl GameLogService {
                 lines: std::collections::VecDeque::new(),
                 tx: broadcast::channel(CHANNEL_CAP).0,
             });
+    }
+
+    /// 记录游戏进程 PID 归属到某实例（启动成功后调用），并确保缓冲存在。
+    pub fn register(&self, instance_id: &str, pid: i32) {
+        self.by_pid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(pid, instance_id.to_string());
+        self.ensure_buffer(instance_id);
+    }
+
+    /// 启动前登记日志映射：返回 true 表示本次新建了映射（失败时由本次请求释放）。
+    /// 同一实例已有映射返回 Ok(false) 且不覆盖；PID 已被其它实例占用返回 Err。
+    pub fn try_register(&self, instance_id: &str, pid: i32) -> Result<bool, String> {
+        let mut map = self.by_pid.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = map.get(&pid) {
+            if existing == instance_id {
+                drop(map);
+                self.ensure_buffer(instance_id);
+                return Ok(false);
+            }
+            return Err(format!("日志身份 {pid} 已被运行中实例 {existing} 占用"));
+        }
+        map.insert(pid, instance_id.to_string());
+        drop(map);
+        self.ensure_buffer(instance_id);
+        Ok(true)
     }
 
     /// 订阅某实例的实时日志；缓冲不存在时按需创建（启动早期也可订阅）。
@@ -221,6 +242,23 @@ mod tests {
         });
         assert_eq!(svc.history("new").len(), 1);
         assert_eq!(svc.history("old").len(), 0);
+    }
+
+    #[test]
+    fn try_register_tracks_ownership_and_rejects_pid_conflict() {
+        let svc = GameLogService::new();
+        assert_eq!(svc.try_register("inst-a", 0), Ok(true));
+        assert_eq!(svc.try_register("inst-a", 0), Ok(false));
+        assert!(svc.try_register("inst-b", 0).is_err());
+        svc.forward(GameLogLine {
+            pid: 0,
+            is_stdout: true,
+            text: "early".to_string(),
+        });
+        assert_eq!(svc.history("inst-a").len(), 1);
+        assert!(svc.history("inst-b").is_empty());
+        svc.release("inst-a");
+        assert_eq!(svc.try_register("inst-b", 0), Ok(true));
     }
 
     /// 回归（#234）：换 `VecDeque` 后容量语义与顺序都必须不变。
