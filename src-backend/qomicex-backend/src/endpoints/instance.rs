@@ -1559,6 +1559,23 @@ async fn launch_instance(
     }))
 }
 
+/// 只有真实 OS PID 才做进程存活探测；Android 远程 :game 进程的 0 哨兵不能当死进程。
+fn should_probe_process_alive(process_id: i32) -> bool {
+    process_id > 0
+}
+
+#[cfg(test)]
+mod launch_progress_tests {
+    use super::should_probe_process_alive;
+
+    #[test]
+    fn android_zero_pid_is_not_probed_as_dead_process() {
+        assert!(!should_probe_process_alive(0));
+        assert!(!should_probe_process_alive(-1));
+        assert!(should_probe_process_alive(1234));
+    }
+}
+
 /// GET /api/instance/{id}/launch/progress — mirror the C# handler.
 async fn launch_progress(
     State(state): State<SharedState>,
@@ -1592,7 +1609,11 @@ async fn launch_progress(
         // 的兜底场景（watcher 不会再来结算），此处报 completed 并代为结算时长
         // （watcher 未接管 ⇒ 不存在双算）。
         if let Some(ps) = tracker.get_state(&instance_id) {
-            if !crate::services::launch_tracker::process_alive(ps.process_id) {
+            // Android 的 JVM 在 :game 进程，handle.pid() 为 None，core 以 0 作为哨兵；
+            // 0 不是可探测的 OS PID，必须等 :game 退出事件由 crash_watcher 结算并释放日志映射。
+            if should_probe_process_alive(ps.process_id)
+                && !crate::services::launch_tracker::process_alive(ps.process_id)
+            {
                 tracker.remove_state(&instance_id);
                 crate::services::crash_watcher::settle_play_time(
                     &state.instance,
