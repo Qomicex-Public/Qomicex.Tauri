@@ -1,10 +1,14 @@
 package com.tauri_app.qomicex_launcher
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.DeadObjectException
+import android.os.Build
 import android.os.RemoteException
 import androidx.core.content.ContextCompat
 import com.qomicex.platform.PlatformBridge
@@ -36,6 +40,9 @@ object GameServiceClient {
         pendingPlans[handle] = planJson
         emitLog(handle, "[android-client] 启动游戏服务 handle=$handle planBytes=${planJson.length}")
         val connection = object : ServiceConnection {
+            private var pid = 0
+            private var startedAt = 0L
+
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 emitLog(handle, "[android-client] GameService 已连接 handle=$handle binder=${binder != null}")
                 val service = IGameService.Stub.asInterface(binder)
@@ -68,6 +75,8 @@ object GameServiceClient {
                     }
                 }
                 try {
+                    pid = service.gamePid()
+                    startedAt = System.currentTimeMillis()
                     service.start(plan, callback)
                 } catch (error: RemoteException) {
                     emitLog(handle, "[android-client] service.start 抛出 RemoteException: $error")
@@ -75,18 +84,25 @@ object GameServiceClient {
                     unbind(handle)
                     return
                 }
-                GameSurfaceOverlay.show(service)
+                val args = org.json.JSONObject(plan).optJSONArray("jvmArgs")
+                GameSurfaceOverlay.show(service, args != null &&
+                    AndroidRuntimeLayout.usesSdl(List(args.length()) { args.optString(it) }))
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                // stop 与断开回调可能并发，只有移除服务的一方消费退出码。
+                if (services.remove(handle) == null) return
                 emitLog(handle, "[android-client] GameService 进程断开（可能崩溃/被杀）")
                 GameSurfaceOverlay.hide()
-                services.remove(handle)
                 val nativeCode = readNativeExitCode()
                 emitLog(handle, "[android-client] 断开时读取退出码: ${nativeCode ?: "<缺失>"}")
-                deliverExitOnce(handle, nativeCode ?: -1)
                 // 连接还挂着时 BIND_AUTO_CREATE 会让系统按连接重建服务，形成每秒一次的重启循环。
                 unbind(handle)
+                if (nativeCode != null || pid <= 0 || Build.VERSION.SDK_INT < 30) {
+                    deliverExitOnce(handle, nativeCode ?: -1)
+                } else {
+                    resolveProcessExit(handle, pid, startedAt)
+                }
             }
         }
         bindings[handle] = connection
@@ -120,16 +136,43 @@ object GameServiceClient {
 
     private fun stop(handle: Long) {
         emitLog(handle, "[android-client] 请求停止游戏 handle=$handle")
+        val service = services[handle]
+        if (service == null && pendingPlans.remove(handle) == null) return
         GameSurfaceOverlay.hide()
         try {
-            services[handle]?.stop()
+            service?.stop()
+        } catch (_: DeadObjectException) {
+            // 服务在同步 stop 调用返回前结束自身进程。
         } catch (error: RemoteException) {
             emitLog(handle, "[android-client] 停止游戏抛 RemoteException: $error")
         }
-        // :game 被 kill 后既不回调 onExit 也不会触发 onServiceDisconnected（此处随后 unbind），
-        // 必须在 unbind 前补终态，否则 Rust 侧 wait() 永远阻塞。
-        deliverExitOnce(handle, -1)
+        if (service != null && !services.remove(handle, service)) return
+        val code = if (service == null) 0 else readNativeExitCode() ?: -1
+        emitLog(handle, "[android-client] 主动停止 handle=$handle code=$code")
+        deliverExitOnce(handle, code)
         unbind(handle)
+    }
+
+    @android.annotation.TargetApi(30)
+    private fun resolveProcessExit(handle: Long, pid: Int, startedAt: Long) {
+        // Android may publish the exit record after the Binder disconnect callback.
+        kotlin.concurrent.thread(name = "game-exit-$pid") {
+            val code = runCatching {
+                val manager = appContext.getSystemService(ActivityManager::class.java)
+                repeat(12) { attempt ->
+                    if (attempt > 0) Thread.sleep(100)
+                    val info = manager.getHistoricalProcessExitReasons(appContext.packageName, pid, 1)
+                        .firstOrNull { it.pid == pid && it.timestamp >= startedAt &&
+                            it.processName == "${appContext.packageName}:game" }
+                    if (info != null && info.reason != ApplicationExitInfo.REASON_UNKNOWN) {
+                        emitLog(handle, "[android-client] pid=$pid reason=${info.reason} status=${info.status}")
+                        return@runCatching if (info.reason == ApplicationExitInfo.REASON_EXIT_SELF) info.status else -1
+                    }
+                }
+                -1
+            }.getOrDefault(-1)
+            deliverExitOnce(handle, code)
+        }
     }
 
     private fun readNativeExitCode(): Int? {
