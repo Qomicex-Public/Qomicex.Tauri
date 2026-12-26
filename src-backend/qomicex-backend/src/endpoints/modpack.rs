@@ -1446,6 +1446,7 @@ async fn run_technic_import(
         loader: meta.loader.clone(),
         loader_version: meta.loader_version.clone(),
         addons: Vec::new(),
+        include_default_addons: false,
         download_threads: 8,
         version_isolation: true,
         download_source_id: crate::services::source_policy::SourcePlan::load().vanilla_mirror_id(),
@@ -1998,6 +1999,7 @@ async fn run_solder_import(
         loader: forge_loader_version.map(|_| "forge".to_string()),
         loader_version: forge_loader_version.map(str::to_string),
         addons: Vec::new(),
+        include_default_addons: false,
         download_threads: 8,
         version_isolation: true,
         download_source_id: crate::services::source_policy::SourcePlan::load().vanilla_mirror_id(),
@@ -4977,6 +4979,7 @@ pub(crate) async fn run_modpack_pipeline(
         loader: loader_opt,
         loader_version: loader_version_opt,
         addons: Vec::new(),
+        include_default_addons: false,
         download_threads: 8,
         version_isolation,
         // 与实例安装一致：跟随设置的源偏好，不写死官方源
