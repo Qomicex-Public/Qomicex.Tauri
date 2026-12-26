@@ -90,7 +90,12 @@ try {
   const page = await context.newPage()
   await page.addInitScript(TAURI_MOCK)
   await page.addInitScript(FRAME_RECORDER)
+  // stub 的 java/search 为空会弹出「未检测到 Java」全屏遮罩拦截后续点击
+  const mockJava = target => target.route('**/api/java/search*', route => route.fulfill({
+    json: [{ path: '/stub/java', version: '21.0.1', majorVersion: 21, state: 'Valid' }],
+  }))
   await routeApiToStub(page)
+  await mockJava(page)
 
   const errors = []
   // pageerror 有时不是 Error（可能是 Event / 字符串）：优先留 stack，否则留 message。
@@ -693,6 +698,36 @@ try {
     errors.slice(0, 3).join(' | '),
   )
 
+  const event = await context.newPage()
+  await event.addInitScript(TAURI_MOCK)
+  await routeApiToStub(event)
+  await mockJava(event)
+  await event.clock.install({ time: new Date(2026, 11, 28, 12) })
+  await event.goto(`${VITE_URL}/`)
+  await event.waitForSelector('.first-intro', { timeout: 90000 })
+  const skip = event.locator('.first-intro > button')
+  check('周年活动：右上角无框跳过按钮', await skip.evaluate(el => el.getBoundingClientRect().top < 60 && getComputedStyle(el).borderTopWidth === '0px'))
+  await skip.click()
+  await event.locator('a[href="/anniversary"]').first().click()
+  await event.waitForURL('**/anniversary')
+  await event.waitForSelector('main .anniversary-heading')
+  check('周年活动：跳过片头、打开活动页', (await event.locator('main').innerText()).includes('623362446'))
+  await event.locator('.winter-replay').click()
+  await event.waitForSelector('.first-intro[open]')
+  await event.waitForFunction(() => document.querySelector('.anniversary-signature')?.style.opacity === '1', null, { timeout: 60000 })
+  check('周年活动：重播到品牌片尾', await event.locator('.anniversary-signature img').evaluate(img => img.naturalWidth > 0 && getComputedStyle(img.parentElement).color === getComputedStyle(document.querySelector('main')).color))
+  await event.keyboard.press('Escape')
+  await event.waitForSelector('.first-intro', { state: 'detached' })
+  await event.emulateMedia({ reducedMotion: 'reduce' })
+  await event.waitForSelector('canvas.z-40', { state: 'detached' })
+  check('周年活动：减少动态效果时可读统计', (await event.locator('main').innerText()).includes('7,014'))
+  for (const [day, phase] of [[1, 'today'], [2, 'after'], [8, null]]) {
+    await event.clock.setSystemTime(new Date(2027, 0, day))
+    await event.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await event.waitForFunction(async expected => (await import('/src/stores/anniversary.ts')).useAnniversary.getState().phase === expected, phase)
+    await event.locator('.first-sky').waitFor({ state: phase ? 'visible' : 'detached' })
+    check(`周年活动：1 月 ${day} 日`, await event.locator('.first-sky').count() === Number(!!phase))
+  }
   await browser.close()
 } finally {
   group.killAll()
