@@ -2249,6 +2249,7 @@ async fn install_instance(
         loader: req.loader.clone(),
         loader_version: req.loader_version.clone(),
         addons: req.addons.clone().unwrap_or_default(),
+        include_default_addons: true,
         download_threads: req.download_threads.unwrap_or(8).max(1),
         version_isolation: req
             .version_isolation
