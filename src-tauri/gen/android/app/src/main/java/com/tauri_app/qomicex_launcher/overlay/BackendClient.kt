@@ -16,6 +16,12 @@ object BackendClient {
 
     fun getStatus(context: Context): JSONObject = request(context, "GET", "/api/connector/status")
 
+    fun hostPort(context: Context, port: Int): JSONObject =
+        request(context, "POST", "/api/connector/host/port", JSONObject().put("port", port), 120_000)
+
+    fun join(context: Context, code: String): JSONObject =
+        request(context, "POST", "/api/connector/join", JSONObject().put("code", code), 120_000)
+
     fun leave(context: Context): JSONObject = request(context, "POST", "/api/connector/leave", JSONObject())
 
     fun kick(context: Context, machineId: String): JSONObject =
@@ -26,13 +32,14 @@ object BackendClient {
         method: String,
         path: String,
         body: JSONObject? = null,
+        timeout: Int = TIMEOUT_MS,
     ): JSONObject {
         val endpoint = readEndpoint(context)
             ?: throw IOException("未获取到本地后端端点，请返回启动器重新进入")
         val connection = (URL(endpoint.baseUrl + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
+            readTimeout = timeout
             useCaches = false
             setRequestProperty("X-QML-Token", endpoint.token)
             setRequestProperty("Accept", "application/json")

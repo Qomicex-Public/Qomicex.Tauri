@@ -66,6 +66,10 @@ object GameSurfaceOverlay {
     private var menuOpen = false
     @Volatile
     private var suspended = false
+        set(value) {
+            field = value
+            (activityRef?.get() as? MainActivity)?.setLauncherVisible(root == null || value)
+        }
     @Volatile
     private var surfaceActive = false
 
@@ -87,6 +91,7 @@ object GameSurfaceOverlay {
 
     fun install(activity: Activity) {
         activityRef = WeakReference(activity)
+        (activity as? MainActivity)?.setLauncherVisible(root == null || suspended)
     }
 
     private fun sdlTexture(activity: Activity, service: IGameService): View {

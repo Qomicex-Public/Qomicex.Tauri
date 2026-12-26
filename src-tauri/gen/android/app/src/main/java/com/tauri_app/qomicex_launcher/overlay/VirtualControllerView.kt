@@ -131,8 +131,9 @@ class VirtualControllerView @JvmOverloads constructor(
         for (button in buttons) {
             val centerX = (button.nx + button.nw / 2f) * width
             val centerY = (button.ny + button.nh / 2f) * height
-            val w = (button.nw * width * scale).coerceAtLeast(sp(24f))
+            val scaledWidth = (button.nw * width * scale).coerceAtLeast(sp(24f))
             val h = (button.nh * height * scale).coerceAtLeast(sp(24f))
+            val w = if (button.shape == ButtonShape.CIRCLE) h else scaledWidth
             val left = (centerX - w / 2f).coerceIn(0f, (width - w).coerceAtLeast(0f))
             val top = (centerY - h / 2f).coerceIn(0f, (height - h).coerceAtLeast(0f))
             button.rect.set(left, top, left + w, top + h)
@@ -149,7 +150,11 @@ class VirtualControllerView @JvmOverloads constructor(
         val primary = OverlayTheme.palette.primary
         for (button in buttons) {
             val opacity = button.opacity.coerceIn(0.2f, 1f)
-            val radius = 10f * density
+            val radius = when (button.shape) {
+                ButtonShape.CIRCLE -> button.rect.height() / 2f
+                ButtonShape.RECTANGLE -> 0f
+                ButtonShape.ROUNDED -> 10f * density
+            }
             fillPaint.color = if (button.held) {
                 Color.argb(
                     (205 * opacity).toInt().coerceIn(0, 255),
@@ -476,10 +481,8 @@ class VirtualControllerView @JvmOverloads constructor(
                         top = (height - button.rect.height()).coerceAtLeast(0f)
                     }
                 }
-                button.nx = (left / width).coerceIn(0f, 1f)
-                button.ny = (top / height).coerceIn(0f, 1f)
-                button.nw = (button.rect.width() / width).coerceIn(0.03f, 0.4f)
-                button.nh = (button.rect.height() / height).coerceIn(0.04f, 0.3f)
+                button.nx = (left + button.rect.width() / 2f) / width - button.nw / 2f
+                button.ny = (top + button.rect.height() / 2f) / height - button.nh / 2f
                 rebuildRects()
                 invalidate()
             }
@@ -549,7 +552,14 @@ class VirtualControllerView @JvmOverloads constructor(
     private fun findButton(x: Float, y: Float): ControllerButtonConfig? {
         for (index in buttons.indices.reversed()) {
             val button = buttons[index]
-            if (button.rect.contains(x, y)) return button
+            if (!button.rect.contains(x, y)) continue
+            if (button.shape == ButtonShape.CIRCLE) {
+                val dx = x - button.rect.centerX()
+                val dy = y - button.rect.centerY()
+                val radius = button.rect.height() / 2f
+                if (dx * dx + dy * dy > radius * radius) continue
+            }
+            return button
         }
         return null
     }

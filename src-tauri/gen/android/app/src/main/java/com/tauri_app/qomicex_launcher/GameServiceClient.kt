@@ -128,6 +128,8 @@ object GameServiceClient {
         }
     }
 
+    fun hasActiveGames(): Boolean = bindings.isNotEmpty()
+
     fun stopActiveGames() {
         for (handle in bindings.keys.toList()) {
             PlatformBridge.stopJvm(handle)
