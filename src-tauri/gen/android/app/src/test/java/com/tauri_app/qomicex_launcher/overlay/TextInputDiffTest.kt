@@ -4,31 +4,27 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class TextInputDiffTest {
-    @Test
-    fun appendsText() {
-        val diff = TextInputDiff.compute("", "hello")
-        assertEquals(0, diff.deleteCount)
-        assertEquals("hello", diff.inserted)
+    private val events = mutableListOf<String>()
+    private val sink = object : GameTextInputSink {
+        override fun sendKey(key: Int) { events.add("key:$key") }
+        override fun sendChar(ch: Char) { events.add(ch.toString()) }
     }
 
     @Test
-    fun deletesAtEnd() {
-        val diff = TextInputDiff.compute("hello", "hell")
-        assertEquals(1, diff.deleteCount)
-        assertEquals("", diff.inserted)
+    fun insertsEditedTextWithoutEnter() {
+        sink.sendText("你好abc", false)
+        assertEquals(listOf("你", "好", "a", "b", "c"), events)
     }
 
     @Test
-    fun replacesMiddleCharacter() {
-        val diff = TextInputDiff.compute("hello", "hallo")
-        assertEquals(1, diff.deleteCount)
-        assertEquals("a", diff.inserted)
+    fun pastedNewlinesCannotTriggerExtraEnter() {
+        sink.sendText("中\r\n文", true)
+        assertEquals(listOf("中", "文", "key:257"), events)
     }
 
     @Test
-    fun replacesWithUnicodeText() {
-        val diff = TextInputDiff.compute("nihao", "你好")
-        assertEquals(5, diff.deleteCount)
-        assertEquals("你好", diff.inserted)
+    fun enterWorksWithEmptyField() {
+        sink.sendText("", true)
+        assertEquals(listOf("key:257"), events)
     }
 }
