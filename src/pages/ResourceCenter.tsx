@@ -133,15 +133,12 @@ const FALLBACK_LOADERS = [
 ]
 
 const SORT_OPTIONS: Record<string, { key: string }[]> = {
-  // 聚合源：后端归并后可按下载量或相关度（标题 > 标签 > 简介）统一排序。
   all: [
     { key: 'downloads' },
-    { key: 'relevance' },
   ],
-  // 聚合分类：后端先归并再统一排序，下载量与相关度都支持。
+  // 聚合分类：后端合并后统一按下载量排序，因此只提供这一种排序。
   aggregate: [
     { key: 'downloads' },
-    { key: 'relevance' },
   ],
   modrinth: [
     { key: 'relevance' },
@@ -170,16 +167,14 @@ const SORT_OPTIONS: Record<string, { key: string }[]> = {
 }
 
 /**
- * 某「分类 + 来源」组合下可用的排序项。聚合分类在归并后统一排序（下载量或相关度），
- * 与来源无关；未知来源回退 Modrinth。
+ * 某「分类 + 来源」组合下可用的排序项。聚合分类只按下载量排序（后端合并后统一
+ * 排序），与来源无关；未知来源回退 Modrinth。
  *
  * 初始值也走这里取第一项，避免默认排序与下拉选项不一致（聚合下若初始为
  * `relevance`，Select 无匹配项会先渲染一帧空白）。
  */
 function sortOptionsFor(category: string, source: string): { key: string }[] {
   if (category === AGGREGATE_CATEGORY) return SORT_OPTIONS.aggregate
-  // 存档仅 CurseForge 有，不走多源归并，后端无法重算相关度。
-  if (category === 'save' && source === 'all') return [{ key: 'downloads' }]
   return SORT_OPTIONS[source] ?? SORT_OPTIONS.modrinth
 }
 
@@ -615,7 +610,7 @@ export default function ResourceCenter() {
   const [searchInput, setSearchInput] = useState(() => urlKeyword ?? (!freshEntry ? snap?.searchInput : undefined) ?? '')
   const [sort, setSort] = useState(() => {
     // 默认排序取当前「分类 + 来源」组合的第一个合法项，而不是写死 relevance：
-    // 聚合默认项仍是 downloads，写死 relevance 会让下拉先渲染一帧空白。
+    // 默认已落在聚合（只有 downloads），写死 relevance 会让下拉先渲染一帧空白。
     const fallback = sortOptionsFor(categoryInitFixed, sourceInit)[0].key
     return urlSort ?? (!freshEntry ? snap?.sort : undefined) ?? fallback
   })
@@ -1150,7 +1145,7 @@ export default function ResourceCenter() {
 
   const handleCategoryChange = (nextCategory: string) => {
     if (isModpackOnlySource(source) && nextCategory !== 'modpack') return
-    // 聚合分类跨多套类型，任何一套的类别标签都不适用。
+    // 聚合分类跨多套类型，任何一套的类别标签都不适用；排序也只有下载量可比。
     if (nextCategory !== 'mod') setTags([])
     if (nextCategory === AGGREGATE_CATEGORY) {
       setSort('downloads')
@@ -1523,7 +1518,7 @@ export default function ResourceCenter() {
   ) : null
 
   // 兜底归一：URL 直接进入聚合分类（或快照恢复）时 sort 可能仍是上一个来源的
-  // 值（如某个来源独有的排序），而当前选项里没有它 —— Select 没有匹配项会
+  // 值（如 relevance），而聚合只有 downloads 一个选项 —— Select 没有匹配项会
   // 渲染成空白。这里在各入口统一收敛回第一个合法选项。
   useEffect(() => {
     if (!currentSortOptions.some((o) => o.key === sort)) {

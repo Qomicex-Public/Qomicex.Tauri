@@ -1549,23 +1549,6 @@ data: {"type":"progress","installs":[...],"javaDownloads":[...],"resources":[...
 > 后端现在会丢弃不兼容的 loader（等价于不筛选）而不是让列表变空。可用取值见
 > `/api/resources/loaders`。
 
-> **聚合排序**：`source=all` 或 `category=aggregate` 时后端先按请求的 `sort` 向各源取累计前缀
-> （`page × pageSize`，封顶 200）、合并去重，再统一排序切页。`sort` 会传给上游并由各源各自的
-> 映射决定候选集合（各源映射不一致），本地按下载量降序不等于全局下载量前 N：当前前缀之外的
-> 条目可能随后续页扩大前缀而进入，超过前缀上限的不会进入。`sort=relevance` 按「标题（英文/
-> 数字字符重叠占比）> 标签 > 简介」重排，同分按下载量降序；查询词不含英文/数字字符（空关键词，
-> 或纯中文且未解析出候选）时回退下载量降序；其余 `sort` 与缺省仍按下载量降序。
->
-> 中文候选搜索分支（`category` 为 `mod`/`datapack` 且中文关键词解析出候选，包括
-> `source=curseforge` 等单源请求）按每个候选查询分别取累计前缀（封顶 200）：CurseForge 最多
-> 查询 5 个候选，Modrinth 还会合并按候选 slug 批量取回的工程，之后才在本地按上述规则统一排序
-> （即使 `sort=updated`，本地窗口仍按下载量/相关度排序）。因此参与排序的条目数可能超过
-> `page × pageSize` 与 200；该分支的 `total` 汇总各候选上游总数与 Modrinth slug 批量结果数，
-> 未按去重后的条目计数，为近似值（封顶 200）。
->
-> 例外：`source=all` 且 `category=save` 仅走 CurseForge 单源，不经过聚合归并，`sort` 直接交给
-> CurseForge（如 `sort=updated` 按更新时间）。
-
 ### GET `/api/resources/loaders?source={src}&category={c}`
 
 返回该「来源 + 资源类型」组合下**真正可用**的加载器选项（#163），供资源中心的
