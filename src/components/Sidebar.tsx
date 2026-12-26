@@ -18,6 +18,7 @@ import { gpuVars, readMotion, sec } from '../lib/motion.ts'
 import { useSlotContent } from '../plugins/slots.tsx'
 import { useSidebarOrderStore } from '../stores/sidebarOrderStore.ts'
 import { pluginEntryIds, sortByStoredOrder } from '../lib/sidebar-order.ts'
+import { AnniversaryLogo } from '../components/Anniversary.tsx'
 
 export interface NavLinkDef {
   to: string
@@ -262,7 +263,7 @@ function CapsuleSidebar() {
     >
       {!compact && (
         <div className="flex h-12 w-12 items-center justify-center">
-          <img src="/logo.svg" alt="Qomicex" className="h-9 w-9 rounded-xl object-cover" />
+          <AnniversaryLogo />
         </div>
       )}
 
