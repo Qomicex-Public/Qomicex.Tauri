@@ -8,6 +8,14 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class AndroidRuntimeLayoutTest {
+    @Test fun distinguishesHeadlessProcessorsFromGames() {
+        assertTrue(AndroidRuntimeLayout.isProcessor(true, "mainClass", 0))
+        assertFalse(AndroidRuntimeLayout.isProcessor(false, "mainClass", 0))
+        assertFalse(AndroidRuntimeLayout.isProcessor(true, "mainClass", 1))
+        assertFalse(AndroidRuntimeLayout.isProcessor(true, "jar", 0))
+        assertFalse(AndroidRuntimeLayout.isProcessor(true, null, null))
+    }
+
     @get:Rule val folder = TemporaryFolder()
 
     @Test fun picksOnlyMatchingLegacyAbi() {

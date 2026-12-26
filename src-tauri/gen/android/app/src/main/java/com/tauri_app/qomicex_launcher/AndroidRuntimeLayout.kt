@@ -5,6 +5,9 @@ package com.tauri_app.qomicex_launcher
 import java.io.File
 
 internal object AndroidRuntimeLayout {
+    fun isProcessor(noWorkingDir: Boolean, targetType: String?, argCount: Int?): Boolean =
+        noWorkingDir && targetType == "mainClass" && argCount == 0
+
     fun legacyAbi(lib: File, arch: String): File? {
         if (!File(lib, "rt.jar").isFile) return null
         val names = when (arch.lowercase()) {

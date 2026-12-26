@@ -28,6 +28,7 @@ object GameServiceClient {
     private val services = ConcurrentHashMap<Long, IGameService>()
     private val pendingPlans = ConcurrentHashMap<Long, String>()
     private val endedHandles = ConcurrentHashMap.newKeySet<Long>()
+    @Volatile private var processor: InstallerJvm? = null
 
     fun install(context: Context) {
         appContext = context.applicationContext
@@ -35,8 +36,27 @@ object GameServiceClient {
         PlatformBridge.jvmServiceStopper = { handle -> stop(handle) }
     }
 
+    @Synchronized
     private fun launch(planJson: String): Long {
         val handle = nextHandle.getAndIncrement()
+        val plan = org.json.JSONObject(planJson)
+        val task = AndroidRuntimeLayout.isProcessor(
+            plan.isNull("cwd"), plan.optJSONObject("target")?.optString("type"), plan.optJSONArray("jvmArgs")?.length()
+        )
+        // 两种任务共享 :game 的进程和退出码文件，不能同时绑定。
+        if (processor != null || (task && bindings.isNotEmpty())) {
+            deliverExitOnce(handle, -1)
+            return handle
+        }
+        if (task) {
+            val job = InstallerJvm(appContext, handle, planJson, ::readNativeExitCode) { code ->
+                processor = null
+                PlatformBridge.deliverJvmExit(handle, code)
+            }
+            processor = job
+            job.start()
+            return handle
+        }
         pendingPlans[handle] = planJson
         emitLog(handle, "[android-client] 启动游戏服务 handle=$handle planBytes=${planJson.length}")
         val connection = object : ServiceConnection {
@@ -137,6 +157,7 @@ object GameServiceClient {
     }
 
     private fun stop(handle: Long) {
+        processor?.takeIf { it.handle == handle }?.let { it.cancel(); return }
         emitLog(handle, "[android-client] 请求停止游戏 handle=$handle")
         val service = services[handle]
         if (service == null && pendingPlans.remove(handle) == null) return
