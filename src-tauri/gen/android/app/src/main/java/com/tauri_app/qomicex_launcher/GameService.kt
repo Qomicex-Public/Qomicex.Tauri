@@ -29,6 +29,7 @@ import java.util.ArrayDeque
  */
 class GameService : Service() {
     private val channelId = "qomicex_game"
+    @Volatile private var jvmFinished = false
     @Volatile
     private var callbackRef: IGameCallback? = null
     private val logLock = Any()
@@ -71,16 +72,19 @@ class GameService : Service() {
     }
 
     private val binder = object : IGameService.Stub() {
+        override fun gamePid(): Int = android.os.Process.myPid()
+
         override fun start(planJson: String, callback: IGameCallback) {
             ensureForeground()
             synchronized(logLock) { callbackRef = callback }
             flushPendingLogs(callback)
             emitLog("start: pid=${android.os.Process.myPid()} planBytes=${planJson.length}")
-            installExitHook(planJson)
             Thread({
                 emitLog("JVM 线程开始")
-                val resolvedPlan = resolveStartPlan(planJson)
                 val code = try {
+                    val runtimePlan = alignLegacyRuntime(planJson)
+                    installExitHook(runtimePlan)
+                    val resolvedPlan = resolveStartPlan(runtimePlan)
                     PlatformBridge.runJvmInService(resolvedPlan) { stream, line ->
                         try {
                             callback.onLog(stream, line)
@@ -92,6 +96,7 @@ class GameService : Service() {
                     emitLog("runJvmInService 抛出异常: ${error.stackTraceToString()}")
                     -1
                 }
+                jvmFinished = true
                 emitLog("JVM 返回退出码 $code")
                 try {
                     callback.onExit(code)
@@ -105,6 +110,13 @@ class GameService : Service() {
 
         override fun stop() {
             emitLog("stop: kill pid=${android.os.Process.myPid()}")
+            // SIGKILL 不经过 JVM 退出钩子，必须在 Binder 断开前记录主动停止。
+            try {
+                val exitFile = File(filesDir, EXIT_CODE_FILE)
+                if (!jvmFinished && exitFile.length() == 0L) exitFile.writeText("0")
+            } catch (error: java.io.IOException) {
+                Log.w(TAG, "无法记录主动停止状态", error)
+            }
             android.os.Process.killProcess(android.os.Process.myPid())
         }
 
@@ -196,6 +208,11 @@ class GameService : Service() {
         synchronized(logLock) { callbackRef = null }
         removeForeground()
         super.onDestroy()
+        // JVM 和同名的 JRE 动态库无法在下次启动时安全复用。
+        if (jvmFinished && (Build.VERSION.SDK_INT < 28 ||
+                android.app.Application.getProcessName() == "$packageName:game")) {
+            kotlin.system.exitProcess(0)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -232,6 +249,16 @@ class GameService : Service() {
             )
             val args = plan.optJSONArray("jvmArgs") ?: return planJson
             stagePublicNatives(args)
+            if (File(plan.getString("javaHome"), "lib/rt.jar").isFile) {
+                val natives = File(applicationInfo.dataDir, "natives")
+                if (File(natives, "liblwjgl.so").isFile) {
+                    args.put("-Dorg.lwjgl.librarypath=$natives")
+                    args.put("-Dorg.lwjgl.system.SharedLibraryExtractPath=$natives/lwjgl")
+                    args.put("-Dorg.lwjgl.system.allocator=system")
+                    val audio = File(natives, "libopenal.so")
+                    if (audio.isFile) args.put("-Dorg.lwjgl.openal.libname=$audio")
+                }
+            }
             val key = "-Djava.library.path="
             val execDir = File(applicationInfo.dataDir, "exec").absolutePath
             var index = -1
@@ -295,16 +322,41 @@ class GameService : Service() {
         val stagePath = stage.absolutePath
         val rewritten = entries.joinToString(":") { if (it in staged) stagePath else it }
         args.put(index, key + rewritten)
-        val prefixes = listOf(
-            "-Djna.tmpdir=",
-            "-Dorg.lwjgl.system.SharedLibraryExtractPath=",
-            "-Dio.netty.native.workdir=",
+        val prefixes = mapOf(
+            "-Djna.tmpdir=" to "jna",
+            "-Dorg.lwjgl.librarypath=" to "lwjgl",
+            "-Dorg.lwjgl.system.SharedLibraryExtractPath=" to "lwjgl",
+            "-Dio.netty.native.workdir=" to "netty",
         )
+        // 26.4 将 java、jna、lwjgl、netty 放在同一个 natives 根目录下。
+        val roots = staged.map(::File).filter { it.name == "java" }.mapNotNull { it.parentFile }
         for (i in 0 until args.length()) {
             val arg = args.optString(i)
-            val prefix = prefixes.firstOrNull { arg.startsWith(it) } ?: continue
-            if (arg.substring(prefix.length) in staged) {
+            val (prefix, dir) = prefixes.entries.firstOrNull { arg.startsWith(it.key) } ?: continue
+            val path = arg.substring(prefix.length).trimEnd('/')
+            if (roots.any { File(it, dir).path == path }) {
+                val target = File(stage, dir)
+                if (target.isDirectory || target.mkdirs()) args.put(i, prefix + target.absolutePath)
+            } else if (staged.any { path == it || path.startsWith(it.trimEnd('/') + "/") }) {
                 args.put(i, prefix + stagePath)
+            }
+        }
+        if (File(stage, "libSDL3.so").isFile) {
+            // Android 的 jemalloc 未导出 LWJGL 3.4 所需的 je_malloc_message。
+            val allocator = "-Dorg.lwjgl.system.allocator="
+            if ((0 until args.length()).none { args.optString(it).startsWith(allocator) }) {
+                args.put("${allocator}system")
+                emitLog("LWJGL allocator=system")
+            }
+            args.put("-Dorg.lwjgl.librarypath=$stagePath")
+            for ((module, name) in mapOf(
+                "sdl" to "libSDL3.so",
+                "openal" to "libopenal.so",
+                "shaderc" to "libshaderc.so",
+                "spvc" to "libspirv-cross.so",
+            )) {
+                val library = File(stage, name)
+                if (library.isFile) args.put("-Dorg.lwjgl.$module.libname=${library.absolutePath}")
             }
         }
     }
@@ -317,6 +369,29 @@ class GameService : Service() {
             filesDir.absolutePath.trimEnd('/'),
         )
         return roots.any { normalized == it || normalized.startsWith("$it/") }
+    }
+
+    private fun alignLegacyRuntime(planJson: String): String {
+        val plan = JSONObject(planJson)
+        val home = File(plan.getString("javaHome")).canonicalFile
+        val lib = File(home, "lib")
+        val abi = AndroidRuntimeLayout.legacyAbi(lib, System.getProperty("os.arch", "")) ?: return planJson
+        // JLI 和预加载器必须使用同一 JVM，且 Java 8 依赖架构目录深度定位 rt.jar。
+        val view = File(cacheDir, "jre8-${home.path.hashCode()}")
+        val libs = File(view, "lib")
+        check(libs.mkdirs() || libs.isDirectory)
+        fun link(source: File, target: File) {
+            if (target.canonicalFile == source.canonicalFile) return
+            android.system.Os.symlink(source.absolutePath, target.absolutePath)
+        }
+        for (file in home.listFiles().orEmpty()) {
+            if (file.name != "lib") link(file, File(view, file.name))
+        }
+        for (file in lib.listFiles().orEmpty()) {
+            val original = File(abi, file.name)
+            link(if (original.exists()) original else file, File(libs, file.name))
+        }
+        return plan.put("javaHome", view.absolutePath).toString()
     }
 
     private fun installExitHook(planJson: String) {
