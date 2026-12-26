@@ -17,6 +17,7 @@ import { WidgetGrid, type WidgetEntry } from './dashboard/WidgetGrid.tsx'
 import { WatermarkWidget, AccountWidget, InstanceWidget, AnnouncementWidget } from './dashboard/widgets.tsx'
 import { CustomWidget } from './dashboard/custom/CustomWidget.tsx'
 import { useCustomWidgetStore } from './dashboard/custom/store.ts'
+import { AnniversaryBanner } from '../components/Anniversary.tsx'
 
 function DashboardContent() {
   const { t } = useI18n()
@@ -110,6 +111,7 @@ export default function Dashboard() {
 
   return (
     <PageShell className="relative page-scroll scroll-fade-mask">
+      <AnniversaryBanner />
       <DashboardProvider>
         <DashboardContent />
       </DashboardProvider>
