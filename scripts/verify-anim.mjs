@@ -769,7 +769,10 @@ try {
     errors.slice(0, 3).join(' | '),
   )
 
-  const event = await context.newPage()
+  // 周年场景使用独立 context：前面的页面按真实日期运行，活动期内会播完片头并写入播放标记，
+  // 共享 localStorage 会让这里的首次播放等不到片头
+  const anniversary = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const event = await anniversary.newPage()
   await event.addInitScript(TAURI_MOCK)
   await routeApiToStub(event)
   await mockJava(event)
@@ -789,6 +792,46 @@ try {
   check('周年活动：重播到品牌片尾', await event.locator('.anniversary-signature img').evaluate(img => img.naturalWidth > 0 && getComputedStyle(img.parentElement).color === getComputedStyle(document.querySelector('main')).color))
   await event.keyboard.press('Escape')
   await event.waitForSelector('.first-intro', { state: 'detached' })
+
+  // 连点侧边栏 Logo：第 6 次不放烟花，第 7 次才放。逐次读取烟花计数并严格比较，
+  // 不用等待条件成立的方式——阈值提前时该条件也会在某一刻成立
+  const bursts = () => event.evaluate(async () => (await import('/src/stores/anniversary.ts')).useAnniversary.getState().burst)
+  // 定位不依赖界面语言：Logo 图片的 alt 在所有语言下相同
+  const logo = event.locator('nav button:has(img[alt="Qomicex"])')
+  const before = await bursts()
+  const seen = []
+  for (let i = 1; i <= 7; i++) {
+    await logo.click()
+    seen.push((await bursts()) - before)
+  }
+  check('周年活动：Logo 连点第 7 次才放烟花', JSON.stringify(seen) === JSON.stringify([0, 0, 0, 0, 0, 0, 1]), JSON.stringify(seen))
+
+  // 设置里关闭周年效果：飘雪的 Canvas 与主题光晕都不再挂载。周年开关位于「外观」分类，
+  // 设置页只渲染当前分类，需经 ?tab=appearance 进入
+  const themeSwitch = () => event.locator('label.py-3:has(> [role="switch"])').getByRole('switch')
+  await event.goto(`${VITE_URL}/settings?tab=appearance`)
+  await themeSwitch().waitFor()
+  await themeSwitch().click()
+  await event.locator('canvas.z-40').waitFor({ state: 'detached' })
+  await event.locator('.first-sky').waitFor({ state: 'detached' })
+  check('周年活动：关闭效果后不再挂载飘雪与光晕', (await event.locator('.first-sky').count()) === 0)
+
+  // 主页收起横幅：入口收成一行链接后仍可进入活动页
+  await event.goto(`${VITE_URL}/`)
+  await event.locator('.first-card > button').click()
+  await event.locator('.first-card').waitFor({ state: 'detached' })
+  await event.locator('a[href="/anniversary"]').first().click()
+  await event.waitForURL('**/anniversary')
+  // URL 变化早于页面渲染，需等元素出现后再判断可见
+  await event.waitForSelector('main .anniversary-heading')
+  check('周年活动：收起横幅后入口可用', await event.locator('main .anniversary-heading').isVisible())
+
+  // 重新开启效果，再验证减少动态效果
+  await event.goto(`${VITE_URL}/settings?tab=appearance`)
+  await themeSwitch().click()
+  await event.locator('.first-sky').waitFor()
+  await event.goto(`${VITE_URL}/anniversary`)
+  await event.waitForSelector('main .anniversary-heading')
   await event.emulateMedia({ reducedMotion: 'reduce' })
   await event.waitForSelector('canvas.z-40', { state: 'detached' })
   check('周年活动：减少动态效果时可读统计', (await event.locator('main').innerText()).includes('7,014'))
@@ -799,6 +842,7 @@ try {
     await event.locator('.first-sky').waitFor({ state: phase ? 'visible' : 'detached' })
     check(`周年活动：1 月 ${day} 日`, await event.locator('.first-sky').count() === Number(!!phase))
   }
+  await anniversary.close()
   await browser.close()
 } finally {
   group.killAll()
