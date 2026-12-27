@@ -348,7 +348,9 @@ function drawSnow(canvas: HTMLCanvasElement, speed: number, festive: boolean) {
     last = performance.now(),
     time = 0,
     burst = -2000,
-    next = 1800
+    next = 1800,
+    // 新实例可能复用仍显示上一页画面的 Canvas，首次进入空闲时要先清掉
+    dirty = true
   let x = 0,
     y = 0
   function fire() {
@@ -377,14 +379,21 @@ function drawSnow(canvas: HTMLCanvasElement, speed: number, festive: boolean) {
     time += Math.min(80, now - last) / speed
     last = now
     const resized = canvas.width !== innerWidth || canvas.height !== innerHeight
+    let age = (time - burst) / 1250
+    const idle = flakes.length === 0 && age >= 1
     if (resized) {
       canvas.width = innerWidth
       canvas.height = innerHeight
-    } else if (flakes.length === 0 && (time - burst) / 1250 >= 1) {
-      // 没有雪花也没有进行中的烟花时不重绘全屏画布，避免空转占用主线程
+    } else if (idle) {
+      // 没有雪花也没有进行中的烟花时不逐帧重绘，避免空转占用主线程
+      if (dirty) {
+        ctx.clearRect(0, 0, innerWidth, innerHeight)
+        dirty = false
+      }
       return
     }
     ctx.clearRect(0, 0, innerWidth, innerHeight)
+    dirty = !idle
     ctx.fillStyle = '#91d8ce'
     for (const [a, b, size] of flakes) {
       ctx.globalAlpha = 0.32 + 0.2 * Math.sin(time / 800 + a * 80)
@@ -398,8 +407,8 @@ function drawSnow(canvas: HTMLCanvasElement, speed: number, festive: boolean) {
     if (festive && time >= next) {
       fire()
       next = time + 11000
+      age = 0
     }
-    const age = (time - burst) / 1250
     if (age >= 1) return
     ctx.globalAlpha = 1 - age
     for (let i = 0; i < 60; i++) {
