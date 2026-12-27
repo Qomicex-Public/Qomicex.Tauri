@@ -3606,6 +3606,16 @@ mod tests {
         )
         .unwrap();
         let metadata = parent.join("base.json");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(
+            outside.join("outside.json"),
+            r#"{"assetIndex":{"id":"31"}}"#,
+        )
+        .unwrap();
+        std::fs::write(&metadata, r#"{"inheritsFrom":"../outside"}"#).unwrap();
+        assert!(!supports_graphics_backend(&root, version).await);
+        std::fs::remove_file(&metadata).unwrap();
         let options = crate::services::options::create_options(
             &crate::test_support::core(),
             root.to_str().unwrap(),

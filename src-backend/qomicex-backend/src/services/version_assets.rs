@@ -7,12 +7,19 @@ use serde_json::Value;
 
 /// 沿 `inheritsFrom` 找第一个 `assetIndex.id`（最多 5 层）。
 pub(crate) async fn asset_index_id(game_dir: &Path, version_name: &str) -> Option<String> {
+    let root = tokio::fs::canonicalize(game_dir).await.ok()?;
+    let versions = root.join("versions");
     let mut current = version_name.to_string();
     for _ in 0..5 {
-        let path = game_dir
-            .join("versions")
-            .join(&current)
-            .join(format!("{current}.json"));
+        if !super::instance_config::is_safe_instance_name(&current) {
+            return None;
+        }
+        let path = tokio::fs::canonicalize(versions.join(&current).join(format!("{current}.json")))
+            .await
+            .ok()?;
+        if !path.starts_with(&versions) {
+            return None;
+        }
         let content = tokio::fs::read_to_string(&path).await.ok()?;
         let json: Value = serde_json::from_str(&content).ok()?;
         if let Some(id) = json.get("assetIndex").and_then(|index| index.get("id")) {
