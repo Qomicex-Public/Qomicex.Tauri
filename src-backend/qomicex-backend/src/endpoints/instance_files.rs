@@ -21,8 +21,10 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use qomicex_core::api::options::OptionsProvider;
 use qomicex_core::models::expansion::curseforge::mod_loader_type;
 use qomicex_core::models::expansion::local::LevelDatSettings;
+use qomicex_core::models::local::OptionViewItem;
 
 use crate::error::{ApiError, ApiResult};
 use crate::services::instance::InstanceService;
@@ -2974,52 +2976,69 @@ async fn lan_games(
 // Options (per-instance options.txt; source: C# CreateGameSettingsOptions)
 // =====================================================================
 
+const GRAPHICS_BACKEND: &str = "preferredGraphicsBackend";
+
+async fn supports_graphics_backend(root: &Path, version: &str) -> bool {
+    crate::services::version_assets::asset_index_id(root, version)
+        .await
+        .and_then(|id| id.parse::<u32>().ok())
+        .is_some_and(|id| id >= 31)
+}
+
+async fn option_items(
+    options: &dyn OptionsProvider,
+    language: &str,
+    root: &Path,
+    version: &str,
+) -> ApiResult<Vec<OptionViewItem>> {
+    let mut items = options
+        .get_option_view_items(language)
+        .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?;
+    if let Some(item) = items.iter_mut().find(|item| item.name == GRAPHICS_BACKEND) {
+        item.is_available_in_current_version = supports_graphics_backend(root, version).await;
+        if let Ok(value) = serde_json::from_str::<String>(&item.current_value) {
+            item.current_value = value;
+        }
+    }
+    Ok(items)
+}
+
 /// GET /instance/{id}/files/options — list all game settings.
 async fn options_list(
     State(state): State<SharedState>,
     AxumPath(id): AxumPath<String>,
-) -> ApiResult<Json<Vec<qomicex_core::models::local::OptionViewItem>>> {
+) -> ApiResult<Json<Vec<OptionViewItem>>> {
     let r = resolve(&id, &state)?;
     let inst = state
         .instance
         .get_by_id(&id)
         .ok_or_else(|| instance_not_found(&id))?;
     let language = settings::load_settings().language;
-    let items = crate::services::options::create_options(
+    let options = crate::services::options::create_options(
         &state.core,
         r.game_dir.to_str().unwrap_or_default(),
         &r.version,
         &inst.game_version,
         r.isolated,
-    )
-    .get_option_view_items(&language)
-    .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?;
-    Ok(Json(items))
+    );
+    let root = to_absolute(Path::new(&inst.game_dir));
+    Ok(Json(
+        option_items(options.as_ref(), &language, &root, &r.version).await?,
+    ))
 }
 
 /// GET /instance/{id}/files/options/{name} — single option definition.
 async fn options_get(
     State(state): State<SharedState>,
     AxumPath((id, name)): AxumPath<(String, String)>,
-) -> ApiResult<Json<qomicex_core::models::local::OptionViewItem>> {
-    let r = resolve(&id, &state)?;
-    let inst = state
-        .instance
-        .get_by_id(&id)
-        .ok_or_else(|| instance_not_found(&id))?;
-    let language = settings::load_settings().language;
-    let item = crate::services::options::create_options(
-        &state.core,
-        r.game_dir.to_str().unwrap_or_default(),
-        &r.version,
-        &inst.game_version,
-        r.isolated,
-    )
-    .get_option_view_items(&language)
-    .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?
-    .into_iter()
-    .find(|item| item.name == name)
-    .ok_or_else(|| ApiError::not_found("OPTION_NOT_FOUND", format!("Option '{name}' not found")))?;
+) -> ApiResult<Json<OptionViewItem>> {
+    let Json(items) = options_list(State(state), AxumPath(id)).await?;
+    let item = items
+        .into_iter()
+        .find(|item| item.name == name)
+        .ok_or_else(|| {
+            ApiError::not_found("OPTION_NOT_FOUND", format!("Option '{name}' not found"))
+        })?;
     Ok(Json(item))
 }
 
@@ -3041,8 +3060,29 @@ async fn options_put(
         &inst.game_version,
         r.isolated,
     );
+    let root = to_absolute(Path::new(&inst.game_dir));
+    write_option(
+        options.as_ref(),
+        &root,
+        &r.version,
+        &inst.game_version,
+        &name,
+        body.value,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn write_option(
+    options: &dyn OptionsProvider,
+    root: &Path,
+    version: &str,
+    game_version: &str,
+    name: &str,
+    value: String,
+) -> ApiResult<()> {
     let Some(definition) = options
-        .get_definition(&name)
+        .get_definition(name)
         .map_err(|e| ApiError::internal(format!("读取 options.txt 失败: {e}")))?
     else {
         return Err(ApiError::bad_request(
@@ -3050,19 +3090,32 @@ async fn options_put(
             format!("Option '{name}' not found"),
         ));
     };
-    if !definition.is_available_in_current_version {
+    if !definition.is_available_in_current_version
+        || (name == GRAPHICS_BACKEND && !supports_graphics_backend(root, version).await)
+    {
         return Err(ApiError::bad_request(
             "OPTION_NOT_AVAILABLE",
             format!(
                 "Option '{name}' is not available in version '{}'",
-                inst.game_version
+                game_version
             ),
         ));
     }
+    // Minecraft 将图形后端保存为 JSON 字符串，API 与其他枚举一样使用裸值。
+    let value = if name == GRAPHICS_BACKEND {
+        if !definition.valid_values_raw.split(',').any(|v| v == value) {
+            return Err(ApiError::bad_request(
+                "INVALID_OPTION_VALUE",
+                format!("Invalid value for '{name}'"),
+            ));
+        }
+        format!("\"{value}\"")
+    } else {
+        value
+    };
     options
-        .set_option(&name, &body.value)
-        .map_err(|e| ApiError::internal(format!("写入 options.txt 失败: {e}")))?;
-    Ok(StatusCode::NO_CONTENT)
+        .set_option(name, &value)
+        .map_err(|e| ApiError::internal(format!("写入 options.txt 失败: {e}")))
 }
 
 #[derive(Deserialize)]
@@ -3537,6 +3590,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn graphics_backend_requires_asset_index_and_round_trips_json_strings() {
+        let root = temp_dir("graphics-backend");
+        let version = "custom-loader";
+        let child = root.join("versions").join(version);
+        let parent = root.join("versions").join("base");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(&parent).unwrap();
+        std::fs::write(
+            child.join("custom-loader.json"),
+            r#"{"inheritsFrom":"base"}"#,
+        )
+        .unwrap();
+        let metadata = parent.join("base.json");
+        let options = crate::services::options::create_options(
+            &crate::test_support::core(),
+            root.to_str().unwrap(),
+            version,
+            "1.20.1",
+            true,
+        );
+        let read = async || {
+            option_items(options.as_ref(), "en-US", &root, version)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|item| item.name == GRAPHICS_BACKEND)
+                .unwrap()
+        };
+        let write = |value: &str| {
+            write_option(
+                options.as_ref(),
+                &root,
+                version,
+                "1.20.1",
+                GRAPHICS_BACKEND,
+                value.to_string(),
+            )
+        };
+        assert!(!read().await.is_available_in_current_version);
+        for id in ["30", r#""legacy""#, r#""1.20""#, "null"] {
+            std::fs::write(&metadata, format!(r#"{{"assetIndex":{{"id":{id}}}}}"#)).unwrap();
+            assert!(!read().await.is_available_in_current_version);
+            assert_eq!(
+                write("vulkan").await.unwrap_err().code,
+                "OPTION_NOT_AVAILABLE"
+            );
+        }
+        assert!(!child.join("options.txt").exists());
+
+        std::fs::write(&metadata, r#"{"assetIndex":{"id":"31"}}"#).unwrap();
+        let item = read().await;
+        assert!(item.is_available_in_current_version);
+        assert_eq!(item.value_kind, "Enum");
+        assert_eq!(item.valid_values_raw, "default,opengl,vulkan");
+        for value in ["default", "opengl", "vulkan"] {
+            write(value).await.unwrap();
+            assert_eq!(read().await.current_value, value);
+            assert_eq!(
+                std::fs::read_to_string(child.join("options.txt"))
+                    .unwrap()
+                    .trim(),
+                format!(r#"{GRAPHICS_BACKEND}:"{value}""#)
+            );
+        }
+        std::fs::write(&metadata, r#"{"assetIndex":{"id":32}}"#).unwrap();
+        assert_eq!(
+            write("unknown").await.unwrap_err().code,
+            "INVALID_OPTION_VALUE"
+        );
+        assert_eq!(read().await.current_value, "vulkan");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// 更新检查缓存必须按加载器校验（PR #258 评审指出）。

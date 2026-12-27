@@ -28,6 +28,8 @@ use qomicex_core::models::version_metadata::Library;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::services::version_assets::asset_index_id;
+
 /// Qomicex.Libraries 生产环境。
 pub(crate) const ADAPTATION_BASE: &str = "https://libraries.qomicex.cn";
 /// 清单更新频率低，进程内缓存一天，失败不缓存。
@@ -138,7 +140,7 @@ pub async fn adaptation(
     let Some((os, arch)) = target_platform() else {
         return Adaptation::default();
     };
-    let Some(asset_id) = asset_index_id(game_dir, version_name).await else {
+    let Some(asset_id) = asset_index_id(Path::new(game_dir), version_name).await else {
         tracing::warn!(version = version_name, "未找到 assetIndex，跳过兼容库注入");
         return Adaptation::default();
     };
@@ -409,28 +411,6 @@ async fn version_library_names(game_dir: &str, version_name: &str) -> Vec<String
     names
 }
 
-/// 沿 `inheritsFrom` 找第一个 `assetIndex.id`（最多 5 层）。
-async fn asset_index_id(game_dir: &str, version_name: &str) -> Option<String> {
-    let mut current = version_name.to_string();
-    for _ in 0..5 {
-        let path = Path::new(game_dir)
-            .join("versions")
-            .join(&current)
-            .join(format!("{current}.json"));
-        let content = tokio::fs::read_to_string(&path).await.ok()?;
-        let json: Value = serde_json::from_str(&content).ok()?;
-        if let Some(id) = json.get("assetIndex").and_then(|index| index.get("id")) {
-            return match id {
-                Value::String(value) => Some(value.clone()),
-                Value::Number(value) => Some(value.to_string()),
-                _ => None,
-            };
-        }
-        current = json.get("inheritsFrom")?.as_str()?.to_string();
-    }
-    None
-}
-
 fn bucket_for(asset_id: &str) -> Option<&'static str> {
     if let Ok(id) = asset_id.parse::<u32>() {
         return Some(if id >= 33 { "3.4.3" } else { "3.3.3" });
@@ -628,7 +608,7 @@ mod tests {
         )
         .unwrap();
 
-        let id = asset_index_id(&root.to_string_lossy(), "1.20.1-Fabric-0.15.0").await;
+        let id = asset_index_id(&root, "1.20.1-Fabric-0.15.0").await;
         assert_eq!(id.as_deref(), Some("1.20"));
         let _ = std::fs::remove_dir_all(&root);
     }

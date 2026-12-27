@@ -114,8 +114,8 @@
   {
     "name": "preferredGraphicsBackend",
     "defaultValue": "default",
-    "validValues": "default（默认）、opengl（OpenGL）或vulkan（Vulkan）",
-    "introducedVersion": "26.2",
+    "validValues": "default,opengl,vulkan",
+    "introducedVersion": "",
     "introducedVersionRaw": "26.2-snapshot-1（26.2）",
     "category": "general"
   },
