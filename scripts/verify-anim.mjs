@@ -816,6 +816,14 @@ try {
   await event.locator('.first-sky').waitFor({ state: 'detached' })
   check('周年活动：关闭效果后不再挂载飘雪与光晕', (await event.locator('.first-sky').count()) === 0)
 
+  // 关闭状态下清除播放标记后重新加载：片头不应自动挂载
+  await event.evaluate(() => localStorage.removeItem('qmx-1st-film'))
+  await event.reload()
+  await themeSwitch().waitFor()
+  await event.waitForTimeout(800)
+  check('周年活动：关闭效果后不自动播放片头', (await event.locator('.first-intro').count()) === 0)
+  await event.evaluate(() => localStorage.setItem('qmx-1st-film', '1'))
+
   // 主页收起横幅：入口收成一行链接后仍可进入活动页
   await event.goto(`${VITE_URL}/`)
   await event.locator('.first-card > button').click()
