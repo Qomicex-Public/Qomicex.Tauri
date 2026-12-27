@@ -2945,19 +2945,26 @@ function GameListSettingEditor({ name, value, onChange, t }: {
   )
 }
 
-function GameSettingsTab({ instanceId, refreshKey, onRefresh: _onRefresh }: { instanceId: string; refreshKey: number; onRefresh: () => void }) {
+function useInstanceGameSettings(instanceId: string | undefined, active: boolean, refreshKey: number) {
   const { notify } = useMessageBox()
   const { t } = useI18n()
-  const [search, setSearch] = useState('')
   const [settings, setSettings] = useState<GameSettingDto[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState<Set<string>>(new Set())
-  const [listeningKey, setListeningKey] = useState<string | null>(null)
 
+  const request = useRef<symbol | null>(null)
   const load = useCallback(async () => {
+    if (!instanceId) return
+    const seq = Symbol()
+    request.current = seq
     setLoading(true)
-    try { const data = await getGameSettings(instanceId); setSettings(data) }
+    try {
+      const data = await getGameSettings(instanceId)
+      if (seq !== request.current) return
+      setSettings(data)
+    }
     catch (e) {
+      if (seq !== request.current) return
       setSettings([])
       // 读取失败会被静默显示成「暂无游戏设置」，与实例本就没有设置项无法区分，
       // 用户会以为这个页面坏了；这里必须把失败原因说出来。
@@ -2966,18 +2973,14 @@ function GameSettingsTab({ instanceId, refreshKey, onRefresh: _onRefresh }: { in
     setLoading(false)
   }, [instanceId, notify])
 
-  useEffect(() => { load() }, [load, refreshKey])
-
-  const filtered = useMemo(() => {
-    if (!search) return settings
-    const q = search.toLowerCase()
-    return settings.filter(s =>
-      s.name.toLowerCase().includes(q) ||
-      s.description.toLowerCase().includes(q)
-    )
-  }, [settings, search])
+  useEffect(() => {
+    if (active) void load()
+    return () => { request.current = null }
+  }, [load, active, refreshKey])
 
   const handleChange = useCallback(async (name: string, value: string) => {
+    if (!instanceId) return
+    const pending = request.current
     setSettings(prev => prev.map(s => s.name === name ? { ...s, currentValue: value } : s))
     setSaving(prev => new Set(prev).add(name))
     try { await setGameSetting(instanceId, name, value) }
@@ -2987,7 +2990,7 @@ function GameSettingsTab({ instanceId, refreshKey, onRefresh: _onRefresh }: { in
       // 重新拉取一次，让界面回到服务器上的真实值（load 自带 loading 态）。
       // 不 await：保存已经结束（失败），saving 标记应立即清除，重新加载异步进行。
       notify(e instanceof ApiError ? e.displayMessage : String(e), 'error')
-      void load()
+      if (pending === request.current) void load()
     }
     setSaving(prev => {
       const next = new Set(prev)
@@ -2995,6 +2998,45 @@ function GameSettingsTab({ instanceId, refreshKey, onRefresh: _onRefresh }: { in
       return next
     })
   }, [instanceId, notify, load])
+
+  const backendLabel = t('instanceDetail.gamesettings.graphicsBackend')
+  const backendOptions: Record<string, string> = {
+    default: t('instanceDetail.gamesettings.graphicsBackendDefault'),
+    opengl: 'OpenGL',
+    vulkan: 'Vulkan',
+  }
+  const backend = settings.find(s => s.name === 'preferredGraphicsBackend' && s.isAvailableInCurrentVersion)
+  const backendSelect = !loading && backend ? (
+    <Select
+      value={backend.currentValue}
+      disabled={saving.has(backend.name)}
+      onChange={value => handleChange(backend.name, value)}
+      className="w-full"
+    >
+      {Object.entries(backendOptions).map(([value, label]) => (
+        <SelectOption key={value} value={value}>{label}</SelectOption>
+      ))}
+    </Select>
+  ) : null
+
+  return { settings, loading, saving, handleChange, backend, backendLabel, backendOptions, backendSelect }
+}
+
+function GameSettingsTab({ gameSettings }: { gameSettings: ReturnType<typeof useInstanceGameSettings> }) {
+  const { t } = useI18n()
+  const [search, setSearch] = useState('')
+  const [listeningKey, setListeningKey] = useState<string | null>(null)
+  const { settings, loading, saving, handleChange, backendLabel, backendOptions, backendSelect } = gameSettings
+  const visibleSettings = useMemo(() => settings.filter(s =>
+    s.name !== 'preferredGraphicsBackend' || s.isAvailableInCurrentVersion
+  ), [settings])
+  const query = search.toLowerCase()
+  const filtered = visibleSettings.filter(s =>
+    s.name.toLowerCase().includes(query) ||
+    s.description.toLowerCase().includes(query) ||
+    (s.name === 'preferredGraphicsBackend' &&
+      [backendLabel, s.validValuesRaw, ...Object.values(backendOptions)].some(v => v.toLowerCase().includes(query)))
+  )
 
   const parseRange = (vv: string): [number, number, number, boolean] | null => {
     const m = vv.match(/^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)$/)
@@ -3056,7 +3098,7 @@ function GameSettingsTab({ instanceId, refreshKey, onRefresh: _onRefresh }: { in
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('instanceDetail.gamesettings.search')} className="h-8 pl-8 text-xs" />
           </div>
         </div>
-        {!loading && <span className="shrink-0 text-xs font-normal text-muted-foreground">({settings.length})</span>}
+        {!loading && <span className="shrink-0 text-xs font-normal text-muted-foreground">({visibleSettings.length})</span>}
       </div>
         <ContentTransition loading={loading} skeleton={
           <div className="space-y-3 p-4">
@@ -3081,11 +3123,12 @@ function GameSettingsTab({ instanceId, refreshKey, onRefresh: _onRefresh }: { in
               const range = parseRange(s.validValuesRaw)
               const enumOpts = parseEnum(s.validValuesRaw)
               const keybind = isKeybinding(s.name)
+              const graphicsBackend = s.name === 'preferredGraphicsBackend'
               return (
                 <div key={s.name} className="flex items-center justify-between gap-3 rounded-lg px-3 py-1.5 transition-colors hover:bg-accent/50 min-w-0">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-sm font-medium truncate">{s.name}</span>
+                      <span className="text-sm font-medium truncate">{graphicsBackend ? backendLabel : s.name}</span>
                       {saving.has(s.name) && <span className="shrink-0 text-[10px] text-muted-foreground">...</span>}
                     </div>
                     <p className="text-xs text-muted-foreground truncate">{s.description}</p>
@@ -3110,8 +3153,14 @@ function GameSettingsTab({ instanceId, refreshKey, onRefresh: _onRefresh }: { in
                         {listeningKey === s.name ? t('instanceDetail.gamesettings.pressKey') : formatKeyDisplay(s.currentValue)}
                       </button>
                     )}
-                    {!keybind && s.valueKind === 'Enum' && enumOpts.length > 0 && (
-                      <Select value={s.currentValue} onChange={(v) => handleChange(s.name, v)} className="w-full" placeholder={t('common.select')}>
+                    {graphicsBackend && backendSelect}
+                    {!graphicsBackend && !keybind && s.valueKind === 'Enum' && enumOpts.length > 0 && (
+                      <Select
+                        value={s.currentValue}
+                        onChange={(v) => handleChange(s.name, v)}
+                        className="w-full"
+                        placeholder={t('common.select')}
+                      >
                         {enumOpts.map((opt) => (
                           <SelectOption key={opt} value={opt}>{opt}</SelectOption>
                         ))}
@@ -3318,6 +3367,7 @@ export default function InstanceDetailPage() {
   const [schematicsRefresh, setSchematicsRefresh] = useState(0)
   const [serversRefresh, setServersRefresh] = useState(0)
   const [gameSettingsRefresh, setGameSettingsRefresh] = useState(0)
+  const gameSettings = useInstanceGameSettings(id, tab === 'settings' || tab === 'gamesettings', gameSettingsRefresh)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
   const [selectedAccountUuid, setSelectedAccountUuid] = useState<string | null>(null)
   const [groups, setGroups] = useState<InstanceGroup[]>([])
@@ -3467,6 +3517,7 @@ export default function InstanceDetailPage() {
       if (currentIdRef.current !== requestId || sequence !== saveSeqRef.current) return
       setInstance(updated)
       cacheSet(`api-instance-${requestId}`, updated)
+      if ('versionIsolation' in patch) setGameSettingsRefresh(k => k + 1)
       // 专家模式改变封顶：重新拉推荐，否则滑杆上限停留在旧值。
       if ('memoryExpertMode' in patch) {
         const planSeq = ++memPlanSeqRef.current
@@ -4386,6 +4437,13 @@ export default function InstanceDetailPage() {
                     }
                   />
                 )}
+                {gameSettings.backendSelect && (
+                  <SettingRow
+                    label={gameSettings.backendLabel}
+                    description={gameSettings.backend?.description}
+                    control={gameSettings.backendSelect}
+                  />
+                )}
                 <SettingRow
                   label={t('instanceDetail.settingsTab.processPriority')}
                   description={t('instanceDetail.settingsTab.processPriorityDesc')}
@@ -4500,7 +4558,7 @@ export default function InstanceDetailPage() {
           <TabContent direction="vertical" activeTab={tab} tabId="datapacks"><DataPacksTab instanceId={id!} gameDir={gameDir} gameVersion={instance.gameVersion} loader={instance.loader ?? undefined} refreshKey={dataPacksRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-datapacks`); setDataPacksRefresh(k => k + 1) }} /></TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="schematics"><SchematicsTab instanceId={id!} gameDir={gameDir} refreshKey={schematicsRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-schematics`); setSchematicsRefresh(k => k + 1) }} /></TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="servers"><ServersTab instanceId={id!} refreshKey={serversRefresh} onRefresh={() => setServersRefresh(k => k + 1)} onQuickJoinServer={(ip) => handleQuickLaunch({ joinServer: ip })} /></TabContent>
-          <TabContent direction="vertical" activeTab={tab} tabId="gamesettings"><GameSettingsTab instanceId={id!} refreshKey={gameSettingsRefresh} onRefresh={() => setGameSettingsRefresh(k => k + 1)} /></TabContent>
+          <TabContent direction="vertical" activeTab={tab} tabId="gamesettings"><GameSettingsTab gameSettings={gameSettings} /></TabContent>
         </div>
       </div>
       <AccountSelectDialog

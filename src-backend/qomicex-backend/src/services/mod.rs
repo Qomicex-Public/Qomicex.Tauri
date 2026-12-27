@@ -60,4 +60,5 @@ pub mod technic;
 pub mod trace;
 pub mod translation;
 pub mod update_channel;
+pub(crate) mod version_assets;
 pub mod world_view;
