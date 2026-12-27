@@ -3517,6 +3517,7 @@ export default function InstanceDetailPage() {
       if (currentIdRef.current !== requestId || sequence !== saveSeqRef.current) return
       setInstance(updated)
       cacheSet(`api-instance-${requestId}`, updated)
+      if ('versionIsolation' in patch) setGameSettingsRefresh(k => k + 1)
       // 专家模式改变封顶：重新拉推荐，否则滑杆上限停留在旧值。
       if ('memoryExpertMode' in patch) {
         const planSeq = ++memPlanSeqRef.current

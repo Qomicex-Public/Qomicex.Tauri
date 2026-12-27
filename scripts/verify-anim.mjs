@@ -687,7 +687,7 @@ try {
   })
   check('分类卡：上滑回顶后恢复高度', (restored?.h ?? 0) > 0, JSON.stringify(restored))
 
-  const instance = { id: 'graphics', name: 'graphics', gameDir: '.minecraft', gameVersion: '26.2' }
+  const instance = { id: 'graphics', name: 'graphics', gameDir: '.minecraft', gameVersion: '26.2', versionIsolation: true }
   const backend = {
     name: 'preferredGraphicsBackend',
     description: '',
@@ -699,9 +699,13 @@ try {
   const writes = []
   await page.route('**/api/account', route => route.fulfill({ json: [] }))
   await page.route('**/api/instance', route => route.fulfill({ json: [instance] }))
-  await page.route('**/api/instance/graphics', route => route.fulfill({ json: instance }))
+  await page.route('**/api/instance/graphics', route => {
+    if (route.request().method() === 'PUT') Object.assign(instance, route.request().postDataJSON())
+    return route.fulfill({ json: instance })
+  })
   await page.route('**/api/instance/graphics/files/options', route => route.fulfill({ json: [
-    backend, { ...backend, name: 'otherOption', validValuesRaw: 'low,high', currentValue: 'low' },
+    instance.versionIsolation ? backend : { ...backend, currentValue: 'vulkan' },
+    { ...backend, name: 'otherOption', validValuesRaw: 'low,high', currentValue: 'low' },
   ] }))
   await page.route('**/api/instance/graphics/files/options/preferredGraphicsBackend', async route => {
     writes.push(route.request().postDataJSON().value)
@@ -745,6 +749,14 @@ try {
   await page.getByText('otherOption', { exact: true }).waitFor()
   check('启动：切换 OpenGL 后游戏设置同步回显', writes.join(',') === 'vulkan,opengl' &&
     await page.getByRole('button', { name: 'OpenGL', exact: true }).isVisible())
+  await page.locator('main').getByText('设置', { exact: true }).first().click()
+  await page.getByRole('button', { name: '开启', exact: true }).click()
+  await Promise.all([
+    page.waitForResponse('**/instance/graphics/files/options'),
+    page.getByRole('button', { name: '关闭', exact: true }).click(),
+  ])
+  await page.getByRole('button', { name: 'Vulkan', exact: true }).waitFor()
+  check('启动：关闭版本隔离后读取共享配置且不写入', instance.versionIsolation === false && writes.length === 2)
 
   check(
     '无页面级 JS 异常',
