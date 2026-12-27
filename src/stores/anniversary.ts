@@ -16,9 +16,26 @@ export const isAnniversaryPreview =
 export const phaseAt = (now: number): Stage | null =>
   now < start || now >= end ? null : now < midnight ? 'before' : now < results ? 'today' : 'after'
 
+// localStorage 在隐私模式或配额不足时可能抛错：读取失败按未设置处理，写入失败不能挡住界面操作
+export function readPreference(key: string) {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+export function savePreference(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // 写不进去只影响下次启动的偏好，当前会话的状态更新不能因此中断
+  }
+}
+
 export const useAnniversary = create(() => ({
   phase: (isAnniversaryPreview ? 'today' : phaseAt(Date.now())) as Stage | null,
-  enabled: localStorage.getItem('qmx-1st-off') !== '1',
+  enabled: readPreference('qmx-1st-off') !== '1',
   burst: 0,
   replay: 0,
 }))

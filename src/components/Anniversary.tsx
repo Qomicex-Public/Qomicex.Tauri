@@ -11,6 +11,8 @@ import {
   isAnniversaryPreview,
   midnight,
   phaseAt,
+  readPreference,
+  savePreference,
   start,
   useAnniversary,
 } from '../stores/anniversary.ts'
@@ -40,8 +42,8 @@ export function AnniversarySetting() {
         <Switch
           checked={enabled}
           onCheckedChange={(value) => {
-            localStorage.setItem('qmx-1st-off', value ? '0' : '1')
             useAnniversary.setState({ enabled: !!value })
+            savePreference('qmx-1st-off', value ? '0' : '1')
           }}
         />
       </label>
@@ -72,7 +74,7 @@ export function AnniversaryLogo() {
 export function AnniversaryBanner() {
   const phase = useAnniversary((s) => s.phase)
   const t = useText()
-  const [small, hide] = useState(() => localStorage.getItem('qmx-1st-small') === '1')
+  const [small, hide] = useState(() => readPreference('qmx-1st-small') === '1')
   if (!phase) return null
   if (small)
     return (
@@ -97,7 +99,7 @@ export function AnniversaryBanner() {
         className="text-xs"
         onClick={() => {
           hide(true)
-          localStorage.setItem('qmx-1st-small', '1')
+          savePreference('qmx-1st-small', '1')
         }}
       >
         {t('collapse')}
@@ -232,9 +234,15 @@ export function AnniversaryLayer() {
     function tick() {
       clearTimeout(timer)
       const now = Date.now()
-      const next = isAnniversaryPreview ? useAnniversary.getState().phase : phaseAt(now)
+      if (isAnniversaryPreview) {
+        // 预览模式的阶段由人工切换，与真实日期无关；按日期边界调度会在边界过去后以非正延迟反复触发
+        setSeconds(null)
+        timer = window.setTimeout(tick, 3600000)
+        return
+      }
+      const next = phaseAt(now)
       if (next !== useAnniversary.getState().phase) useAnniversary.setState({ phase: next })
-      const delta = isAnniversaryPreview ? Infinity : midnight - now
+      const delta = midnight - now
       setSeconds(delta <= 10000 && delta > -4000 ? Math.ceil(delta / 1000) : null)
       if (!next && now > midnight) return
       const boundary = !next
@@ -299,7 +307,7 @@ function Celebration() {
       show(false)
       return
     }
-    if (!isAnniversaryPreview && handled.current === replay && localStorage.getItem('qmx-1st-film'))
+    if (!isAnniversaryPreview && handled.current === replay && readPreference('qmx-1st-film'))
       return
     show(true)
   }, [motion.enabled, motion.multiplier, replay])
@@ -316,8 +324,8 @@ function Celebration() {
           speed={motion.multiplier}
           finish={() => {
             handled.current = replay
-            localStorage.setItem('qmx-1st-film', '1')
             show(false)
+            savePreference('qmx-1st-film', '1')
           }}
         />
       )}
@@ -368,9 +376,13 @@ function drawSnow(canvas: HTMLCanvasElement, speed: number, festive: boolean) {
     if (now - last < 32) return
     time += Math.min(80, now - last) / speed
     last = now
-    if (canvas.width !== innerWidth || canvas.height !== innerHeight) {
+    const resized = canvas.width !== innerWidth || canvas.height !== innerHeight
+    if (resized) {
       canvas.width = innerWidth
       canvas.height = innerHeight
+    } else if (flakes.length === 0 && (time - burst) / 1250 >= 1) {
+      // 没有雪花也没有进行中的烟花时不重绘全屏画布，避免空转占用主线程
+      return
     }
     ctx.clearRect(0, 0, innerWidth, innerHeight)
     ctx.fillStyle = '#91d8ce'
