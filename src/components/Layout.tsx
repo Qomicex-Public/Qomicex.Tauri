@@ -23,6 +23,7 @@ import { applyScrollContainment } from '@qomicex/plugin-ui'
 import { useGlassRepaint } from '../hooks/useGlassRepaint.ts'
 import { logWarn } from '../lib/frontendLog.ts'
 import { MEDIA_PLAYBACK_SUPPORTED } from '../lib/mediaSupport.ts'
+import { AnniversaryLayer } from '../components/Anniversary.tsx'
 
 /** 动图关闭时用 canvas 截取首帧静态渲染（GIF/APNG/WebP 无原生停帧能力）。
     跨源图片 drawImage 合法（仅读取像素受限），故无需 crossOrigin。 */
@@ -106,7 +107,7 @@ function DebugEffects() {
   )
 }
 
-export default function Layout() {
+export default function Layout({ celebrationReady = true }: { celebrationReady?: boolean }) {
   const [bg, setBg] = useState('')
   const [bgFailed, setBgFailed] = useState(false)
   const [opacity, setOpacity] = useState(() => getSettings().bgOverlayOpacity ?? 78)
@@ -275,6 +276,7 @@ export default function Layout() {
           </div>
         </div>
       </div>
+      {celebrationReady && <AnniversaryLayer />}
       <ScrollToTop />
     </div>
     </DebugProvider>

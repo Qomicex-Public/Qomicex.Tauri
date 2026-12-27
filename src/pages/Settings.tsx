@@ -77,6 +77,7 @@ import { resolveIsAndroid, IS_ANDROID_BUILD } from '../lib/platform.ts'
 import { listRenderers, readInstalledRenderer, readInstalledRenderers, rendererLabel, saveInstalledRenderer } from '../api/renderers.ts'
 import type { InstalledRenderer } from '../api/renderers.ts'
 import RendererDownloadDialog from '../components/RendererDownloadDialog.tsx'
+import { AnniversarySetting } from '../components/Anniversary.tsx'
 
 const CATEGORIES = [
   { id: 'launcher', icon: Rocket },
@@ -2960,6 +2961,7 @@ export default function Settings() {
               </SettingSection>
 
               <SettingSection title={t('settings.appearance.animations')} icon={<Palette className="h-4 w-4" />}>
+                <AnniversarySetting />
                 <SettingRow
                   label={t('settings.appearance.animations')}
                   description={t('settings.appearance.animationsDesc')}

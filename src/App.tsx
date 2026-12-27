@@ -63,6 +63,7 @@ import { activatePlugin, deactivatePlugin, sortByDependencies } from './plugins/
 import { checkStoreUpdates } from './api/pluginStore.ts'
 import './plugins/plugin-registry.ts'
 import type { PluginState } from './plugins/types.ts'
+import { AnniversaryPage } from './components/Anniversary.tsx'
 
 /** 独立日志窗口模式：`?logWindow=1&instance=<id>`（由「测试游戏」打开的 Tauri 子窗口）。 */
 const LOG_WINDOW_INSTANCE: string | null =
@@ -536,10 +537,11 @@ function AppContent() {
         />
         <ErrorBoundary>
           <Routes>
-            <Route element={<Layout />}>
+            <Route element={<Layout celebrationReady={backendState === 'ready' && settingsReady && !showWizard} />}>
               {backendState === 'ready' ? (
                 <>
                   <Route path="/" element={<Dashboard />} />
+                  <Route path="/anniversary" element={<AnniversaryPage />} />
                   <Route path="/instances" element={<Instances />} />
                   <Route path="/instances/:id" element={<InstanceDetailPage />} />
                   <Route path="/downloads" element={<DownloadCenter />} />
