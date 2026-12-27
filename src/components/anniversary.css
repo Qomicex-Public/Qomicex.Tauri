@@ -1,5 +1,8 @@
-/* Copyright (C) 2026 Qomicex Launcher Contributors
- * SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * Copyright (C) 2026 Qomicex Launcher Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
 .first-sky {
   background: radial-gradient(ellipse at 80% 0%, hsl(var(--primary) / 0.07), transparent 55%);
 }
