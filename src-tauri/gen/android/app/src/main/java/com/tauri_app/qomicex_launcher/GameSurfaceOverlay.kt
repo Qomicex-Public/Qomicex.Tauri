@@ -40,7 +40,7 @@ object GameSurfaceOverlay {
     private val main = Handler(Looper.getMainLooper())
     private var activityRef: WeakReference<Activity>? = null
     private var root: FrameLayout? = null
-    private var surfaceView: SurfaceView? = null
+    private var surfaceView: View? = null
     private var overlayHost: GameOverlayHost? = null
     private var hiddenChildren = mutableListOf<Pair<View, Int>>()
     private var serviceRef: IGameService? = null
@@ -66,6 +66,10 @@ object GameSurfaceOverlay {
     private var menuOpen = false
     @Volatile
     private var suspended = false
+        set(value) {
+            field = value
+            (activityRef?.get() as? MainActivity)?.setLauncherVisible(root == null || value)
+        }
     @Volatile
     private var surfaceActive = false
 
@@ -87,9 +91,43 @@ object GameSurfaceOverlay {
 
     fun install(activity: Activity) {
         activityRef = WeakReference(activity)
+        (activity as? MainActivity)?.setLauncherVisible(root == null || suspended)
     }
 
-    fun show(service: IGameService) {
+    private fun sdlTexture(activity: Activity, service: IGameService): View {
+        return android.view.TextureView(activity).apply {
+            surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                private var output: android.view.Surface? = null
+
+                override fun onSurfaceTextureAvailable(texture: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                    if (!surfaceActive) return
+                    val surface = android.view.Surface(texture)
+                    output = surface
+                    call("setSurface") { service.setSurface(surface) }
+                    onSurfaceTextureSizeChanged(texture, w, h)
+                }
+
+                override fun onSurfaceTextureSizeChanged(texture: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                    windowWidth = w
+                    windowHeight = h
+                    if (surfaceActive) call("surfaceChanged") { service.surfaceChanged(w, h) }
+                }
+
+                override fun onSurfaceTextureDestroyed(texture: android.graphics.SurfaceTexture): Boolean {
+                    if (surfaceActive) call("surfaceDestroyed") { service.surfaceDestroyed() }
+                    output?.release()
+                    output = null
+                    windowWidth = 0
+                    windowHeight = 0
+                    return true
+                }
+
+                override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) = Unit
+            }
+        }
+    }
+
+    fun show(service: IGameService, useSdlTexture: Boolean = false) {
         val activity = activityRef?.get()
         if (activity == null) {
             Log.w(TAG, "覆盖层未安装或 Activity 已回收，跳过 Surface")
@@ -105,7 +143,8 @@ object GameSurfaceOverlay {
             val container = FrameLayout(activity).apply {
                 setBackgroundColor(Color.TRANSPARENT)
             }
-            val gameSurface = SurfaceView(activity)
+            val gameSurface = if (useSdlTexture) sdlTexture(activity, service) else SurfaceView(activity)
+            if (gameSurface is SurfaceView) {
             gameSurface.holder.setFormat(PixelFormat.OPAQUE)
             gameSurface.holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
@@ -131,6 +170,7 @@ object GameSurfaceOverlay {
                     call("surfaceDestroyed") { service.surfaceDestroyed() }
                 }
             })
+            }
             gameSurface.setOnTouchListener { touched, event ->
                 handleTouch(service, touched, event)
             }

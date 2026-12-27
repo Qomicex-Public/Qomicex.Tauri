@@ -20,4 +20,5 @@ interface IGameService {
     void setGamepadButton(int button, boolean pressed);
     void setGamepadAxis(int axis, float value);
     void resetGamepad();
+    int gamePid();
 }

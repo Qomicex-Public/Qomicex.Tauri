@@ -53,6 +53,10 @@ pub struct InstallRequestData {
     pub loader: Option<String>,
     pub loader_version: Option<String>,
     pub addons: Vec<String>,
+    /// 是否合并加载器默认 addon（`fabric-api` / `qsl`）。整合包自带完整模组清单，
+    /// 注入默认 addon 会与包内 fabric-api 争用同一目标文件或并存两个版本（issue #598），
+    /// 整合包管线传 false。
+    pub include_default_addons: bool,
     pub download_threads: i32,
     pub version_isolation: bool,
     pub download_source_id: i32,
@@ -132,6 +136,7 @@ pub async fn run_install_pipeline(
         loader,
         loader_version,
         addons,
+        include_default_addons,
         download_threads,
         version_isolation,
         download_source_id,
@@ -160,7 +165,8 @@ pub async fn run_install_pipeline(
 
     // 分步计划（下载中心卡片步骤列表的数据源）。按入参静态推导各阶段是否出现；
     // 权重为相对值（合成时按 Σweight 归一化），参照旧线性区间的跨度比例分配。
-    let mut resolved_addons = merge_addons(&addons, loader.as_deref());
+    let mut resolved_addons =
+        resolve_request_addons(addons, loader.as_deref(), include_default_addons);
     let has_loader_phase = has_loader && loader_version.is_some();
     let optifine_standalone = optifine_version
         .as_deref()
@@ -530,13 +536,17 @@ pub async fn run_install_pipeline(
     let addons_c = std::mem::take(&mut resolved_addons);
     // 加载器必装 addon（fabric-api / qsl）：这些解析失败必须让安装失败，
     // 否则会产出「报成功但缺 fabric-api」的实例（见 resolve_addons 注释）。
-    let required_addons: Vec<String> = loader
-        .as_deref()
-        .map(default_loader_addons)
-        .unwrap_or(&[])
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let required_addons: Vec<String> = if include_default_addons {
+        loader
+            .as_deref()
+            .map(default_loader_addons)
+            .unwrap_or(&[])
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let branch_addons = async move {
         if addons_c.is_empty() {
             return Ok(());
@@ -1314,6 +1324,18 @@ fn merge_addons(user_addons: &[String], loader: Option<&str>) -> Vec<String> {
     result
 }
 
+fn resolve_request_addons(
+    user_addons: Vec<String>,
+    loader: Option<&str>,
+    include_default_addons: bool,
+) -> Vec<String> {
+    if include_default_addons {
+        merge_addons(&user_addons, loader)
+    } else {
+        user_addons
+    }
+}
+
 /// 解析 addon 列表为 AdditionalFile（源 `ResolveAddonsAsync`；Modrinth slug 查询 +
 /// OptiFine 特例格式 `optifine:{mc}:{type}-{patch}`）。
 ///
@@ -2082,9 +2104,9 @@ async fn download_batch_with_mirrors_config(
     // core 拼出的 maven 路径却带 `/`，混用时报 ERROR_INVALID_NAME）。
     //
     // 注意：去重只覆盖**本批次**。`run_install_pipeline` 的 installer/base 两批
-    // 在下载前已按 dest 键集跨批次合并（`retain_unclaimed_libraries`）；addons 与
-    // 其余管线（modpack 的 game/files/overrides）扫描的目录互不相交。新增批次若
-    // 再次重叠，仍会回到同 dest 争用 `.part` 的老问题。
+    // 在下载前已按 dest 键集跨批次合并（`retain_unclaimed_libraries`）；addons 批
+    // 只服务普通实例安装（整合包安装不合并默认 addon，模组走 download-files，
+    // issue #598）。新增批次若再次重叠，仍会回到同 dest 争用 `.part` 的老问题。
     // 判重（含大小写敏感性探测）依赖目标父目录存在，而父目录平时要到下面的任务构建循环里
     // 才 create_dir_all。先统一建好，探测才不会落到"目录不存在"的保守分支——在不区分大小写
     // 的游戏目录上，两个仅大小写不同的目标若探测不到就会被判为敏感而漏合并，重新争用同一个
@@ -3326,6 +3348,32 @@ mod tests {
         );
         let plain = addons_root(Path::new("G"), "1.20.1-Fabric-0.15.0", false);
         assert_eq!(plain, PathBuf::from("G"), "非隔离实例应在 gameDir 根");
+    }
+
+    /// issue #598：整合包自带 fabric-api，再注入默认 addon 会与包内文件争用同一目标
+    /// 或并存两个版本；普通实例安装仍合并默认 addon。
+    #[test]
+    fn default_loader_addons_only_merged_for_standalone_installs() {
+        assert_eq!(
+            resolve_request_addons(Vec::new(), Some("fabric"), true),
+            vec!["fabric-api".to_string()]
+        );
+        assert_eq!(
+            resolve_request_addons(vec!["FABRIC-API".to_string()], Some("fabric"), true),
+            vec!["FABRIC-API".to_string()],
+            "已显式选择时大小写不敏感去重"
+        );
+        assert_eq!(
+            resolve_request_addons(Vec::new(), Some("quilt"), true),
+            vec!["qsl".to_string()]
+        );
+        assert!(resolve_request_addons(Vec::new(), Some("fabric"), false).is_empty());
+        assert!(resolve_request_addons(Vec::new(), Some("quilt"), false).is_empty());
+        assert_eq!(
+            resolve_request_addons(vec!["example-addon".to_string()], Some("fabric"), false),
+            vec!["example-addon".to_string()],
+            "关闭默认 addon 不影响显式传入列表"
+        );
     }
 
     #[test]

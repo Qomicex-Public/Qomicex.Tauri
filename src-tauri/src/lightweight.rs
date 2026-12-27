@@ -113,7 +113,7 @@ pub fn enter_lightweight(app: &AppHandle, write_state: bool) {
     // 否则主线程若正在托盘事件里等这把锁会互相死锁。
     {
         let _guard = TRANSITION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if LIGHTWEIGHT.swap(true, Ordering::AcqRel) {
+        if is_exiting() || LIGHTWEIGHT.swap(true, Ordering::AcqRel) {
             return;
         }
         GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -311,7 +311,12 @@ pub fn show_main_window(app: &AppHandle) {
 
 /// 退出应用：放行关闭/退出事件，由回调进程结束并清理后端。
 pub fn quit_app(app: &AppHandle) {
-    mark_exiting();
+    {
+        let _guard = TRANSITION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        mark_exiting();
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+        persist(app, false);
+    }
     app.exit(0);
 }
 
@@ -333,9 +338,11 @@ pub fn handle_tray_action(app: &AppHandle, id: &str) {
     }
 }
 
-/// 托盘退出必须走前端同一套确认与广播：主窗口在就恢复并聚焦后发事件，
-/// 轻量模式先重建再等前端挂载取走。
 fn request_tray_quit(app: &AppHandle) {
+    if is_lightweight() {
+        quit_app(app);
+        return;
+    }
     TRAY_QUIT_PENDING.store(true, Ordering::Release);
     if app.get_webview_window(MAIN_LABEL).is_some() {
         focus_main(app);

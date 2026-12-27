@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -33,6 +34,9 @@ class MultiplayerModule(context: Context) : OverlayModule {
     private var visible = false
     private var generation = 0
     private var polling = false
+    private var form: LinearLayout? = null
+    private var leaveButton: View? = null
+    private var starting = false
 
     override fun createView(context: Context, host: OverlayModuleHost): View {
         appContext = context.applicationContext
@@ -97,6 +101,38 @@ class MultiplayerModule(context: Context) : OverlayModule {
         }
         card.addView(serverText)
 
+        val port = OverlayComponents.input(context, "开放到局域网的端口").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val code = OverlayComponents.input(context, "房间码")
+        form = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(OverlayComponents.row(context).apply {
+                addView(port, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(OverlayComponents.button(context, "创建房间") {
+                    val number = port.text.toString().trim().toIntOrNull()
+                    if (number == null || number !in 1..65535) {
+                        port.error = "请输入 1 到 65535 之间的端口"
+                    } else {
+                        startRoom { BackendClient.hostPort(appContext, number) }
+                    }
+                })
+            })
+            addView(OverlayComponents.row(context).apply {
+                addView(code, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(OverlayComponents.button(context, "加入房间") {
+                    val value = code.text.toString().trim()
+                    if (value.isBlank()) {
+                        code.error = "请输入房间码"
+                    } else {
+                        startRoom { BackendClient.join(appContext, value) }
+                    }
+                })
+            })
+        }
+        card.addView(form)
+
         playersContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, OverlayTheme.dp(context, 8f).toInt(), 0, 0)
@@ -116,8 +152,9 @@ class MultiplayerModule(context: Context) : OverlayModule {
                 context,
                 context.getString(R.string.overlay_multiplayer_leave),
                 OverlayComponents.ButtonVariant.Destructive,
-            ) { leaveRoom() })
+            ) { leaveRoom() }.also { leaveButton = it })
         }
+        leaveButton?.visibility = View.GONE
         card.addView(actions)
 
         column.addView(card)
@@ -137,6 +174,7 @@ class MultiplayerModule(context: Context) : OverlayModule {
         generation += 1
         polling = false
         main.removeCallbacksAndMessages(null)
+        if (starting) statusText?.setText(R.string.overlay_multiplayer_status_starting)
         pollOnce(generation)
     }
 
@@ -150,6 +188,8 @@ class MultiplayerModule(context: Context) : OverlayModule {
     override fun onDestroy() {
         onHide()
         host = null
+        form = null
+        leaveButton = null
         rootView = null
         statusText = null
         roomRow = null
@@ -158,22 +198,43 @@ class MultiplayerModule(context: Context) : OverlayModule {
         playersContainer = null
     }
 
+    private fun startRoom(request: () -> JSONObject) {
+        if (starting) return
+        val root = rootView ?: return
+        root.findFocus()?.clearFocus()
+        root.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(root.windowToken, 0)
+        starting = true
+        form?.visibility = View.GONE
+        statusText?.text = rootView?.context?.getString(R.string.overlay_multiplayer_status_starting)
+        generation++
+        main.removeCallbacksAndMessages(null)
+        Thread({
+            val result = runCatching { request() }
+            main.post {
+                starting = false
+                result.onFailure { host?.showMessage(it.message ?: "联机失败") }
+                refreshNow()
+            }
+        }, "qomicex-overlay-connect").start()
+    }
+
     private fun refreshNow() {
-        if (!visible) return
-        val gen = generation
+        if (!visible || starting) return
+        val gen = ++generation
         main.removeCallbacksAndMessages(null)
         polling = false
         pollOnce(gen)
     }
 
     private fun pollOnce(gen: Int) {
-        if (!visible || gen != generation || polling) return
+        if (!visible || gen != generation || polling || starting) return
         polling = true
         Thread({
             val result = runCatching { BackendClient.getStatus(appContext) }
             main.post {
-                polling = false
                 if (!visible || gen != generation) return@post
+                polling = false
                 result.onSuccess { renderStatus(it) }
                     .onFailure { renderError(it.message ?: "加载联机状态失败") }
                 main.removeCallbacksAndMessages(null)
@@ -186,6 +247,8 @@ class MultiplayerModule(context: Context) : OverlayModule {
         val root = rootView ?: return
         val context = root.context
         val mode = json.optString("mode", "idle")
+        form?.visibility = if (mode == "idle") View.VISIBLE else View.GONE
+        leaveButton?.visibility = if (mode == "host" || mode == "guest") View.VISIBLE else View.GONE
         statusText?.text = when (mode) {
             "host" -> context.getString(R.string.overlay_multiplayer_status_host)
             "guest" -> context.getString(R.string.overlay_multiplayer_status_guest)
@@ -255,6 +318,8 @@ class MultiplayerModule(context: Context) : OverlayModule {
 
     private fun renderError(message: String) {
         val context = rootView?.context ?: return
+        form?.visibility = View.GONE
+        leaveButton?.visibility = View.GONE
         statusText?.text = context.getString(R.string.overlay_multiplayer_unavailable, message)
         roomRow?.visibility = View.GONE
         serverText?.text = ""

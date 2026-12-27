@@ -6,12 +6,15 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.util.Log
+import android.view.Surface
+import android.view.WindowManager
 
 /** 陀螺仪输入：输出本帧旋转弧度增量，是否缩放/发送由宿主按抓取态与设置决定。 */
 class GyroInput(
     context: Context,
     private val onRotate: (dxRadians: Float, dyRadians: Float) -> Unit,
 ) : SensorEventListener {
+    private val windowManager = context.getSystemService(WindowManager::class.java)
     private val sensorManager = context.getSystemService(SensorManager::class.java)
     private val sensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     private var active = false
@@ -49,8 +52,12 @@ class GyroInput(
         lastTimestamp = timestamp
         if (dt <= 0f || dt > 0.1f) return
         val values = event.values
-        // 横屏握持：设备 Y 轴近似水平转向，X 轴近似俯仰。
-        onRotate(-values[1] * dt, -values[0] * dt)
+        when (windowManager?.defaultDisplay?.rotation) {
+            Surface.ROTATION_90 -> onRotate(values[0] * dt, -values[1] * dt)
+            Surface.ROTATION_180 -> onRotate(values[1] * dt, values[0] * dt)
+            Surface.ROTATION_270 -> onRotate(-values[0] * dt, values[1] * dt)
+            else -> onRotate(-values[1] * dt, -values[0] * dt)
+        }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

@@ -856,7 +856,7 @@ async fn search(
             page,
             page_size,
         )
-        .await;
+        .await?;
         return Ok(Json(ResourceSearchResponse {
             items,
             total,
@@ -959,8 +959,9 @@ async fn search(
         total = total.saturating_add(t);
         merged.extend(items);
     }
-    // 全局排序（跨源按下载量可比）后切出请求页。
-    let window = aggregate_window(merged, page, page_size);
+    // 全局排序（按下载量或相关度，跨源可比）后切出请求页。
+    let relevance = RelevanceQuery::from_terms(std::iter::once(keyword.as_str()));
+    let window = aggregate_window(merged, page, page_size, sort.as_deref(), &relevance);
     Ok(Json(ResourceSearchResponse {
         items: window,
         // total 收敛到实际可浏览的上限（见 aggregate_honest_total 的说明）。
@@ -991,7 +992,7 @@ const AGGREGATE_TYPES: [&str; 6] = [
 /// [`aggregate_honest_total`] 把 total 收敛到这个上限。
 const MAX_AGGREGATE_FETCH: i32 = 200;
 
-/// 聚合窗口裁剪：按 `(source,id)` 去重 → 按下载量降序 → 切出
+/// 聚合窗口裁剪：按 `(source,id)` 去重 → 全局排序 → 切出
 /// `[(page-1)×pageSize, page×pageSize)`。
 ///
 /// **为什么必须是「先全局排序再切窗口」**：各源各自取第 N 页再合并排序时，全局顺序与
@@ -999,10 +1000,15 @@ const MAX_AGGREGATE_FETCH: i32 = 200;
 /// 见 ADR-105）在第一页排序后必然被 `truncate` 掉，而第 2 页又从各源的
 /// `offset = pageSize` 开始，于是这些条目**永远无法被浏览到**，但 `total` 里却统计了
 /// 它们（CodeRabbit 在 PR #187 指出的问题）。改为累计取前缀后切窗口，分页即连续。
+///
+/// 排序：`sort=relevance` 且查询词有英文/数字字符时按 [`RelevanceQuery::rank`] 降序
+/// （同分按下载量降序）；其余情况按下载量降序，与既有行为一致。
 fn aggregate_window(
     merged: Vec<ResourceItemDto>,
     page: i32,
     page_size: i32,
+    sort: Option<&str>,
+    relevance: &RelevanceQuery,
 ) -> Vec<ResourceItemDto> {
     let mut seen: HashSet<(String, String)> = HashSet::new();
     // 同一工程可能以多种类型命中（如既是 mod 又是 datapack），按 (source,id) 去重，
@@ -1011,13 +1017,114 @@ fn aggregate_window(
         .into_iter()
         .filter(|it| seen.insert((it.source.clone(), it.id.clone())))
         .collect();
-    deduped.sort_by_key(|it| std::cmp::Reverse(it.download_count));
+    sort_aggregate_items(&mut deduped, sort, relevance);
     let offset = ((page - 1).max(0) as usize) * page_size.max(0) as usize;
     deduped
         .into_iter()
         .skip(offset)
         .take(page_size.max(0) as usize)
         .collect()
+}
+
+fn is_relevance_sort(sort: Option<&str>) -> bool {
+    sort.is_some_and(|s| s.eq_ignore_ascii_case("relevance"))
+}
+
+/// 聚合归并的全局排序。
+fn sort_aggregate_items(
+    items: &mut [ResourceItemDto],
+    sort: Option<&str>,
+    relevance: &RelevanceQuery,
+) {
+    if is_relevance_sort(sort) && !relevance.terms.is_empty() {
+        // 稳定排序：同分同下载量时保留各源原始顺序。
+        items.sort_by_cached_key(|it| std::cmp::Reverse((relevance.rank(it), it.download_count)));
+    } else {
+        items.sort_by_key(|it| std::cmp::Reverse(it.download_count));
+    }
+}
+
+/// 相关度排序的查询词（小写 ASCII 字母/数字序列）。
+///
+/// 中文关键词解析后可能得到多个英文候选词，故按词逐个评分并取最高值。
+#[derive(Default)]
+struct RelevanceQuery {
+    terms: Vec<Vec<char>>,
+}
+
+impl RelevanceQuery {
+    fn from_terms<'a>(terms: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            terms: terms
+                .into_iter()
+                .map(ascii_alnum_chars)
+                .filter(|t| !t.is_empty())
+                .collect(),
+        }
+    }
+
+    /// (标题, 标签, 简介) 的字符重叠占比（百万分比）。
+    ///
+    /// 按元组字典序比较：标题匹配优先于标签匹配，标签匹配优先于简介匹配。
+    /// 标题与文本只统计英文/数字字符（`英文名称字符重叠占比`）。
+    fn rank(&self, item: &ResourceItemDto) -> (u32, u32, u32) {
+        let mut title = 0u32;
+        let mut tags = 0u32;
+        let mut description = 0u32;
+        for term in &self.terms {
+            title = title.max(overlap_ratio(term, &item.title));
+            let tag_best = item
+                .categories
+                .iter()
+                .map(|tag| overlap_ratio(term, tag))
+                .max()
+                .unwrap_or(0);
+            tags = tags.max(tag_best);
+            description = description.max(overlap_ratio(term, &item.description));
+        }
+        (title, tags, description)
+    }
+}
+
+fn ascii_alnum_chars(s: &str) -> Vec<char> {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// 查询词字符在文本中的重叠占比（百万分比）；按多重集计数，重复字符不会重复计分。
+fn overlap_ratio(term: &[char], text: &str) -> u32 {
+    if term.is_empty() {
+        return 0;
+    }
+    let mut pool = ascii_alnum_chars(text);
+    let mut hit = 0usize;
+    for ch in term {
+        if let Some(pos) = pool.iter().position(|c| c == ch) {
+            pool.swap_remove(pos);
+            hit += 1;
+        }
+    }
+    (hit as u64 * 1_000_000 / term.len() as u64) as u32
+}
+
+/// 中文关键词解析出的英文候选对应的相关度查询。
+fn relevance_query_for_candidates(
+    candidates: &[crate::endpoints::mcmod::CnSearchCandidate],
+) -> RelevanceQuery {
+    RelevanceQuery::from_terms(
+        candidates
+            .iter()
+            .flat_map(|c| {
+                [
+                    c.mr_slug.as_deref(),
+                    c.cf_slug.as_deref(),
+                    Some(c.term.as_str()),
+                ]
+            })
+            .flatten(),
+    )
 }
 
 /// 聚合对外报告的 `total`：把各源 total 之和收敛到**实际可浏览**的范围内。
@@ -1090,7 +1197,7 @@ async fn search_aggregate_category(
         if !cn_candidates.is_empty() && (ty == "mod" || ty == "datapack") {
             // 中文候选分支必须与其它分支取**同一个累计前缀**（CodeRabbit 在 PR #187
             // 指出）：否则中文搜索的后续页不是同一累计结果集的连续窗口，会漏项/重复。
-            let (items, total) = search_cn_candidates(
+            search_cn_candidates(
                 state,
                 cn_candidates,
                 platform,
@@ -1102,8 +1209,7 @@ async fn search_aggregate_category(
                 1,
                 fetch_size,
             )
-            .await;
-            Ok((items, total))
+            .await
         } else {
             search_one(
                 state,
@@ -1132,14 +1238,108 @@ async fn search_aggregate_category(
     }
     // 全局排序后切出请求页（分页连续性见 `aggregate_window` 的说明），
     // total 收敛到实际可浏览的上限（见 `aggregate_honest_total`）。
-    let window = aggregate_window(merged, page, page_size);
+    // 纯中文关键词解析出候选时，最终归并仍按候选的英文 slug/term 评分；否则中文字符
+    // 被过滤后查询为空，会覆盖 mod/datapack 候选分支已有的相关度顺序。
+    let relevance = if cn_candidates.is_empty() {
+        RelevanceQuery::from_terms(std::iter::once(keyword))
+    } else {
+        relevance_query_for_candidates(cn_candidates)
+    };
+    let window = aggregate_window(merged, page, page_size, sort, &relevance);
     Ok((window, aggregate_honest_total(total)))
 }
 
 /// 中文关键词候选检索：Modrinth 批量取回候选 slug + 首候选搜索补充；
-/// CurseForge 对前几个候选逐个搜索；跨源/跨候选按 (source, id) 去重，按下载量排序截断。
+/// CurseForge 对前几个候选逐个搜索；跨源/跨候选按 (source, id) 去重，按累计前缀统一
+/// 排序后切出请求窗口（与 `aggregate_window` 同口径）。
 const CN_CANDIDATE_LIMIT: usize = 20;
 const CN_CF_MAX_SEARCH: usize = 5;
+
+/// 累计前缀按上游单页上限拆成 `(page, page_size)` 取数序列（page 从 1 起）。
+///
+/// 每页 `page_size` 取 `min(fetch_size, page_limit)` 且翻页时保持不变：CurseForge
+/// 以 `index = (page - 1) * pageSize` 计算偏移，尾页改小 page_size 会让后续页错位。
+/// 尾页多取的部分由调用方按剩余条数截断。
+fn prefix_request_pages(fetch_size: i32, page_limit: i32) -> Vec<(i32, i32)> {
+    let fetch_size = fetch_size.max(0);
+    if fetch_size == 0 || page_limit <= 0 {
+        return Vec::new();
+    }
+    let step = fetch_size.min(page_limit);
+    let pages = (fetch_size - 1) / step + 1;
+    (1..=pages).map(|page| (page, step)).collect()
+}
+
+/// `search_cn_candidates` 的单页取数依赖：生产实现走 `search_one` / Modrinth 批量接口，
+/// 测试注入桩以校验候选分页的请求页、偏移与累计 total。
+type CnCandidatePageFuture<'a> =
+    Pin<Box<dyn Future<Output = ApiResult<(Vec<ResourceItemDto>, i32)>> + Send + 'a>>;
+
+trait CnCandidateSearch: Send + Sync {
+    fn search_page<'a>(
+        &'a self,
+        source: &'a str,
+        keyword: &'a str,
+        page: i32,
+        page_size: i32,
+    ) -> CnCandidatePageFuture<'a>;
+
+    fn mr_projects_by_slugs<'a>(
+        &'a self,
+        slugs: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Vec<ResourceItemDto>> + Send + 'a>>;
+}
+
+struct LiveCnCandidateSearch<'a> {
+    state: &'a SharedState,
+    category: Option<&'a str>,
+    game_version: Option<&'a str>,
+    loader: Option<&'a str>,
+    sort: Option<&'a str>,
+    tags: Option<&'a str>,
+}
+
+impl CnCandidateSearch for LiveCnCandidateSearch<'_> {
+    fn search_page<'a>(
+        &'a self,
+        source: &'a str,
+        keyword: &'a str,
+        page: i32,
+        page_size: i32,
+    ) -> CnCandidatePageFuture<'a> {
+        Box::pin(async move {
+            search_one(
+                self.state,
+                source,
+                keyword,
+                self.category,
+                self.game_version,
+                self.loader,
+                self.sort,
+                self.tags,
+                page,
+                page_size,
+            )
+            .await
+        })
+    }
+
+    fn mr_projects_by_slugs<'a>(
+        &'a self,
+        slugs: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Vec<ResourceItemDto>> + Send + 'a>> {
+        Box::pin(async move {
+            fetch_mr_projects_by_slugs(
+                &self.state.http_client,
+                slugs,
+                self.game_version,
+                self.loader,
+                self.category.unwrap_or(""),
+            )
+            .await
+        })
+    }
+}
 
 async fn search_cn_candidates(
     state: &SharedState,
@@ -1152,7 +1352,26 @@ async fn search_cn_candidates(
     tags: Option<&str>,
     page: i32,
     page_size: i32,
-) -> (Vec<ResourceItemDto>, i32) {
+) -> ApiResult<(Vec<ResourceItemDto>, i32)> {
+    let search = LiveCnCandidateSearch {
+        state,
+        category,
+        game_version,
+        loader,
+        sort,
+        tags,
+    };
+    search_cn_candidates_with(&search, candidates, src, sort, page, page_size).await
+}
+
+async fn search_cn_candidates_with(
+    search: &dyn CnCandidateSearch,
+    candidates: &[crate::endpoints::mcmod::CnSearchCandidate],
+    src: &str,
+    sort: Option<&str>,
+    page: i32,
+    page_size: i32,
+) -> ApiResult<(Vec<ResourceItemDto>, i32)> {
     let sources: Vec<&str> = if src.eq_ignore_ascii_case("all") {
         // 中文搜索仅作用于 mod/datapack，不含 FTB（modpack 不解析中文）。
         vec!["modrinth", "curseforge"]
@@ -1160,8 +1379,17 @@ async fn search_cn_candidates(
         vec![src]
     };
 
+    // 先取累计前缀（`page × pageSize`，封顶 MAX_AGGREGATE_FETCH），合并去重并统一排序后
+    // 再切出请求页：否则 `total` 被压到一页以内，前端会提前判定「已显示全部」。
+    let fetch_size = (page.max(1))
+        .saturating_mul(page_size.max(1))
+        .min(MAX_AGGREGATE_FETCH);
+
     let mut merged: Vec<ResourceItemDto> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
+    // total 是近似值：汇总各候选的上游总数与 Modrinth slug 批量结果数，未按 (source, id)
+    // 去重，可能大于实际可浏览条目数；不能用 merged.len() 代替（只覆盖当前累计前缀）。
+    let mut total = 0i32;
     let mut push_items = |merged: &mut Vec<ResourceItemDto>, items: Vec<ResourceItemDto>| {
         for it in items {
             let key = (it.source.clone(), it.id.clone());
@@ -1177,14 +1405,8 @@ async fn search_cn_candidates(
                 .iter()
                 .filter_map(|c| c.mr_slug.clone())
                 .collect();
-            let items = fetch_mr_projects_by_slugs(
-                &state.http_client,
-                &slugs,
-                game_version,
-                loader,
-                category.unwrap_or(""),
-            )
-            .await;
+            let items = search.mr_projects_by_slugs(&slugs).await;
+            total = total.saturating_add(items.len() as i32);
             push_items(&mut merged, items);
             // 首候选（含 mr slug 或非空 term）搜索补充：让主 mod 相关结果也能出现。
             let first = candidates.iter().find_map(|c| {
@@ -1194,21 +1416,23 @@ async fn search_cn_candidates(
                     .filter(|s| !s.is_empty())
             });
             if let Some(term) = first {
-                if let Ok((items, _)) = search_one(
-                    state,
-                    "modrinth",
-                    &term,
-                    category,
-                    game_version,
-                    loader,
-                    sort,
-                    tags,
-                    page,
-                    page_size,
-                )
-                .await
-                {
-                    push_items(&mut merged, items);
+                // Modrinth 单次 search 的 limit 上限为 100，累计前缀超出时按页续取。
+                const MR_PAGE_LIMIT: i32 = 100;
+                let mut remaining = fetch_size;
+                for (mr_page, request_size) in prefix_request_pages(fetch_size, MR_PAGE_LIMIT) {
+                    let (items, t) = search
+                        .search_page("modrinth", &term, mr_page, request_size)
+                        .await?;
+                    if mr_page == 1 {
+                        total = total.saturating_add(t);
+                    }
+                    let got = items.len() as i32;
+                    let taken = remaining.min(got) as usize;
+                    push_items(&mut merged, items.into_iter().take(taken).collect());
+                    remaining -= taken as i32;
+                    if got < request_size {
+                        break;
+                    }
                 }
             }
         } else if source.eq_ignore_ascii_case("curseforge") {
@@ -1217,30 +1441,37 @@ async fn search_cn_candidates(
                 if term.is_empty() {
                     continue;
                 }
-                if let Ok((items, _)) = search_one(
-                    state,
-                    "curseforge",
-                    term,
-                    category,
-                    game_version,
-                    loader,
-                    sort,
-                    tags,
-                    page,
-                    page_size,
-                )
-                .await
-                {
-                    push_items(&mut merged, items);
+                // CurseForge 搜索 API 的 pageSize 上限是 50，累计前缀超出时按页续取。
+                const CF_PAGE_LIMIT: i32 = 50;
+                let mut remaining = fetch_size;
+                for (cf_page, request_size) in prefix_request_pages(fetch_size, CF_PAGE_LIMIT) {
+                    let (items, t) = search
+                        .search_page("curseforge", term, cf_page, request_size)
+                        .await?;
+                    if cf_page == 1 {
+                        total = total.saturating_add(t);
+                    }
+                    let got = items.len() as i32;
+                    let taken = remaining.min(got) as usize;
+                    push_items(&mut merged, items.into_iter().take(taken).collect());
+                    remaining -= taken as i32;
+                    if got < request_size {
+                        break;
+                    }
                 }
             }
         }
     }
 
-    merged.sort_by_key(|it| std::cmp::Reverse(it.download_count));
-    merged.truncate(page_size as usize);
-    let total = merged.len() as i32;
-    (merged, total)
+    // 中文关键词按解析出的英文候选词评分；与聚合窗口共用同一秩键。
+    let window = aggregate_window(
+        merged,
+        page,
+        page_size,
+        sort,
+        &relevance_query_for_candidates(candidates),
+    );
+    Ok((window, aggregate_honest_total(total)))
 }
 
 /// 按 Modrinth slug 批量取回工程（`/v2/projects?ids=[...]`），按游戏版本/加载器过滤。
@@ -4184,10 +4415,11 @@ mod favorites_tests {
         pool.extend((0..3).map(|i| mk("technic", &format!("tc{i}"), 0)));
 
         let page_size = 10;
+        let no_relevance = RelevanceQuery::default();
         // 逐页取窗口（模拟带累计前缀的真实取数：每页用完整的 pool 当「已取前缀」）
         let mut seen: Vec<String> = Vec::new();
         for page in 1..=4 {
-            let w = aggregate_window(pool.clone(), page, page_size);
+            let w = aggregate_window(pool.clone(), page, page_size, None, &no_relevance);
             for it in &w {
                 assert!(!seen.contains(&it.id), "条目 {} 跨页重复", it.id);
                 seen.push(it.id.clone());
@@ -4201,7 +4433,7 @@ mod favorites_tests {
             );
         }
         // 第 1 页仍必须是最高下载量在前（排序语义不变）
-        let first = aggregate_window(pool, 1, page_size);
+        let first = aggregate_window(pool, 1, page_size, None, &no_relevance);
         assert_eq!(first[0].download_count, 1000);
         assert!(first.iter().all(|it| it.download_count > 0));
     }
@@ -4222,13 +4454,312 @@ mod favorites_tests {
             slug: id.to_string(),
             category: "mod".to_string(),
         };
-        assert!(aggregate_window(Vec::new(), 1, 10).is_empty());
+        let no_relevance = RelevanceQuery::default();
+        assert!(aggregate_window(Vec::new(), 1, 10, None, &no_relevance).is_empty());
         // 越界页
-        assert!(aggregate_window(vec![mk("a")], 5, 10).is_empty());
+        assert!(aggregate_window(vec![mk("a")], 5, 10, None, &no_relevance).is_empty());
         // page=0 视作第 1 页（offset 钳位），不 panic
-        assert_eq!(aggregate_window(vec![mk("a")], 0, 10).len(), 1);
+        assert_eq!(
+            aggregate_window(vec![mk("a")], 0, 10, None, &no_relevance).len(),
+            1
+        );
         // pageSize=0 → 空且不 panic
-        assert!(aggregate_window(vec![mk("a")], 1, 0).is_empty());
+        assert!(aggregate_window(vec![mk("a")], 1, 0, None, &no_relevance).is_empty());
+    }
+
+    /// 聚合相关度排序：标题 > 标签 > 简介，各层按查询词英文/数字字符重叠占比。
+    #[test]
+    fn aggregate_relevance_ranks_title_then_tags_then_description() {
+        let mk =
+            |id: &str, title: &str, tags: &[&str], desc: &str, downloads: i64| ResourceItemDto {
+                id: id.to_string(),
+                title: title.to_string(),
+                description: desc.to_string(),
+                author: String::new(),
+                icon_url: String::new(),
+                download_count: downloads,
+                source: "modrinth".to_string(),
+                categories: tags.iter().map(|t| t.to_string()).collect(),
+                project_url: String::new(),
+                slug: id.to_string(),
+                category: "mod".to_string(),
+            };
+
+        // 下载量故意倒挂：仅简介命中最高，标题命中最低。
+        // tag / desc 两条用同一标题，确保比较的是标签层与简介层的优先级。
+        let pool = vec![
+            mk(
+                "desc",
+                "Unrelated",
+                &[],
+                "A lightweight sodium replacement",
+                9000,
+            ),
+            mk("tag", "Unrelated", &["sodium"], "", 900),
+            mk("title", "Sodium Extra", &[], "", 90),
+        ];
+        let query = RelevanceQuery::from_terms(std::iter::once("sodium"));
+        let out = aggregate_window(pool.clone(), 1, 10, Some("relevance"), &query);
+        let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(ids, vec!["title", "tag", "desc"]);
+
+        // 下载量排序（缺省与显式 downloads）结果不受影响。
+        let expected_downloads = vec!["desc", "tag", "title"];
+        for sort in [None, Some("downloads")] {
+            let out = aggregate_window(pool.clone(), 1, 10, sort, &query);
+            let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+            assert_eq!(ids, expected_downloads, "sort={sort:?} 应保持下载量降序");
+        }
+    }
+
+    /// 累计前缀按上游单页上限拆分：第 3 页起 page_size 仍恒定，CurseForge 的 index 不错位。
+    #[test]
+    fn prefix_request_pages_caps_page_size_and_keeps_stride() {
+        assert_eq!(
+            prefix_request_pages(120, 50),
+            vec![(1, 50), (2, 50), (3, 50)]
+        );
+        assert_eq!(prefix_request_pages(30, 50), vec![(1, 30)]);
+        assert_eq!(prefix_request_pages(200, 100), vec![(1, 100), (2, 100)]);
+        assert!(prefix_request_pages(0, 50).is_empty());
+    }
+
+    struct FakeCnSearch {
+        pool: Vec<ResourceItemDto>,
+        calls: Mutex<Vec<(String, String, i32, i32)>>,
+        offsets: Mutex<Vec<i32>>,
+        fail_page: Option<i32>,
+    }
+
+    impl FakeCnSearch {
+        fn new(pool: Vec<ResourceItemDto>) -> Self {
+            Self {
+                pool,
+                calls: Mutex::new(Vec::new()),
+                offsets: Mutex::new(Vec::new()),
+                fail_page: None,
+            }
+        }
+
+        fn fail_on_page(mut self, page: i32) -> Self {
+            self.fail_page = Some(page);
+            self
+        }
+    }
+
+    impl CnCandidateSearch for FakeCnSearch {
+        fn search_page<'a>(
+            &'a self,
+            source: &'a str,
+            keyword: &'a str,
+            page: i32,
+            page_size: i32,
+        ) -> CnCandidatePageFuture<'a> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push((
+                    source.to_string(),
+                    keyword.to_string(),
+                    page,
+                    page_size,
+                ));
+                // 模拟 CurseForge：pageSize 上限 50，偏移按 (page - 1) * pageSize。
+                if page_size > 50 {
+                    return Err(ApiError::bad_request("cf_page_size", "pageSize 上限 50"));
+                }
+                if self.fail_page == Some(page) {
+                    return Err(ApiError::upstream("stub failure"));
+                }
+                let offset = (page - 1) * page_size;
+                self.offsets.lock().unwrap().push(offset);
+                let items = self
+                    .pool
+                    .iter()
+                    .skip(offset as usize)
+                    .take(page_size as usize)
+                    .cloned()
+                    .collect();
+                Ok((items, self.pool.len() as i32))
+            })
+        }
+
+        fn mr_projects_by_slugs<'a>(
+            &'a self,
+            _slugs: &'a [String],
+        ) -> Pin<Box<dyn Future<Output = Vec<ResourceItemDto>> + Send + 'a>> {
+            Box::pin(async { Vec::new() })
+        }
+    }
+
+    /// 单源 CurseForge 中文候选分页：pageSize=20 时第 1~3 页按单页上限 50 续取累计前缀，
+    /// 请求偏移连续、窗口条目稳定，total 只取首个上游页的返回值。
+    #[tokio::test]
+    async fn cn_candidates_single_curseforge_uses_cumulative_prefix_pages() {
+        use crate::endpoints::mcmod::CnSearchCandidate;
+        let pool: Vec<ResourceItemDto> = (0..70i64)
+            .map(|i| ResourceItemDto {
+                id: format!("mod-{i}"),
+                title: format!("Sodium {i}"),
+                description: String::new(),
+                author: String::new(),
+                icon_url: String::new(),
+                download_count: 10_000 - i,
+                source: "curseforge".to_string(),
+                categories: Vec::new(),
+                project_url: String::new(),
+                slug: format!("mod-{i}"),
+                category: "mod".to_string(),
+            })
+            .collect();
+        let candidates = vec![CnSearchCandidate {
+            mr_slug: None,
+            cf_slug: None,
+            term: "sodium".to_string(),
+        }];
+        let page_ids = |items: Vec<ResourceItemDto>| -> Vec<String> {
+            items.into_iter().map(|it| it.id).collect()
+        };
+        let expected_ids = |range: std::ops::Range<i64>| -> Vec<String> {
+            range.map(|i| format!("mod-{i}")).collect()
+        };
+
+        // 第 1 页：fetch_size=20，单次请求 page=1/pageSize=20。
+        let search = FakeCnSearch::new(pool.clone());
+        let (items, total) =
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 1, 20)
+                .await
+                .unwrap();
+        assert_eq!(page_ids(items), expected_ids(0..20));
+        assert_eq!(total, 70);
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![("curseforge".to_string(), "sodium".to_string(), 1, 20)]
+        );
+        assert_eq!(*search.offsets.lock().unwrap(), vec![0]);
+
+        // 第 2 页：fetch_size=40，仍单次请求 page=1/pageSize=40。
+        let search = FakeCnSearch::new(pool.clone());
+        let (items, total) =
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 2, 20)
+                .await
+                .unwrap();
+        assert_eq!(page_ids(items), expected_ids(20..40));
+        assert_eq!(total, 70);
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![("curseforge".to_string(), "sodium".to_string(), 1, 40)]
+        );
+        assert_eq!(*search.offsets.lock().unwrap(), vec![0]);
+
+        // 第 3 页：fetch_size=60 超出单页上限 50，续取 page=1/2，偏移 0/50，截取前 60 条切窗口。
+        let search = FakeCnSearch::new(pool.clone());
+        let (items, total) =
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 3, 20)
+                .await
+                .unwrap();
+        assert_eq!(page_ids(items), expected_ids(40..60));
+        assert_eq!(total, 70);
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![
+                ("curseforge".to_string(), "sodium".to_string(), 1, 50),
+                ("curseforge".to_string(), "sodium".to_string(), 2, 50),
+            ]
+        );
+        assert_eq!(*search.offsets.lock().unwrap(), vec![0, 50]);
+
+        // 续页失败必须返回错误（不能以不完整前缀切窗口当成功响应），让前端保留页码重试。
+        let search = FakeCnSearch::new(pool.clone()).fail_on_page(2);
+        let result =
+            search_cn_candidates_with(&search, &candidates, "curseforge", None, 3, 20).await;
+        assert!(result.is_err(), "CurseForge 第 2 次续页失败应向上返回错误");
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![
+                ("curseforge".to_string(), "sodium".to_string(), 1, 50),
+                ("curseforge".to_string(), "sodium".to_string(), 2, 50),
+            ]
+        );
+
+        // Modrinth 首候选续取同样传播错误。
+        let search = FakeCnSearch::new(pool.clone()).fail_on_page(1);
+        let result = search_cn_candidates_with(&search, &candidates, "modrinth", None, 1, 20).await;
+        assert!(result.is_err(), "Modrinth 搜索失败应向上返回错误");
+        assert_eq!(
+            *search.calls.lock().unwrap(),
+            vec![("modrinth".to_string(), "sodium".to_string(), 1, 20)]
+        );
+    }
+
+    /// 中文候选的相关度查询必须用解析出的英文 slug/term，原始中文会被过滤为空。
+    #[test]
+    fn cn_candidate_relevance_query_uses_resolved_terms() {
+        use crate::endpoints::mcmod::CnSearchCandidate;
+        let mk = |id: &str, title: &str, desc: &str| ResourceItemDto {
+            id: id.to_string(),
+            title: title.to_string(),
+            description: desc.to_string(),
+            author: String::new(),
+            icon_url: String::new(),
+            download_count: 0,
+            source: "modrinth".to_string(),
+            categories: Vec::new(),
+            project_url: String::new(),
+            slug: id.to_string(),
+            category: "mod".to_string(),
+        };
+        let candidates = vec![CnSearchCandidate {
+            mr_slug: Some("sodium".to_string()),
+            cf_slug: None,
+            term: "sodium".to_string(),
+        }];
+        let query = relevance_query_for_candidates(&candidates);
+        let pool = vec![
+            mk("desc", "Unrelated", "sodium replacement"),
+            mk("title", "Sodium Extra", ""),
+        ];
+        let out = aggregate_window(pool, 1, 10, Some("relevance"), &query);
+        let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(ids, vec!["title", "desc"]);
+    }
+
+    /// 相关度同层内按重叠占比，再按下载量；无英文关键词时回退下载量排序。
+    #[test]
+    fn aggregate_relevance_ties_break_by_downloads_and_empty_keyword_falls_back() {
+        let mk = |id: &str, title: &str, downloads: i64| ResourceItemDto {
+            id: id.to_string(),
+            title: title.to_string(),
+            description: String::new(),
+            author: String::new(),
+            icon_url: String::new(),
+            download_count: downloads,
+            source: "modrinth".to_string(),
+            categories: Vec::new(),
+            project_url: String::new(),
+            slug: id.to_string(),
+            category: "mod".to_string(),
+        };
+        let pool = vec![
+            mk("partial", "So", 5000),
+            mk("full_low", "Sodium", 10),
+            mk("full_high", "Sodium Extra", 100),
+        ];
+        let query = RelevanceQuery::from_terms(std::iter::once("sodium"));
+        let out = aggregate_window(pool.clone(), 1, 10, Some("relevance"), &query);
+        let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+        // full_* 的重叠占比都是 100%，按下载量降序；partial 占比更低排最后。
+        assert_eq!(ids, vec!["full_high", "full_low", "partial"]);
+
+        // 空关键词 / 纯中文关键词（无英文数字字符）→ 与下载量排序一致。
+        for keyword in ["", "钠"] {
+            let query = RelevanceQuery::from_terms(std::iter::once(keyword));
+            let out = aggregate_window(pool.clone(), 1, 10, Some("relevance"), &query);
+            let ids: Vec<&str> = out.iter().map(|it| it.id.as_str()).collect();
+            assert_eq!(
+                ids,
+                vec!["partial", "full_high", "full_low"],
+                "keyword={keyword:?} 应回退下载量排序"
+            );
+        }
     }
 
     /// **回归护栏（详情页崩溃）**：空数组必须显式下发，不能因
@@ -4501,7 +5032,13 @@ mod favorites_tests {
             slug: "same".to_string(),
             category: cat.to_string(),
         };
-        let out = aggregate_window(vec![mk("mod", 5), mk("datapack", 9)], 1, 10);
+        let out = aggregate_window(
+            vec![mk("mod", 5), mk("datapack", 9)],
+            1,
+            10,
+            None,
+            &RelevanceQuery::default(),
+        );
         assert_eq!(out.len(), 1, "同 (source,id) 应去重");
     }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
+import android.app.Dialog
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -21,7 +22,7 @@ class VirtualControllerModule(context: Context) : OverlayModule {
     private var editButton: TextView? = null
     private var listContainer: LinearLayout? = null
     private var editorContainer: LinearLayout? = null
-    private var addContainer: LinearLayout? = null
+    private var keyboardDialog: Dialog? = null
     private var selectedId: String? = null
     private var enabledSwitch: OverlaySwitchView? = null
 
@@ -170,20 +171,10 @@ class VirtualControllerModule(context: Context) : OverlayModule {
         column.addView(listCard)
 
         // 添加按键
-        val addCard = OverlayComponents.card(context)
-        addCard.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        )
-        addCard.addView(OverlayComponents.section(
+        column.addView(OverlayComponents.button(
             context,
             context.getString(R.string.overlay_controller_add_heading),
-            context.getString(R.string.overlay_controller_add_desc),
-        ))
-        addContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        buildAddPalette(context, addContainer!!)
-        addCard.addView(addContainer)
-        column.addView(addCard)
+        ) { showKeyboard(context) }, 1)
 
         val scroll = ScrollView(context).apply {
             isFillViewport = true
@@ -226,36 +217,67 @@ class VirtualControllerModule(context: Context) : OverlayModule {
         })
     }
 
-    private fun buildAddPalette(context: Context, container: LinearLayout) {
-        val presets = VirtualControllerLayout.addPresets()
-        val gap = OverlayTheme.dp(context, 6f).toInt()
-        var index = 0
-        while (index < presets.size) {
-            val row = OverlayComponents.row(context).apply {
-                setPadding(0, 0, 0, gap)
-            }
-            for (column in 0 until 4) {
-                if (index >= presets.size) {
-                    row.addView(View(context).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-                    })
-                    continue
-                }
-                val preset = presets[index]
-                val chip = OverlayComponents.button(
-                    context,
-                    preset.label,
-                    OverlayComponents.ButtonVariant.Outline,
-                ) { addPreset(preset) }
-                chip.textSize = 13f
-                chip.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = if (column < 3) gap else 0
-                }
-                row.addView(chip)
-                index += 1
-            }
-            container.addView(row)
+    private fun showKeyboard(context: Context) {
+        if (keyboardDialog != null) return
+        val dialog = Dialog(context, android.R.style.Theme_Material_NoActionBar_Fullscreen)
+        val keyboard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(OverlayTheme.palette.background)
         }
+        val gap = OverlayTheme.dp(context, 2f).toInt()
+        fun addRow(row: LinearLayout) {
+            keyboard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        fun keyButton(preset: VirtualControllerLayout.AddPreset): TextView {
+            val label = if (preset.kind == ControllerButtonKind.KEY) preset.label else preset.actionName
+            return OverlayComponents.button(context, label, OverlayComponents.ButtonVariant.Outline) {
+                dialog.dismiss()
+                addPreset(preset)
+            }.apply {
+                setPadding(0, 0, 0, 0)
+                setSingleLine()
+                androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                    this, 6, 16, 1, android.util.TypedValue.COMPLEX_UNIT_DIP,
+                )
+            }
+        }
+        fun cell(weight: Float) = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight).apply {
+            setMargins(gap, gap, gap, gap)
+        }
+        val widths = mapOf(
+            259 to 2f, 258 to 1.5f, 92 to 1.5f, 280 to 1.75f, 257 to 2.25f,
+            340 to 1.25f, 344 to 2.75f, 32 to 6.25f,
+        )
+        VirtualControllerLayout.keyboardRows.forEachIndexed { index, keys ->
+            val row = OverlayComponents.row(context).apply { weightSum = 18.25f }
+            keys.forEachIndexed { column, preset ->
+                val units = widths[preset.key] ?: if (index == 5 && column < 8) 1.25f else 1f
+                val space = when {
+                    index == 0 && column == 1 -> 1f
+                    index == 0 && column in listOf(5, 9) -> 0.5f
+                    index == 4 && preset.key == 265 -> 2.25f
+                    column == keys.size - 3 && index != 3 -> 0.25f
+                    else -> 0f
+                }
+                if (space > 0f) row.addView(View(context), LinearLayout.LayoutParams(0, 1, space))
+                row.addView(keyButton(preset), cell(units))
+            }
+            addRow(row)
+        }
+        val extras = OverlayComponents.row(context)
+        for (preset in VirtualControllerLayout.extraButtons) {
+            extras.addView(keyButton(preset), cell(1f))
+        }
+        extras.addView(OverlayComponents.button(
+            context,
+            context.getString(R.string.overlay_close),
+        ) { dialog.dismiss() }, cell(1f))
+        addRow(extras)
+        dialog.setContentView(keyboard)
+        dialog.setOnDismissListener { keyboardDialog = null }
+        keyboardDialog = dialog
+        dialog.show()
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
     private fun currentButtons(): MutableList<ControllerButtonConfig> {
@@ -371,6 +393,16 @@ class VirtualControllerModule(context: Context) : OverlayModule {
             this.host?.showMessage(context.getString(R.string.overlay_controller_name_saved))
         })
         container.addView(nameRow)
+        container.addView(OverlayComponents.button(
+            context,
+            "按键形状：${selected.shape.title}",
+            OverlayComponents.ButtonVariant.Secondary,
+        ) {
+            val shapes = ButtonShape.entries
+            selected.shape = shapes[(selected.shape.ordinal + 1) % shapes.size]
+            persist(buttons)
+            refreshEditor(buttons)
+        })
 
         val baseSize = VirtualControllerLayout.defaultSize(selected.id, selected.key, selected.kind)
         val sizeFactor = if (baseSize.second > 0f) {
@@ -460,6 +492,7 @@ class VirtualControllerModule(context: Context) : OverlayModule {
     }
 
     override fun onHide() {
+        keyboardDialog?.dismiss()
         updateEditLabel()
     }
 
@@ -474,7 +507,7 @@ class VirtualControllerModule(context: Context) : OverlayModule {
         editButton = null
         listContainer = null
         editorContainer = null
-        addContainer = null
+        keyboardDialog?.dismiss()
     }
 
     private fun updateEditLabel() {

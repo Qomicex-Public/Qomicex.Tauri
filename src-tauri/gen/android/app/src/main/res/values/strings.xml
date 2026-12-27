@@ -40,7 +40,7 @@
     <string name="overlay_logs_copied">"日志已复制"</string>
     <string name="overlay_logs_refresh">"刷新"</string>
     <string name="overlay_multiplayer_heading">"联机管理"</string>
-    <string name="overlay_multiplayer_desc">"管理当前联机会话；开房与加入请在启动器联机页操作。"</string>
+    <string name="overlay_multiplayer_desc">"创建房间前，请在游戏中将世界开放到局域网。"</string>
     <string name="overlay_multiplayer_loading">"正在读取联机状态..."</string>
     <string name="overlay_multiplayer_room_code">"房间码"</string>
     <string name="overlay_multiplayer_copy">"复制"</string>
@@ -87,7 +87,7 @@
     <string name="overlay_controller_no_keys">"当前没有虚拟按键，可在下方添加或恢复默认布局。"</string>
     <string name="overlay_controller_remove">"移除"</string>
     <string name="overlay_controller_add_heading">"添加按键"</string>
-    <string name="overlay_controller_add_desc">"点击预设添加一个虚拟按键，添加后可在上方列表选中编辑，再进入布局编辑调整位置。"</string>
+    <string name="overlay_controller_add_desc">"点击全屏键盘上的按键即可添加。"</string>
     <string name="overlay_controller_added">"已添加 %1$s"</string>
     <string name="overlay_controller_added_disabled">"已添加 %1$s（虚拟控制器当前关闭）"</string>
     <string name="overlay_controller_removed">"已移除按键"</string>
@@ -176,5 +176,8 @@
     <string name="overlay_controller_snap_distance">"吸附间距"</string>
     <string name="overlay_gyro_invert_x">"反转 X 轴"</string>
     <string name="overlay_gyro_invert_y">"反转 Y 轴"</string>
+    <string name="launcher_exit_question">确定退出启动器吗？</string>
+    <string name="launcher_exit_with_game">退出启动器会同时停止游戏，未保存的进度可能丢失。确定退出吗？</string>
+    <string name="launcher_exit_action">退出</string>
 </resources>
 

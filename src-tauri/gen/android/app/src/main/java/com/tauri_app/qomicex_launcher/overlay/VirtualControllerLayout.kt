@@ -17,6 +17,10 @@ enum class ControllerButtonKind(val wire: String) {
     }
 }
 
+enum class ButtonShape(val title: String) {
+    ROUNDED("圆角矩形"), CIRCLE("圆形"), RECTANGLE("矩形"),
+}
+
 class ControllerButtonConfig(
     var id: String,
     var label: String,
@@ -27,6 +31,7 @@ class ControllerButtonConfig(
     var nw: Float,
     var nh: Float,
     var opacity: Float = 1f,
+    var shape: ButtonShape = ButtonShape.ROUNDED,
 ) {
     val rect: RectF = RectF()
     var held: Boolean = false
@@ -52,47 +57,53 @@ object VirtualControllerLayout {
         ControllerButtonConfig("enter", "Enter", 257, ControllerButtonKind.KEY, 0.80f, 0.015f, 0.085f, 0.11f),
         ControllerButtonConfig("backspace", "BackSp", 259, ControllerButtonKind.KEY, 0.895f, 0.015f, 0.095f, 0.11f),
         // 左侧方向键与潜行
-        ControllerButtonConfig("w", "▲", 87, ControllerButtonKind.KEY, 0.095f, 0.40f, 0.07f, 0.11f),
-        ControllerButtonConfig("a", "◀", 65, ControllerButtonKind.KEY, 0.02f, 0.52f, 0.07f, 0.11f),
-        ControllerButtonConfig("shift", "Shift", 340, ControllerButtonKind.KEY, 0.095f, 0.52f, 0.07f, 0.11f),
-        ControllerButtonConfig("d", "▶", 68, ControllerButtonKind.KEY, 0.17f, 0.52f, 0.07f, 0.11f),
-        ControllerButtonConfig("s", "▼", 83, ControllerButtonKind.KEY, 0.095f, 0.64f, 0.07f, 0.11f),
+        ControllerButtonConfig("w", "▲", 87, ControllerButtonKind.KEY, 0.095f, 0.54f, 0.07f, 0.11f),
+        ControllerButtonConfig("a", "◀", 65, ControllerButtonKind.KEY, 0.02f, 0.66f, 0.07f, 0.11f),
+        ControllerButtonConfig("shift", "Shift", 340, ControllerButtonKind.KEY, 0.095f, 0.66f, 0.07f, 0.11f),
+        ControllerButtonConfig("d", "▶", 68, ControllerButtonKind.KEY, 0.17f, 0.66f, 0.07f, 0.11f),
+        ControllerButtonConfig("s", "▼", 83, ControllerButtonKind.KEY, 0.095f, 0.78f, 0.07f, 0.11f),
         // 右侧动作区
         ControllerButtonConfig("q", "Q", 81, ControllerButtonKind.KEY, 0.91f, 0.22f, 0.07f, 0.10f),
-        ControllerButtonConfig("e", "E", 69, ControllerButtonKind.KEY, 0.72f, 0.72f, 0.07f, 0.10f),
-        ControllerButtonConfig("mouse_left", "○", 0, ControllerButtonKind.MOUSE_LEFT, 0.86f, 0.34f, 0.065f, 0.10f),
-        ControllerButtonConfig("mouse_right", "×", 1, ControllerButtonKind.MOUSE_RIGHT, 0.75f, 0.48f, 0.065f, 0.10f),
-        ControllerButtonConfig("mouse_middle", "□", 2, ControllerButtonKind.MOUSE_MIDDLE, 0.86f, 0.48f, 0.065f, 0.10f),
-        ControllerButtonConfig("space", "Space", 32, ControllerButtonKind.KEY, 0.89f, 0.80f, 0.09f, 0.12f),
+        ControllerButtonConfig("e", "E", 69, ControllerButtonKind.KEY, 0.76f, 0.76f, 0.07f, 0.10f),
+        ControllerButtonConfig("mouse_left", "×", 0, ControllerButtonKind.MOUSE_LEFT, 0.75f, 0.48f, 0.065f, 0.10f),
+        ControllerButtonConfig("mouse_right", "●", 1, ControllerButtonKind.MOUSE_RIGHT, 0.86f, 0.34f, 0.065f, 0.10f),
+        ControllerButtonConfig("mouse_middle", "■", 2, ControllerButtonKind.MOUSE_MIDDLE, 0.86f, 0.48f, 0.065f, 0.10f),
+        ControllerButtonConfig("space", "Space", 32, ControllerButtonKind.KEY, 0.865f, 0.745f, 0.115f, 0.15f),
     )
 
-    fun addPresets(): List<AddPreset> = listOf(
-        AddPreset(87, ControllerButtonKind.KEY, "W", "W"),
-        AddPreset(65, ControllerButtonKind.KEY, "A", "A"),
-        AddPreset(83, ControllerButtonKind.KEY, "S", "S"),
-        AddPreset(68, ControllerButtonKind.KEY, "D", "D"),
-        AddPreset(32, ControllerButtonKind.KEY, "Space", "Space", 0.09f, 0.12f),
-        AddPreset(340, ControllerButtonKind.KEY, "Shift", "Shift", 0.085f, 0.11f),
-        AddPreset(341, ControllerButtonKind.KEY, "Ctrl", "Ctrl", 0.075f, 0.11f),
-        AddPreset(342, ControllerButtonKind.KEY, "Alt", "Alt", 0.075f, 0.11f),
-        AddPreset(69, ControllerButtonKind.KEY, "E", "E"),
-        AddPreset(81, ControllerButtonKind.KEY, "Q", "Q"),
-        AddPreset(84, ControllerButtonKind.KEY, "T", "T"),
-        AddPreset(292, ControllerButtonKind.KEY, "F3", "F3"),
-        AddPreset(256, ControllerButtonKind.KEY, "Esc", "Esc", 0.075f, 0.11f),
-        AddPreset(257, ControllerButtonKind.KEY, "Enter", "Enter", 0.085f, 0.11f),
-        AddPreset(259, ControllerButtonKind.KEY, "BackSp", "BackSp", 0.095f, 0.11f),
-        AddPreset(258, ControllerButtonKind.KEY, "Tab", "Tab", 0.07f, 0.11f),
-        AddPreset(0, ControllerButtonKind.MOUSE_LEFT, "○", "鼠标左键", 0.065f, 0.10f),
-        AddPreset(1, ControllerButtonKind.MOUSE_RIGHT, "×", "鼠标右键", 0.065f, 0.10f),
-        AddPreset(2, ControllerButtonKind.MOUSE_MIDDLE, "□", "鼠标中键", 0.065f, 0.10f),
+    private fun key(code: Int, label: String, width: Float = 0.07f) =
+        AddPreset(code, ControllerButtonKind.KEY, label, label, width)
+
+    private fun chars(labels: String) = labels.map { key(it.code, it.toString()) }
+
+    val keyboardRows = listOf(
+        listOf(key(256, "Esc", 0.075f)) + (1..12).map { key(289 + it, "F$it") } +
+            listOf(key(283, "PrtSc"), key(281, "ScrLk"), key(284, "Pause")),
+        chars("`1234567890-=") + listOf(key(259, "BackSp", 0.095f),
+            key(260, "Ins"), key(268, "Home"), key(266, "PgUp")),
+        listOf(key(258, "Tab")) + chars("QWERTYUIOP[]\\") +
+            listOf(key(261, "Del"), key(269, "End"), key(267, "PgDn")),
+        listOf(key(280, "Caps")) + chars("ASDFGHJKL;'") + key(257, "Enter", 0.085f),
+        listOf(key(340, "LShift", 0.085f), key(161, "ISO")) + chars("ZXCVBNM,./") +
+            listOf(key(344, "RShift", 0.085f), key(265, "↑")),
+        listOf(key(341, "LCtrl", 0.075f), key(343, "LWin"), key(342, "LAlt", 0.075f),
+            key(32, "Space", 0.09f), key(346, "RAlt"), key(347, "RWin"), key(348, "Menu"),
+            key(345, "RCtrl"), key(263, "←"), key(264, "↓"), key(262, "→")),
+    )
+
+    val extraButtons = listOf(
+        AddPreset(0, ControllerButtonKind.MOUSE_LEFT, "×", "鼠标左键", 0.065f, 0.10f),
+        AddPreset(1, ControllerButtonKind.MOUSE_RIGHT, "●", "鼠标右键", 0.065f, 0.10f),
+        AddPreset(2, ControllerButtonKind.MOUSE_MIDDLE, "■", "鼠标中键", 0.065f, 0.10f),
         AddPreset(0, ControllerButtonKind.KEYBOARD, "Input", "软键盘", 0.085f, 0.11f),
     )
+
+    private val presets = keyboardRows.flatten() + extraButtons
 
     fun defaultSize(id: String, key: Int, kind: ControllerButtonKind): Pair<Float, Float> {
         val builtin = defaults().firstOrNull { it.id == id }
         if (builtin != null) return builtin.nw to builtin.nh
-        val preset = addPresets().firstOrNull { it.key == key && it.kind == kind }
+        val preset = presets.firstOrNull { it.key == key && it.kind == kind }
         if (preset != null) return preset.nw to preset.nh
         return 0.07f to 0.11f
     }
@@ -105,19 +116,40 @@ object VirtualControllerLayout {
         ControllerButtonKind.KEY -> keyName(key)
     }
 
-    fun keyName(key: Int): String = when (key) {
-        32 -> "Space"
-        256 -> "Esc"
-        257 -> "Enter"
-        258 -> "Tab"
-        259 -> "BackSp"
-        292 -> "F3"
-        340 -> "Shift"
-        341 -> "Ctrl"
-        342 -> "Alt"
-        in 48..57 -> key.toChar().toString()
-        in 65..90 -> key.toChar().toString()
-        else -> "GLFW $key"
+    fun keyName(key: Int): String =
+        presets.firstOrNull { it.kind == ControllerButtonKind.KEY && it.key == key }?.label ?: "GLFW $key"
+
+    private fun restoreMouseLayout(buttons: MutableList<ControllerButtonConfig>) {
+        val horizontalKeys = mapOf(
+            "mouse_left" to (0.735f to "左键"),
+            "mouse_middle" to (0.82f to "中键"),
+            "mouse_right" to (0.905f to "右键"),
+        )
+        val mouse = buttons.filter { it.id in horizontalKeys }
+        val horizontal = mouse.size == 3 && mouse.all {
+            val (x, label) = horizontalKeys.getValue(it.id)
+            it.nx == x && it.ny == 0.52f && it.nw == 0.075f && it.nh == 0.155f &&
+                it.shape == ButtonShape.CIRCLE && it.label == label
+        }
+        val original = mouse.size == 3 && mouse.all {
+            when (it.id) {
+                "mouse_left" -> it.label == "○" && it.nx == 0.86f && it.ny == 0.34f
+                "mouse_right" -> it.label == "×" && it.nx == 0.75f && it.ny == 0.48f
+                else -> it.label == "□" && it.nx == 0.86f && it.ny == 0.48f
+            }
+        }
+        if (!horizontal && !original) return
+        for (config in defaults().filter { it.id in horizontalKeys }) {
+            val index = buttons.indexOfFirst { it.id == config.id }
+            val saved = buttons[index]
+            config.opacity = saved.opacity
+            if (original) {
+                config.nw = saved.nw
+                config.nh = saved.nh
+                config.shape = saved.shape
+            }
+            buttons[index] = config
+        }
     }
 
     fun parse(raw: String): List<ControllerButtonConfig> {
@@ -142,10 +174,13 @@ object VirtualControllerLayout {
                         ny = item.optDouble("ny", 0.45).toFloat().coerceIn(0f, 1f),
                         nw = item.optDouble("nw", 0.07).toFloat().coerceIn(0.03f, 0.4f),
                         nh = item.optDouble("nh", 0.11).toFloat().coerceIn(0.04f, 0.3f),
+                        shape = ButtonShape.entries.firstOrNull { it.name == item.optString("shape") }
+                            ?: ButtonShape.ROUNDED,
                         opacity = item.optDouble("opacity", 1.0).toFloat().coerceIn(0.2f, 1f),
                     )
                     result.add(config)
                 }
+                restoreMouseLayout(result)
                 return result
             }
             // v1: {"id":[nx,ny,nw,nh]}，迁移到新版默认按钮上（旧 1-9 键忽略）。
@@ -177,6 +212,7 @@ object VirtualControllerLayout {
                     .put("ny", button.ny.toDouble())
                     .put("nw", button.nw.toDouble())
                     .put("nh", button.nh.toDouble())
+                    .put("shape", button.shape.name)
                     .put("opacity", button.opacity.toDouble()),
             )
         }
