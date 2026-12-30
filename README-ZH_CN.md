@@ -2,9 +2,7 @@
 
 <div align="center">
 
-<img width="96" height="96" alt="Qomicex Launcher" src="public/logo.svg" />
-
-# Qomicex Launcher
+<h1><img width="100%" alt="Qomicex Launcher" src="docs/screenshots/hero.png" /></h1>
 
 **支持插件扩展的 Minecraft 启动器**
 
