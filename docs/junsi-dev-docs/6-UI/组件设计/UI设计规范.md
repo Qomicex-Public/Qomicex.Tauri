@@ -622,7 +622,7 @@ const { data, reconnectKey } = useDownloadSSE()
 - **默认**：系统无衬线字体
 - **代码**：`font-mono`（Java 路径、版本号）
 - **水印**：`tracking-widest`（品牌展示）
-- **徽章**：`text-[10px]`（小标签）
+- **徽章**：`text-3xs`（小标签）
 
 ---
 

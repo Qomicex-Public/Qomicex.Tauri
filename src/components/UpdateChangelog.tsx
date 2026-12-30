@@ -59,7 +59,7 @@ function VersionSection({
       <div className="flex items-center gap-2">
         <span className="font-semibold text-foreground">{displayVersion(entry.version)}</span>
         {isLatest && (
-          <span className="rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+          <span className="rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-3xs font-medium text-primary">
             {t('dialogs.update.latestBadge')}
           </span>
         )}
@@ -79,7 +79,7 @@ function VersionSection({
           {parsed.entries.map((item, i) => (
             <li key={i} className="flex items-start gap-2 text-sm leading-relaxed">
               <span
-                className={`mt-0.5 shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${CATEGORY_CLASS[item.category]}`}
+                className={`mt-0.5 shrink-0 rounded border px-1.5 py-0.5 text-3xs font-medium ${CATEGORY_CLASS[item.category]}`}
               >
                 {t(categoryLabelKey(item.category))}
               </span>
@@ -147,7 +147,7 @@ export default function UpdateChangelog({
         )}
 
         {hasOlderVersions && (
-          <p className="pt-1 text-[11px] text-muted-foreground/80">
+          <p className="pt-1 text-2xs text-muted-foreground/80">
             {t('dialogs.update.historyTruncated')}
           </p>
         )}

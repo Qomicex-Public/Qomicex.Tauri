@@ -282,12 +282,12 @@ export default function PluginStoreBrowse() {
                           <div className="flex items-center gap-2">
                             <span className="truncate text-sm font-medium">{item.name}</span>
                             {updatable && (
-                              <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                              <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-3xs font-medium text-primary">
                                 {t('settings.plugins.store.updatableBadge', { version: updatable })}
                               </span>
                             )}
                             {installed && !updatable && (
-                              <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                              <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-3xs text-muted-foreground">
                                 {t('settings.plugins.store.installedBadge')}
                               </span>
                             )}
@@ -297,9 +297,9 @@ export default function PluginStoreBrowse() {
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         {(item.tags ?? []).slice(0, 3).map((tag) => (
-                          <span key={tag} className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{tag}</span>
+                          <span key={tag} className="rounded bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">{tag}</span>
                         ))}
-                        <span className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
+                        <span className="ml-auto flex items-center gap-2 text-2xs text-muted-foreground">
                           {typeof item.ratingAverage === 'number' && (
                             <span className="flex items-center gap-1">
                               <Star className="h-3 w-3 text-yellow-500" />
@@ -310,7 +310,7 @@ export default function PluginStoreBrowse() {
                         </span>
                       </div>
                       {unsupported && (
-                        <p className="text-[11px] text-destructive">
+                        <p className="text-2xs text-destructive">
                           {t('settings.plugins.store.unsupportedSystem')}
                         </p>
                       )}
@@ -391,7 +391,7 @@ export default function PluginStoreBrowse() {
         <DialogHeader onClose={() => setDetailOpen(false)}>
           <DialogTitle>{detail?.name ?? ''}</DialogTitle>
         </DialogHeader>
-        <DialogBody className="max-h-[60vh] space-y-3 overflow-y-auto">
+        <DialogBody className="max-h-dialog-md space-y-3 overflow-y-auto">
           {detailLoading ? (
             <p className="py-6 text-center text-muted-foreground">{t('common.loading')}</p>
           ) : !detail ? (
@@ -405,7 +405,7 @@ export default function PluginStoreBrowse() {
               <p className="text-sm">{detail.description}</p>
               <div className="flex flex-wrap gap-1">
                 {(detail.tags ?? []).map((tag) => (
-                  <span key={tag} className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{tag}</span>
+                  <span key={tag} className="rounded bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">{tag}</span>
                 ))}
               </div>
               <Separator />
@@ -416,12 +416,12 @@ export default function PluginStoreBrowse() {
                     <div key={v.id} className="rounded border border-border px-3 py-2 text-sm">
                       <div className="flex items-center gap-2">
                         <span className="font-medium">v{v.version}</span>
-                        <span className="ml-auto text-[11px] text-muted-foreground">
+                        <span className="ml-auto text-2xs text-muted-foreground">
                           {t('settings.plugins.store.downloadsCount', { count: v.downloadCount ?? 0 })}
                         </span>
                       </div>
                       {v.changelog && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs text-muted-foreground">{v.changelog}</p>}
-                      <p className="mt-1 text-[11px] text-muted-foreground">
+                      <p className="mt-1 text-2xs text-muted-foreground">
                         {t('settings.plugins.store.permissionsCount', { count: v.permissions?.length ?? 0 })}
                       </p>
                     </div>

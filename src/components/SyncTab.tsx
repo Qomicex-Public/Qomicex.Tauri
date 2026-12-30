@@ -105,7 +105,7 @@ const TONE_CLASS: Record<'ok' | 'warn' | 'bad' | 'muted', string> = {
 function GroupHeading({ label }: { label: string }) {
   return (
     <div className="px-4 pb-0.5 pt-2.5 first:pt-0.5">
-      <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
+      <span className="text-2xs font-medium uppercase tracking-wide text-muted-foreground/70">
         {label}
       </span>
     </div>
@@ -424,9 +424,9 @@ export default function SyncTab() {
                         >
                           {provider.name}
                         </p>
-                        <p className={`truncate text-[11px] ${TONE_CLASS[tone]}`}>{text}</p>
+                        <p className={`truncate text-2xs ${TONE_CLASS[tone]}`}>{text}</p>
                       </div>
-                      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                      <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
                         {provider.lastSyncAt
                           ? new Date(provider.lastSyncAt).toLocaleString()
                           : t('settings.sync.overview.never')}
@@ -560,7 +560,7 @@ export default function SyncTab() {
                         )}
                       </div>
                       <p
-                        className="truncate text-[11px] text-muted-foreground"
+                        className="truncate text-2xs text-muted-foreground"
                         title={location || kindLabel}
                       >
                         {kindLabel}
@@ -668,7 +668,7 @@ export default function SyncTab() {
           hint={t('settings.sync.schedule.enabledDesc')}
           action={
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-2xs text-muted-foreground">
                 {autoSyncOn ? t('settings.sync.schedule.on') : t('settings.sync.schedule.off')}
               </span>
               <Switch
@@ -781,7 +781,7 @@ export default function SyncTab() {
           icon={<HardDrive className="h-4 w-4" />}
           hint={t('settings.sync.saves.desc')}
           action={
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-2xs text-muted-foreground">
               {t('settings.sync.saves.headerCount', {
                 selected: selectedInstanceIds.size,
                 total: instances.length,
@@ -807,7 +807,7 @@ export default function SyncTab() {
             action={
               enabledProviders.length > 1 ? (
                 <div className="flex items-center gap-2">
-                  <Label className="text-[11px] text-muted-foreground">
+                  <Label className="text-2xs text-muted-foreground">
                     {t('settings.sync.snapshots.provider')}
                   </Label>
                   <Select

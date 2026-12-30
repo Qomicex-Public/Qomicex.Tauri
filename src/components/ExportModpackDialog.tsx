@@ -574,7 +574,7 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
                           <div className={cn('h-full w-full origin-left rounded-full transition-transform duration-300', active ? 'bg-primary' : done ? 'bg-emerald-400' : 'bg-muted-foreground/20')} style={{ transform: `scaleX(${pct / 100})` }} />
                         </div>
                       </div>
-                      <span className="w-8 text-right text-[10px] tabular-nums text-muted-foreground">{Math.round(pct)}%</span>
+                      <span className="w-8 text-right text-3xs tabular-nums text-muted-foreground">{Math.round(pct)}%</span>
                     </div>
                   )
                 })}
@@ -808,7 +808,7 @@ export default function ExportModpackDialog({ open, onClose, instance }: Props) 
             )}
 
             {!loading && !loadError && tree && tree.length > 0 && (
-              <div className="max-h-[55vh] overflow-y-auto rounded-md border border-border p-1.5">
+              <div className="max-h-dialog-sm overflow-y-auto rounded-md border border-border p-1.5">
                 {tree.map((node) => renderNode(node, 0))}
               </div>
             )}

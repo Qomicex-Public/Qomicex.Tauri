@@ -61,7 +61,7 @@ export default function ScreenshotCard({ screenshot, instanceId, onRefresh, sele
     <>
       <ContextMenu items={contextItems}>
       <div className={cn('group glass-surface relative overflow-hidden rounded-lg border bg-card transition-all hover:shadow-md hover:border-primary/20 cursor-pointer', selected && 'border-primary/40 ring-1 ring-primary/30')} onClick={onSelect}>
-        <div className="aspect-[4/3] overflow-hidden bg-muted" onClick={(e) => { e.stopPropagation(); setPreview(true) }}>
+        <div className="aspect-photo overflow-hidden bg-muted" onClick={(e) => { e.stopPropagation(); setPreview(true) }}>
           {imgSrc && <img src={imgSrc} alt={screenshot.fileName} className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" loading="lazy" />}
         </div>
         <div className={cn('absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-r-full bg-primary transition-all duration-200 z-10', selected ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
@@ -102,7 +102,7 @@ export default function ScreenshotCard({ screenshot, instanceId, onRefresh, sele
         <div className="flex items-center gap-2 px-3 py-2.5">
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs font-medium">{screenshot.fileName}</p>
-            <p className="text-[11px] text-muted-foreground">{(screenshot.fileSize / 1024 / 1024).toFixed(1)} MB</p>
+            <p className="text-2xs text-muted-foreground">{(screenshot.fileSize / 1024 / 1024).toFixed(1)} MB</p>
           </div>
           <button onClick={(e) => { e.stopPropagation(); setPreview(true) }} className="shrink-0 text-muted-foreground hover:text-foreground transition-colors">
             <Expand className="h-3.5 w-3.5" />
@@ -112,7 +112,7 @@ export default function ScreenshotCard({ screenshot, instanceId, onRefresh, sele
               open={menuOpen}
               onOpenChange={setMenuOpen}
               align="end"
-              contentClassName="min-w-[180px]"
+              contentClassName="min-w-44"
               trigger={
                 <button
                   type="button"
@@ -162,9 +162,9 @@ export default function ScreenshotCard({ screenshot, instanceId, onRefresh, sele
       </Dialog>
 
       {preview && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" onClick={() => setPreview(false)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4" onClick={() => setPreview(false)}>
           <img src={imgSrc} alt={screenshot.fileName} className="max-h-full max-w-full rounded-lg object-contain" />
-          <button onClick={() => setPreview(false)} className="absolute top-4 right-4 h-8 w-8 rounded-full bg-white/10 flex items-center justify-center text-white hover:bg-white/20">&times;</button>
+          <button onClick={() => setPreview(false)} className="absolute top-4 right-4 h-8 w-8 rounded-full bg-background/60 flex items-center justify-center text-foreground hover:bg-accent">&times;</button>
         </div>
       )}
     </>

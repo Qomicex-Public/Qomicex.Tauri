@@ -47,6 +47,54 @@ export default {
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
       },
+      fontSize: {
+        '2xs': '0.6875rem',
+        '3xs': '0.625rem',
+      },
+      maxHeight: {
+        'dialog-sm': '55vh',
+        'dialog-md': '60vh',
+        'dialog-lg': '70vh',
+        'dialog-xl': '76vh',
+        'dialog-max': '85vh',
+        'dialog-safe': 'calc(100vh - 2rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))',
+        'menu': 'min(320px, calc(100vh - 16px))',
+        'menu-sm': 'min(38vh, 300px)',
+        'panel': '34rem',
+        'widget': 'calc(100vh - 7rem)',
+      },
+      maxWidth: {
+        'toast': 'min(92vw, 560px)',
+        'toast-sm': 'min(92vw, 520px)',
+        'version': '45%',
+        'value': '60%',
+        'viewport': 'calc(100vw - 2rem)',
+      },
+      height: {
+        'preview-sm': '60vh',
+        'preview-lg': '70vh',
+      },
+      width: {
+        'capsule': '4.25rem',
+        'side-panel': 'min(30rem, 100vw)',
+      },
+      inset: {
+        'toolbar': 'calc(50% + var(--sidebar-w, 0rem) / 2)',
+      },
+      aspectRatio: {
+        'photo': '4 / 3',
+        'skin': '4 / 7',
+      },
+      padding: {
+        'safe-b': 'calc(0.125rem + env(safe-area-inset-bottom, 0px))',
+      },
+      zIndex: {
+        'overlay': '200',
+        'map': '500',
+        'toast': '110',
+        'tooltip': '9999',
+        'top': '10000',
+      },
       keyframes: {
         shimmer: {
           from: { transform: 'translateX(-100%)' },

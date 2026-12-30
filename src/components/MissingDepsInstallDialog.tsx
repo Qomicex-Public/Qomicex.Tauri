@@ -487,7 +487,7 @@ export default function MissingDepsInstallDialog({
           skeleton={<MissingDepsSkeleton />}
         >
           {plan && plan.rows.length > 0 ? (
-            <div ref={listRef} className="max-h-[320px] space-y-1.5 overflow-y-auto pr-1">
+            <div ref={listRef} className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
               {plan.rows.map((row) => {
                 const pending = row.status === 'pending'
                 const installed = row.status === 'installed'
@@ -516,7 +516,7 @@ export default function MissingDepsInstallDialog({
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium">{displayName}</div>
-                      <div className="truncate text-[11px] text-muted-foreground">
+                      <div className="truncate text-2xs text-muted-foreground">
                         {row.modId}
                         {row.versionNumber ? ` · ${row.versionNumber}` : ''}
                         {row.versionRanges.length > 0

@@ -8,6 +8,9 @@
 |:---|:---|
 | className 合并 | `cn()` 工具函数 (`tailwind-merge` + `clsx`)，自定义 className 置于末尾 |
 | 暗色模式 | CSS 变量在 `:root` / `.dark` 中定义，Tailwind `darkMode: "class"` |
+| 表面与主题 | 颜色、背景、边框只用主题语义类（`bg-background` / `bg-card` / `bg-popover` / `bg-muted` / `bg-primary/10` 等）并遵循 `glass-surface` 材质规则；禁止装饰性渐变 |
+| 圆角与尺寸 | 圆角只用标准尺度 `rounded-md/lg/xl/2xl/full`；图标底板、按钮等视觉尺寸用标准尺度（`h-9` / `h-11` / `h-12` / `h-14`），禁止 `rounded-[...]` / `h-[...]` 一次性值 |
+| 选中/激活态 | 使用主题色边框/底色组合，如 `border-primary bg-primary/10` 或 `border-primary/40 bg-primary/5`，不用自定义渐变 |
 | 毛玻璃弹窗 | 统一 `bg-popover/90 backdrop-blur-lg border-border/50` |
 | 动画 | `transition-all duration-150`，按钮 `active:scale-95` |
 | 聚焦样式 | `focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring` |

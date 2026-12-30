@@ -516,7 +516,7 @@ export function BlockedModsDialog({ open, instanceId, onClose, onResolved, onSki
             <Upload className="h-5 w-5 text-muted-foreground" />
           )}
           <span className="text-sm font-medium">{t('dialogs.blockedMods.dropHere')}</span>
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-2xs text-muted-foreground">
             {t('dialogs.blockedMods.dropHint')}
           </span>
         </div>
@@ -541,13 +541,13 @@ export function BlockedModsDialog({ open, instanceId, onClose, onResolved, onSki
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium">{blockedModLabel(item)}</div>
-                    <div className="text-[10px] text-muted-foreground">
+                    <div className="text-3xs text-muted-foreground">
                       fileId {item.fileId}
                       {item.fileLength ? ` · ${formatSize(item.fileLength)}` : ''}
                     </div>
                   </div>
                   {fetching[item.fileId] !== undefined && (
-                    <span className="shrink-0 text-[11px] tabular-nums text-primary">
+                    <span className="shrink-0 text-2xs tabular-nums text-primary">
                       {fetching[item.fileId] === null ? '…' : `${fetching[item.fileId]}%`}
                     </span>
                   )}

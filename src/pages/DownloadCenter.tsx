@@ -240,7 +240,7 @@ function TaskCard({ task, t, onFix }: { task: DownloadTask; t: TFunc; onFix?: (t
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="min-w-0 truncate text-sm font-medium">{task.name}</span>
-              <span className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium', cfg.color)}>
+              <span className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-medium', cfg.color)}>
                 {t(`downloads.status.${task.status}`)}
               </span>
             </div>
@@ -439,7 +439,7 @@ function TaskCard({ task, t, onFix }: { task: DownloadTask; t: TFunc; onFix?: (t
             )}
           </div>
         )}
-        <div className="flex items-center justify-between text-[10px] text-muted-foreground/60">
+        <div className="flex items-center justify-between text-3xs text-muted-foreground/60">
           <span className="min-w-0 truncate">
             {task.status === 'completed' ? t('downloads.statusText.done') :
              task.status === 'failed' ? (task.error ? t('downloads.statusText.failedWith', { error: task.error }) : t('downloads.statusText.failed')) :
@@ -478,12 +478,12 @@ function TaskCard({ task, t, onFix }: { task: DownloadTask; t: TFunc; onFix?: (t
           </span>
         </div>
         {isAwaiting && (
-          <p className="mt-1.5 text-[11px] leading-relaxed text-amber-400/80">
+          <p className="mt-1.5 text-2xs leading-relaxed text-amber-400/80">
             {pluginOwned ? t('downloads.missingMods.pluginHint') : t('downloads.missingMods.hint')}
           </p>
         )}
         {task.status === 'failed' && task.error && (
-          <div className="rounded-md bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-400">
+          <div className="rounded-md bg-red-500/10 px-2.5 py-1.5 text-2xs text-red-400">
             {task.error}
           </div>
         )}
@@ -517,11 +517,11 @@ function TaskGroupSection({ group, collapsed, onToggle, t, onFix }: {
         <ChevronDown className={cn('anim-transition h-4 w-4 shrink-0 text-muted-foreground transition-transform', collapsed && '-rotate-90')} />
         <GroupIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
         <span className="text-sm font-medium">{t(group.labelKey)}</span>
-        <span className="rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+        <span className="rounded-full border border-border bg-muted px-1.5 py-0.5 text-3xs tabular-nums text-muted-foreground">
           {group.tasks.length}
         </span>
         {inProgress > 0 && (
-          <span className="text-[10px] text-primary">{t('downloads.groups.inProgress', { count: inProgress })}</span>
+          <span className="text-3xs text-primary">{t('downloads.groups.inProgress', { count: inProgress })}</span>
         )}
       </button>
       {/* `hidden` 而非条件渲染：卸载会清空 DownloadSpeedGraph 的速度历史，

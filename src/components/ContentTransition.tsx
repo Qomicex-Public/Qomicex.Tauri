@@ -292,8 +292,7 @@ export function ContentTransition({
               ref={veilRef}
               aria-hidden
               data-content-veil
-              className="pointer-events-none absolute inset-0 z-20 opacity-0"
-              style={{ background: 'linear-gradient(to bottom, hsl(var(--background) / 0.55), transparent 62%)' }}
+              className="content-veil pointer-events-none absolute inset-0 z-20 opacity-0"
             />
           )}
         </>

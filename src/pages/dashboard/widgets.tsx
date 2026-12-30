@@ -43,7 +43,7 @@ export function WatermarkWidget() {
     return (
       <div className="flex h-full select-none items-center justify-center gap-3 overflow-hidden">
         <span className="truncate text-2xl font-bold tracking-widest text-foreground/90 [@media(max-height:560px)]:text-xl">{watermarkText}</span>
-        <span className="truncate text-xs font-semibold tracking-[0.3em] text-primary/60">{watermarkSubtext}</span>
+        <span className="truncate text-xs font-semibold tracking-widest text-primary/60">{watermarkSubtext}</span>
       </div>
     )
   }
@@ -55,7 +55,7 @@ export function WatermarkWidget() {
         h >= 3 ? 'text-7xl' : 'text-6xl',
         '[@media(max-height:560px)]:text-3xl',
       )}>{watermarkText}</h1>
-      <p className="mt-2 max-w-full truncate px-2 text-xs font-semibold tracking-[0.5em] text-primary/60 [@media(max-height:560px)]:mt-1">{watermarkSubtext}</p>
+      <p className="mt-2 max-w-full truncate px-2 text-xs font-semibold tracking-widest text-primary/60 [@media(max-height:560px)]:mt-1">{watermarkSubtext}</p>
     </div>
   )
 }
@@ -121,7 +121,7 @@ export function AccountWidget() {
       h > 1 ? 'p-4' : 'justify-center px-3',
       '[@media(max-height:560px)]:px-1.5',
     )}>
-      {h > 1 && <p className="mb-3 truncate text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/60 [@media(max-height:560px)]:mb-1.5">{t('dashboard.account')}</p>}
+      {h > 1 && <p className="mb-3 truncate text-3xs font-semibold uppercase tracking-widest text-muted-foreground/60 [@media(max-height:560px)]:mb-1.5">{t('dashboard.account')}</p>}
       <div ref={accountRef} className="flex min-w-0 items-center gap-3 [@media(max-height:560px)]:gap-1">
         {/* 短屏保留头像（24dp），宽度不够时优先压缩状态文字而不是去掉头像 */}
         {defaultAccount ? (
@@ -136,7 +136,7 @@ export function AccountWidget() {
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [@media(max-height:560px)]:flex-nowrap [@media(max-height:560px)]:gap-x-1">
           <p className="w-full min-w-0 truncate text-sm font-medium [@media(max-height:560px)]:w-auto [@media(max-height:560px)]:flex-1 [@media(max-height:560px)]:text-xs">{defaultAccount ? defaultAccount.name : t('dashboard.noDefaultAccount')}</p>
           {defaultAccount ? (
-            <span className="flex min-w-0 shrink-0 items-center gap-1 text-[10px] text-muted-foreground/60">
+            <span className="flex min-w-0 shrink-0 items-center gap-1 text-3xs text-muted-foreground/60">
               <span className={cn('flex h-3 w-3 shrink-0 items-center justify-center', getAccountIcon(defaultAccount.loginMethod).color)}>
                 {getAccountIcon(defaultAccount.loginMethod).icon}
               </span>
@@ -144,7 +144,7 @@ export function AccountWidget() {
               <span className="truncate [@media(max-height:560px)]:hidden">{getAccountTypeLabel(defaultAccount.loginMethod, t)}</span>
             </span>
           ) : (
-            <p className="truncate text-[10px] text-muted-foreground/60">{t('dashboard.addInSettings')}</p>
+            <p className="truncate text-3xs text-muted-foreground/60">{t('dashboard.addInSettings')}</p>
           )}
         </div>
         <Button variant="ghost" size="sm" onClick={openAccountDropdown} className="h-6 w-6 shrink-0 p-0 [@media(max-height:560px)]:h-4 [@media(max-height:560px)]:w-4">
@@ -170,7 +170,7 @@ export function AccountWidget() {
                   <AccountAvatar account={acc} className="h-6 w-6 shrink-0" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{acc.name}</span>
-                    <span className="flex items-center gap-1 text-[10px] leading-none text-muted-foreground">
+                    <span className="flex items-center gap-1 text-3xs leading-none text-muted-foreground">
                       <span className={cn('flex h-3 w-3 shrink-0 items-center justify-center', icon.color)}>{icon.icon}</span>
                       {getAccountTypeLabel(acc.loginMethod, t)}
                     </span>
@@ -213,7 +213,7 @@ export function InstanceWidget() {
               <button onClick={() => navigate(`/instances/${defaultInstance.id}`)} className="truncate text-base font-semibold hover:underline">
                 {defaultInstance.name}
               </button>
-              <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+              <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-3xs font-medium text-primary">
                 {defaultInstance.loader || 'Vanilla'}
               </span>
             </div>
@@ -239,7 +239,7 @@ export function InstanceWidget() {
       <div className="flex shrink-0 items-center gap-4">
         {!compact && w >= 4 && (
           <div className="hidden text-right md:block">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60">{t('dashboard.status')}</p>
+            <p className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground/60">{t('dashboard.status')}</p>
             <p className="text-sm text-muted-foreground">{t('dashboard.ready')}</p>
           </div>
         )}
@@ -299,7 +299,7 @@ export function AnnouncementWidget() {
         className={cn(
           'glass-surface flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border border-border/30 bg-card/70 backdrop-blur-md transition-colors hover:bg-card/80',
           h > 1 ? 'p-4' : 'justify-center px-4 py-2',
-          '[@media(max-height:560px)]:max-h-[22vh] [@media(max-height:560px)]:px-3 [@media(max-height:560px)]:py-1.5',
+          '[@media(max-height:560px)]:max-h-48 [@media(max-height:560px)]:px-3 [@media(max-height:560px)]:py-1.5',
         )}
       >
         <div className="flex items-start gap-2 [@media(max-height:560px)]:gap-1">
@@ -314,7 +314,7 @@ export function AnnouncementWidget() {
           </button>
         </div>
         {/* 短屏保留摘要两行，卡片内保证有标题 + 摘要两段文字 */}
-        {h > 1 && <p className="mt-1.5 line-clamp-3 text-xs text-muted-foreground [@media(max-height:560px)]:mt-1 [@media(max-height:560px)]:text-[11px] [@media(max-height:560px)]:line-clamp-2">{summary}</p>}
+        {h > 1 && <p className="mt-1.5 line-clamp-3 text-xs text-muted-foreground [@media(max-height:560px)]:mt-1 [@media(max-height:560px)]:text-2xs [@media(max-height:560px)]:line-clamp-2">{summary}</p>}
       </div>
       <AnnouncementDialog
         open={dialogOpen}

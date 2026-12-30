@@ -52,7 +52,7 @@ export default function DownloadSpeedGraph({ speed, className }: DownloadSpeedGr
           />
         )}
       </svg>
-      <div className="mt-1 text-right text-[10px] tabular-nums text-muted-foreground">
+      <div className="mt-1 text-right text-3xs tabular-nums text-muted-foreground">
         {formatSpeed(safeSpeed) || '—'}
       </div>
     </div>

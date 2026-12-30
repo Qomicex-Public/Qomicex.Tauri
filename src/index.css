@@ -536,6 +536,19 @@
   font-variant-ligatures: common-ligatures contextual;
 }
 
+/* 功能性渐变只集中在这里：过渡遮罩、折叠渐隐与骨架高光，均由主题变量驱动。 */
+.content-veil {
+  background: linear-gradient(to bottom, hsl(var(--background) / 0.55), transparent 62%);
+}
+
+.collapse-fade-bottom {
+  background: linear-gradient(to bottom, hsl(var(--muted) / 0.2), transparent);
+}
+
+.skeleton-shimmer {
+  background-image: linear-gradient(to right, transparent, hsl(var(--foreground) / 0.2), transparent);
+}
+
 
 
 /* 组件材质规则（非分层，确保优先覆盖 Tailwind utilities） */
@@ -605,7 +618,7 @@
    选择器比 :root[data-material="x"] .glass-surface 多一个类，确保压过材质块（acrylic 的 8px 圆角）。
    边框颜色/宽度走卡片边框变量（未设置时回退值与原 ring/border 观感一致）。 */
 :root[data-material] .glass-surface.capsule-sidebar {
-  border-radius: 2rem;
+  border-radius: 9999px;
 }
 
 /* default/frosted 材质块不给胶囊边框，补一条变量边框；acrylic/aero 用材质块自带边框。 */

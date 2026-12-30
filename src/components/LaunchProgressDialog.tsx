@@ -105,7 +105,7 @@ export default function LaunchProgressDialog() {
         {launchProgress.crashReport && (
           <details className="rounded-lg border border-border bg-muted/30">
             <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground">{t('dialogs.launchProgress.viewCrashReport')}</summary>
-            <pre className="max-h-48 overflow-auto px-3 pb-3 text-[11px] text-muted-foreground">{launchProgress.crashReport}</pre>
+            <pre className="max-h-48 overflow-auto px-3 pb-3 text-2xs text-muted-foreground">{launchProgress.crashReport}</pre>
           </details>
         )}
         {launchProgress.stage === 'running' && launchProgress.processId && (

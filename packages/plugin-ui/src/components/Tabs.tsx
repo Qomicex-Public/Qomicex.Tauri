@@ -118,7 +118,7 @@ export function Tabs({ tabs, activeTab, onChange, className, orientation = 'hori
           <Fragment key={tab.id}>
             {showGroup && (
               <div className={cn(
-                'px-3 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground/60',
+                'px-3 pb-1 text-2xs font-medium tracking-wide text-muted-foreground/60',
                 i === 0 ? 'pt-0' : 'pt-3'
               )}>
                 {tab.group}

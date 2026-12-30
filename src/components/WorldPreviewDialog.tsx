@@ -376,13 +376,13 @@ export default function WorldPreviewDialog({ open, instanceId, saveName, savePat
                 </span>
               </div>
             )}
-            <div className="flex h-[70vh] min-h-[26rem]">
+            <div className="flex h-preview-lg min-h-96">
               <div className="relative flex-1">
                 <div ref={mapDivRef} className="absolute inset-0 z-0" />
                 {/* 缩放控件：用启动器 Button + Tooltip 自绘，替代 Leaflet 原生控件
                     （原生的是白色方块 + 粗体字符，与启动器风格不搭）。位置与原生
                     一致（左上角）。 */}
-                <div className="absolute left-3 top-3 z-[500] flex flex-col gap-1">
+                <div className="absolute left-3 top-3 z-map flex flex-col gap-1">
                   <Tooltip content={t('instanceDetail.worldPreview.zoomIn')}>
                     <Button
                       size="sm"
@@ -408,7 +408,7 @@ export default function WorldPreviewDialog({ open, instanceId, saveName, savePat
                     </Button>
                   </Tooltip>
                 </div>
-                <div className="pointer-events-none absolute bottom-2 left-2 z-[500] rounded bg-background/80 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur">
+                <div className="pointer-events-none absolute bottom-2 left-2 z-map rounded bg-background/80 px-2 py-1 text-3xs text-muted-foreground backdrop-blur">
                   {t('instanceDetail.worldPreview.controlsHint')}
                 </div>
               </div>
@@ -456,13 +456,13 @@ export default function WorldPreviewDialog({ open, instanceId, saveName, savePat
                     onChange={(e) => applyYmax(Number(e.target.value))}
                     className="w-full"
                   />
-                  <p className="text-[10px] leading-snug text-muted-foreground">
+                  <p className="text-3xs leading-snug text-muted-foreground">
                     {t('instanceDetail.worldPreview.heightRange', {
                       min: range.min,
                       max: range.max,
                     })}
                   </p>
-                  <p className="text-[10px] leading-snug text-muted-foreground">
+                  <p className="text-3xs leading-snug text-muted-foreground">
                     {t('instanceDetail.worldPreview.heightHint')}
                   </p>
                 </div>
@@ -519,7 +519,7 @@ export default function WorldPreviewDialog({ open, instanceId, saveName, savePat
                       {t('instanceDetail.worldPreview.legendWaypoint')}
                     </li>
                   </ul>
-                  <div className="mt-2 space-y-0.5 text-[11px] text-muted-foreground/80">
+                  <div className="mt-2 space-y-0.5 text-2xs text-muted-foreground/80">
                     {waypointSources.length === 0 ? (
                       <p>{t('instanceDetail.worldPreview.noWaypoints')}</p>
                     ) : (
@@ -533,7 +533,7 @@ export default function WorldPreviewDialog({ open, instanceId, saveName, savePat
                   </div>
                 </div>
                 {info && (
-                  <div className="space-y-1 p-3 text-[11px] text-muted-foreground">
+                  <div className="space-y-1 p-3 text-2xs text-muted-foreground">
                     <div className="flex items-center justify-between gap-2">
                       <span>{t('instanceDetail.worldPreview.seed')}</span>
                       <Tooltip content={info.worldSeed || t('instanceDetail.worldPreview.seedUnknown')}>
@@ -554,7 +554,7 @@ export default function WorldPreviewDialog({ open, instanceId, saveName, savePat
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-4 border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-4 border-t border-border px-4 py-2 text-2xs text-muted-foreground">
               <span className="truncate">
                 {t('instanceDetail.worldPreview.coords')}:{' '}
                 {mouse

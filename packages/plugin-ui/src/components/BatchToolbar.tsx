@@ -47,7 +47,7 @@ export function BatchToolbar({ selectedCount, onClear, onSelectAll, children, cl
   //   · prefers-reduced-motion 用 Tailwind 的 motion-reduce 变体自足兜住 —— 本包不产出 CSS，
   //     不能依赖 host 的 .anim-transition 规则，否则独立消费者下该过渡仍会播放。
   return createPortal(
-    <div className={cn('motion-reduce:transition-none fixed bottom-8 z-50 -translate-x-1/2 left-[calc(50%+var(--sidebar-w,0rem)/2)] transition-[left] duration-[calc(var(--anim-duration,150ms)*var(--anim-duration-multiplier,1))] ease-[cubic-bezier(0.16,1,0.3,1)]', className)}>
+    <div className={cn('motion-reduce:transition-none fixed bottom-8 z-50 -translate-x-1/2 left-toolbar transition-[left] duration-[calc(var(--anim-duration,150ms)*var(--anim-duration-multiplier,1))] ease-[cubic-bezier(0.16,1,0.3,1)]', className)}>
       <div
         key={exiting ? undefined : animKey}
         className={cn(

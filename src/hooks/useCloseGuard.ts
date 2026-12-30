@@ -288,7 +288,7 @@ export default function useCloseGuard() {
       closeOnBackdrop: true,
       closeOnEsc: true,
       children: null,
-      overlayClassName: 'z-[10000]',
+      overlayClassName: 'z-top',
       ariaLabel: t('common.closeDialogTitle'),
     },
     createElement(DialogHeader, {

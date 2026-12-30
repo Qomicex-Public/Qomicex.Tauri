@@ -105,7 +105,7 @@ export default function GlobalDropInstaller() {
   return (
     <>
       {hover && !group && (
-        <div className="pointer-events-none fixed inset-0 z-[200] flex items-center justify-center bg-background/70 backdrop-blur-sm">
+        <div className="pointer-events-none fixed inset-0 z-overlay flex items-center justify-center bg-background/70 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-primary/60 bg-background/80 px-16 py-12 shadow-2xl">
             <FileDown className="h-10 w-10 text-primary" />
             <span className="text-lg font-semibold text-foreground">{t('dialogs.dropInstall.dropHere')}</span>

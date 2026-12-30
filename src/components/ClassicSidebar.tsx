@@ -29,7 +29,7 @@ const NAV_LINKS: readonly { to: string; key: string; icon: ReactNode; end?: bool
 const NAV_LIST_ID = 'sidebar-nav'
 /** 行内图标槽宽度：与收起态行宽一致，保证两种状态下图标 x 不变。
  *  短屏（< 560px 高，Android 横屏）行高 32px、图标 18px、点击热区靠宽度撑到 48px（issue #552）。 */
-const ICON_SLOT = 'flex h-11 w-11 shrink-0 items-center justify-center [@media(max-height:560px)]:h-8 [@media(max-height:560px)]:w-12 [@media(max-height:560px)]:[&>svg]:h-[18px] [@media(max-height:560px)]:[&>svg]:w-[18px]'
+const ICON_SLOT = 'flex h-11 w-11 shrink-0 items-center justify-center [@media(max-height:560px)]:h-8 [@media(max-height:560px)]:w-12 [@media(max-height:560px)]:[&>svg]:h-5 [@media(max-height:560px)]:[&>svg]:w-5'
 const ROW_LABEL = 'min-w-0 flex-1 truncate whitespace-nowrap text-sm transition-opacity duration-200 anim-transition'
 const ROW_INDICATOR = 'anim-indicator absolute left-0 top-1/2 w-0.5 -translate-y-1/2 rounded-r-full bg-primary'
 
@@ -102,7 +102,7 @@ function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string;
       {({ isActive }) => (
         <>
           <span className={cn(ROW_INDICATOR, 'h-4', isActive ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
-          <span className="flex h-9 w-11 shrink-0 items-center justify-center [@media(max-height:560px)]:h-8 [@media(max-height:560px)]:w-12 [@media(max-height:560px)]:[&>span_svg]:h-[14px] [@media(max-height:560px)]:[&>span_svg]:w-[14px]">
+          <span className="flex h-9 w-11 shrink-0 items-center justify-center [@media(max-height:560px)]:h-8 [@media(max-height:560px)]:w-12 [@media(max-height:560px)]:[&>span_svg]:h-3.5 [@media(max-height:560px)]:[&>span_svg]:w-3.5">
             <span className="relative flex items-center justify-center">
               <IconComp className="h-4 w-4" />
               {showPingDot && (
@@ -198,7 +198,7 @@ export function ClassicSidebar() {
         expanded ? 'w-52' : 'w-16'
       )}
     >
-      <div className="flex w-full shrink-0 flex-col items-center border-b border-border pb-3 pt-[18px] [@media(max-height:560px)]:hidden">
+      <div className="flex w-full shrink-0 flex-col items-center border-b border-border pb-3 pt-4 [@media(max-height:560px)]:hidden">
         <div className="flex h-8 w-8 items-center justify-center">
           <img src="/logo.svg" alt="Qomicex" className="h-full w-full rounded-lg object-cover" />
         </div>
@@ -218,7 +218,7 @@ export function ClassicSidebar() {
                 aria-expanded={expanded}
                 aria-controls={NAV_LIST_ID}
               >
-                <Menu className="h-4 w-4 [@media(max-height:560px)]:h-[18px] [@media(max-height:560px)]:w-[18px]" />
+                <Menu className="h-4 w-4 [@media(max-height:560px)]:h-5 [@media(max-height:560px)]:w-5" />
               </Button>
             </Tooltip>
           </span>
@@ -232,7 +232,7 @@ export function ClassicSidebar() {
           ))}
         </ul>
 
-        <div className="flex w-full shrink-0 flex-col items-center gap-1 border-t border-border px-2.5 py-2 pb-4 [@media(max-height:560px)]:gap-0 [@media(max-height:560px)]:px-1 [@media(max-height:560px)]:py-0.5 [@media(max-height:560px)]:pb-[calc(0.125rem+env(safe-area-inset-bottom,0px))]">
+        <div className="flex w-full shrink-0 flex-col items-center gap-1 border-t border-border px-2.5 py-2 pb-4 [@media(max-height:560px)]:gap-0 [@media(max-height:560px)]:px-1 [@media(max-height:560px)]:py-0.5 [@media(max-height:560px)]:pb-safe-b">
           <BottomNavItem to="/running" label={t('layout.sidebar.running')} icon={Gamepad2} showPingDot={hasRunning} />
           <BottomNavItem to="/settings" label={t('layout.sidebar.settings')} icon={Settings} />
         </div>

@@ -158,7 +158,7 @@ export default function FavoriteEditDialog({ open, onClose, favorite, category, 
               )
             })}
           </div>
-          <p className="text-[11px] text-muted-foreground/70">
+          <p className="text-2xs text-muted-foreground/70">
             {folderIds.length === 0
               ? t('resource.favorites.edit.folderHintNone')
               : t('resource.favorites.edit.folderHintCount', { count: folderIds.length })}
@@ -172,7 +172,7 @@ export default function FavoriteEditDialog({ open, onClose, favorite, category, 
             onChange={(e) => setNote(e.target.value)}
             maxLength={MAX_NOTE_CHARS}
             placeholder={t('resource.favorites.note.placeholder')}
-            className="min-h-[72px] resize-y"
+            className="min-h-20 resize-y"
           />
         </div>
 
@@ -180,7 +180,7 @@ export default function FavoriteEditDialog({ open, onClose, favorite, category, 
           <Label>{t('resource.favorites.tags.label')}</Label>
           <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-input bg-background/60 px-2 py-1.5">
             {tags.map((tag) => (
-              <Badge key={tag} variant="secondary" className="gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium">
+              <Badge key={tag} variant="secondary" className="gap-1 rounded-full px-2 py-0.5 text-2xs font-medium">
                 {tag}
                 <button
                   type="button"
@@ -200,10 +200,10 @@ export default function FavoriteEditDialog({ open, onClose, favorite, category, 
               maxLength={MAX_TAG_CHARS}
               disabled={tags.length >= MAX_TAGS}
               placeholder={tags.length >= MAX_TAGS ? t('resource.favorites.tags.limitReached', { max: MAX_TAGS }) : t('resource.favorites.tags.placeholder')}
-              className={cn('h-7 min-w-[140px] flex-1 border-0 px-1 shadow-none focus-visible:ring-0 focus-visible:animate-none')}
+              className={cn('h-7 min-w-36 flex-1 border-0 px-1 shadow-none focus-visible:ring-0 focus-visible:animate-none')}
             />
           </div>
-          <p className="text-[11px] text-muted-foreground/70">{t('resource.favorites.tags.hint', { max: MAX_TAGS })}</p>
+          <p className="text-2xs text-muted-foreground/70">{t('resource.favorites.tags.hint', { max: MAX_TAGS })}</p>
         </div>
 
         {error && <p className="text-xs text-destructive">{error}</p>}

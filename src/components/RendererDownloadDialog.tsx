@@ -134,11 +134,11 @@ export default function RendererDownloadDialog({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">{rendererLabel(pkg.renderer)}</span>
                       {pkg.version && <span className="text-xs text-muted-foreground">{pkg.version}</span>}
-                      {pkg.abi && <span className="text-[10px] uppercase text-muted-foreground">{pkg.abi}</span>}
-                      {pkg.plugin && <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{t('settings.androidRenderer.downloadPluginInstalled')}</Badge>}
-                      {installed && !pkg.plugin && <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{t('settings.androidRenderer.downloadInstalled')}</Badge>}
+                      {pkg.abi && <span className="text-3xs uppercase text-muted-foreground">{pkg.abi}</span>}
+                      {pkg.plugin && <Badge variant="secondary" className="h-4 px-1.5 text-3xs">{t('settings.androidRenderer.downloadPluginInstalled')}</Badge>}
+                      {installed && !pkg.plugin && <Badge variant="secondary" className="h-4 px-1.5 text-3xs">{t('settings.androidRenderer.downloadInstalled')}</Badge>}
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-2xs text-muted-foreground">
                       {pkg.license.name} · {pkg.license.url}
                     </div>
                   </div>

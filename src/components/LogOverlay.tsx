@@ -62,23 +62,23 @@ export default function LogOverlay() {
 
   if (collapsed) {
     return (
-      <div className="fixed bottom-4 right-4 z-[9999]" style={{ pointerEvents: 'none' }}>
+      <div className="fixed bottom-4 right-4 z-tooltip" style={{ pointerEvents: 'none' }}>
         <button
           onClick={() => setCollapsed(false)}
-          className="flex items-center gap-1.5 rounded-full bg-black/70 px-3 py-1.5 text-[11px] text-white shadow-lg backdrop-blur-sm transition-colors hover:bg-black/85"
+          className="flex items-center gap-1.5 rounded-full bg-popover/85 px-3 py-1.5 text-2xs text-popover-foreground shadow-lg backdrop-blur-sm transition-colors hover:bg-popover"
           style={{ pointerEvents: 'auto' }}
         >
           <Bug className="h-3 w-3" />
           <span className="tabular-nums">{logs.length}</span>
-          {latest && <span className="max-w-[200px] truncate text-white/60">{latest}</span>}
-          <ChevronUp className="h-2.5 w-2.5 text-white/40" />
+          {latest && <span className="max-w-48 truncate text-muted-foreground">{latest}</span>}
+          <ChevronUp className="h-2.5 w-2.5 text-muted-foreground" />
         </button>
       </div>
     )
   }
 
   return (
-    <div className="fixed bottom-4 right-4 z-[9999]" style={{ pointerEvents: 'none' }}>
+    <div className="fixed bottom-4 right-4 z-tooltip" style={{ pointerEvents: 'none' }}>
       <div
         className="w-96 rounded-lg border border-border bg-background/95 shadow-2xl backdrop-blur-sm"
         style={{ pointerEvents: 'auto' }}
@@ -104,7 +104,7 @@ export default function LogOverlay() {
         </div>
         <div
           ref={containerRef}
-          className="log-selectable h-48 overflow-y-auto p-2 font-mono text-[10px] leading-relaxed"
+          className="log-selectable h-48 overflow-y-auto p-2 font-mono text-3xs leading-relaxed"
         >
           {logs.length === 0 ? (
             <span className="text-muted-foreground">{t('tools.logs.none')}</span>

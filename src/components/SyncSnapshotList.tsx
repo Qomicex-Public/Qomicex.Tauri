@@ -155,7 +155,7 @@ export function SyncSnapshotList({ providerId, providerName }: Props) {
             >
               <div className="min-w-0">
                 <p className="truncate text-xs">{formatTime(s.createdAt)}</p>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   {formatBytes(s.size)} ·{' '}
                   {t('settings.sync.snapshots.entries', { count: s.entryCount })}
                   {s.includeSaves && ` · ${t('settings.sync.snapshots.withSaves')}`}

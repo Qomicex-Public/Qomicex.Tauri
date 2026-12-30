@@ -121,7 +121,7 @@ function LoaderBadge({ loader }: { loader: string }) {
   }
 
   return (
-    <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none ${colorMap[loader.toLowerCase()] ?? 'bg-muted text-muted-foreground border-border'}`}>
+    <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-3xs font-medium leading-none ${colorMap[loader.toLowerCase()] ?? 'bg-muted text-muted-foreground border-border'}`}>
       {loader}
     </span>
   )
@@ -168,7 +168,7 @@ function DependenciesCard({ resourceId, source, versions, gameVersion, loader, f
       <CardContent className="space-y-3 p-6">
         <div className="flex items-baseline justify-between">
           <h3 className="text-lg font-semibold">{t('resourceDetail.prereqMods')}</h3>
-          <span className="text-[11px] text-muted-foreground/60">{t('resourceDetail.basedOn', { version: latestNumber ?? '' })}</span>
+          <span className="text-2xs text-muted-foreground/60">{t('resourceDetail.basedOn', { version: latestNumber ?? '' })}</span>
         </div>
         {deps === null ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -202,7 +202,7 @@ function DependenciesCard({ resourceId, source, versions, gameVersion, loader, f
                   </div>
                 )}
                 <span className="min-w-0 flex-1 truncate font-medium">{d.name}</span>
-                <span className="max-w-[45%] shrink-0 truncate text-muted-foreground">{d.versionNumber}</span>
+                <span className="max-w-version shrink-0 truncate text-muted-foreground">{d.versionNumber}</span>
               </Link>
               )
             })}
@@ -921,7 +921,7 @@ export default function ResourceDetailPage() {
                         </button>
                         {translation && (
                           <div className="rounded-lg border border-border/60 bg-muted/20 p-3 text-sm leading-7 text-foreground">
-                            <span className="mr-1.5 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">{t('resourceDetail.translatedMark')}</span>
+                            <span className="mr-1.5 rounded bg-primary/10 px-1.5 py-0.5 text-3xs font-medium text-primary">{t('resourceDetail.translatedMark')}</span>
                             <article className={MARKDOWN_PROSE_CLASS}>
                               <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA]]}>
                                 {translation}
@@ -1050,8 +1050,8 @@ export default function ResourceDetailPage() {
                     </button>
                   </div>
                 </div>
-                <div className={cn('rounded-xl border border-border/60 bg-muted/20 p-4 overflow-hidden transition-all', bodyCollapsed ? 'max-h-[180px] relative' : '')}>
-                  {bodyCollapsed && <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-muted/20 to-transparent pointer-events-none" />}
+                <div className={cn('rounded-xl border border-border/60 bg-muted/20 p-4 overflow-hidden transition-all', bodyCollapsed ? 'max-h-44 relative' : '')}>
+                  {bodyCollapsed && <div className="collapse-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 h-12" />}
                   {bodyTranslation ? (
                     <article className={MARKDOWN_PROSE_CLASS}>
                       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA]]}>
@@ -1109,7 +1109,7 @@ export default function ResourceDetailPage() {
                   </div>
                 </div>
 
-                <div className="max-h-[540px] space-y-2 overflow-y-auto pr-1">
+                <div className="max-h-panel space-y-2 overflow-y-auto pr-1">
                   {loadingVersions ? (
                     <div className="space-y-2">
                       {versionFetchProgress && (
@@ -1166,7 +1166,7 @@ export default function ResourceDetailPage() {
 
                                 <div className="flex flex-wrap gap-1.5">
                                   {version.gameVersions.map((gameVersion) => (
-                                    <Badge key={gameVersion} variant="outline" className="rounded-full px-2 py-0.5 text-[10px] font-medium">
+                                    <Badge key={gameVersion} variant="outline" className="rounded-full px-2 py-0.5 text-3xs font-medium">
                                       {gameVersion}
                                     </Badge>
                                   ))}

@@ -128,7 +128,7 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
 
       {addPanelOpen && editing && (
         <div className="glass-surface mb-4 rounded-xl border border-border/30 bg-card/70 p-4 backdrop-blur-md">
-          <p className="mb-2 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/60">{t('dashboard.addWidget')}</p>
+          <p className="mb-2 text-3xs font-semibold uppercase tracking-widest text-muted-foreground/60">{t('dashboard.addWidget')}</p>
           <div className="flex flex-wrap gap-2">
             {hiddenEntries.length > 0 ? hiddenEntries.map(w => (
               <button
@@ -146,7 +146,7 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
 
           <div className="mt-4 border-t border-border/30 pt-3">
             <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/60">
+              <p className="text-3xs font-semibold uppercase tracking-widest text-muted-foreground/60">
                 {t('dashboard.custom.section')}
               </p>
               <Button size="sm" variant="outline" onClick={() => setEditor({ open: true, id: null })}>
@@ -209,7 +209,7 @@ export function WidgetGrid({ widgets }: { widgets: WidgetEntry[] }) {
                     {editing && (
                       <button
                         onClick={() => hideWidget(it.i as WidgetId)}
-                        className="no-drag absolute right-2 top-2 z-20 flex h-6 w-6 items-center justify-center rounded-full bg-destructive/80 text-white opacity-0 transition-opacity group-hover:opacity-100 touch:opacity-100"
+                        className="no-drag absolute right-2 top-2 z-20 flex h-6 w-6 items-center justify-center rounded-full bg-destructive/80 text-destructive-foreground opacity-0 transition-opacity group-hover:opacity-100 touch:opacity-100"
                       >
                         <X className="h-3 w-3" />
                       </button>

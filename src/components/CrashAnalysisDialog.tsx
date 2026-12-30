@@ -71,7 +71,7 @@ export function CrashAnalysisDialog({ open, instanceId, title, message, detail, 
           {label}
         </summary>
         <div className="border-t">
-          <pre className="max-h-48 overflow-auto p-3 text-[11px] leading-relaxed whitespace-pre-wrap break-all font-mono">{content}</pre>
+          <pre className="max-h-48 overflow-auto p-3 text-2xs leading-relaxed whitespace-pre-wrap break-all font-mono">{content}</pre>
         </div>
       </details>
     )
@@ -81,7 +81,7 @@ export function CrashAnalysisDialog({ open, instanceId, title, message, detail, 
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-sm">
       {/* 透明度跟随对话框设置而非卡片材质，与通用 Dialog 一致 */}
       <div
-        className="glass-surface flex w-full max-w-2xl flex-col rounded-xl border bg-card shadow-2xl max-h-[85vh]"
+        className="glass-surface flex w-full max-w-2xl flex-col rounded-xl border bg-card shadow-2xl max-h-dialog-max"
         style={{ backgroundColor: 'hsl(var(--card) / var(--dialog-opacity, 0.75))' }}
       >
         <div className="flex items-center justify-between border-b px-5 py-4">
@@ -92,7 +92,7 @@ export function CrashAnalysisDialog({ open, instanceId, title, message, detail, 
             <h2 className="text-sm font-semibold">{title}</h2>
             {logId && (
               <Tooltip content={mcloGsUrl as string}>
-                <span className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">
+                <span className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-3xs font-mono text-muted-foreground">
                   <Link className="h-2.5 w-2.5" />
                   {logId}
                 </span>
@@ -117,9 +117,9 @@ export function CrashAnalysisDialog({ open, instanceId, title, message, detail, 
                   className="flex flex-col items-center gap-1 rounded-lg border bg-background/50 p-2 hover:bg-muted/50 transition-colors"
                   disabled={!mcloGsUrl}
                 >
-                  <img src={qrCodeBase64} alt="QR Code" className="h-[120px] w-[120px] object-contain" />
-                  {logId && <span className="text-[11px] font-mono text-muted-foreground">mclo.gs/{logId}</span>}
-                  <span className="text-[10px] text-muted-foreground">{t('dialogs.crashAnalysis.scanQr')}</span>
+                  <img src={qrCodeBase64} alt="QR Code" className="h-32 w-32 object-contain" />
+                  {logId && <span className="text-2xs font-mono text-muted-foreground">mclo.gs/{logId}</span>}
+                  <span className="text-3xs text-muted-foreground">{t('dialogs.crashAnalysis.scanQr')}</span>
                 </button>
               </div>
             )}

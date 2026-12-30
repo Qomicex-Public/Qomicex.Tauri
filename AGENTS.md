@@ -174,6 +174,7 @@ import { x } from './baz'        // 错误 — Vite 会报错
 - 图标↔图标切换用 `MorphIcon`；copy 反馈用 `CopyActionIcon`；异步操作用 `MorphActionIcon`。禁止手写 ternary 切换
 - 路由：`BrowserRouter` → `MessageBoxProvider` → `Layout.tsx` → 13 条路由（+ 1 条 `*` 通配 fallback）；`SplashScreen` 轮询 `/api/health` 成功后渲染。**路由仅在 `backendState === 'ready'` 时才注册**，否则渲染空 div
 - 新增页面/组件必须按 `docs/junsi-dev-docs/6-UI/页面与组件动画规范.md` 接入：`PageShell` / `ContentTransition` / `useAnimatedList` / `Tabs`+`TabContent` / `SettingSection`。禁止页面内手写 GSAP 入场与 `transition-all`；验收跑 `pnpm run verify:anim`，新增交互要补断言
+- 组件视觉样式必须遵循主题/材质系统（见 `docs/junsi-dev-docs/6-UI/组件设计/UI设计系统.md` 1.7）：颜色、表面、圆角、尺寸使用语义 token 与标准尺度；禁止装饰性渐变和 `rounded-[...]` / `h-[...]` 等一次性值，选中态用 `border-primary bg-primary/10` 等主题色组合
 
 ### 状态层（关键，见 ADR-139）
 

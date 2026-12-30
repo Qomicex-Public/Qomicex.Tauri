@@ -169,13 +169,13 @@ function RoomModsCard({ data, onLaunch, launching, hostVersion, players, loading
                   <span className={`min-w-0 flex-1 truncate ${missing ? 'text-destructive' : ''}`}>{m.name || m.hash.slice(0, 12)}</span>
                   {missing && (
                     <Tooltip content={t('connect.missingTooltip')}>
-                      <span className="shrink-0 rounded-full border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">{t('connect.missing')}</span>
+                      <span className="shrink-0 rounded-full border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-3xs font-medium text-destructive">{t('connect.missing')}</span>
                     </Tooltip>
                   )}
                   {badge && (
-                    <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] ${badge.cls}`}>{badge.label}</span>
+                    <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-3xs ${badge.cls}`}>{badge.label}</span>
                   )}
-                  <code className="shrink-0 text-[10px] text-muted-foreground">{m.hash.slice(0, 8)}</code>
+                  <code className="shrink-0 text-3xs text-muted-foreground">{m.hash.slice(0, 8)}</code>
                 </li>
               )
             })}

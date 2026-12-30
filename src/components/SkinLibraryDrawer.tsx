@@ -754,7 +754,7 @@ export function SkinLibraryDrawer({
                 <div
                   ref={setSentinelEl}
                   data-load-more-sentinel
-                  className="flex min-h-[32px] flex-col items-center justify-center gap-2 pt-1"
+                  className="flex min-h-8 flex-col items-center justify-center gap-2 pt-1"
                 >
                   {loadMoreError ? (
                     <>
@@ -848,21 +848,21 @@ export function SkinLibraryDrawer({
                             className="h-full w-full object-contain"
                           />
                         ) : (
-                          <span className="text-[10px] text-muted-foreground">
+                          <span className="text-3xs text-muted-foreground">
                             {t('dialogs.cape.loadingShort')}
                           </span>
                         )}
                       </div>
-                      <span className="truncate px-1.5 pb-1.5 text-center text-[11px]">
+                      <span className="truncate px-1.5 pb-1.5 text-center text-2xs">
                         {label}
                       </span>
                       {active && (
-                        <span className="absolute right-1.5 top-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] text-primary-foreground">
+                        <span className="absolute right-1.5 top-1.5 rounded-full bg-primary px-1.5 py-0.5 text-3xs text-primary-foreground">
                           {t('dialogs.cape.inUse')}
                         </span>
                       )}
                       {!active && (
-                        <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-xs font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+                        <span className="absolute inset-0 flex items-center justify-center bg-background/60 text-xs font-medium text-foreground opacity-0 transition-opacity group-hover:opacity-100">
                           {t('dialogs.cape.clickToEquip')}
                         </span>
                       )}
@@ -878,7 +878,7 @@ export function SkinLibraryDrawer({
       {selection && (
         <div className="shrink-0 border-t border-border bg-popover/95 p-4">
           <div className="flex gap-3">
-            <div className="shrink-0 overflow-hidden rounded-lg bg-black/20">
+            <div className="shrink-0 overflow-hidden rounded-lg bg-muted/30">
               <SkinViewer3D
                 textureUrl={selection.textureUrl}
                 model={applyModel}
@@ -1029,7 +1029,7 @@ function SkinCard({
           : 'border-input hover:border-primary/50 hover:shadow-md hover:shadow-primary/10',
       )}
     >
-      <div className="relative aspect-[4/7]">
+      <div className="relative aspect-skin">
         {thumbnail ? (
           <img
             src={thumbnail}
@@ -1041,7 +1041,7 @@ function SkinCard({
           <Skeleton className="absolute inset-1 rounded-lg" />
         )}
       </div>
-      <span className="truncate px-1.5 pb-1.5 text-[11px]" title={name}>
+      <span className="truncate px-1.5 pb-1.5 text-2xs" title={name}>
         {name}
       </span>
     </button>
@@ -1057,7 +1057,7 @@ function GridSkeleton() {
     <div className="grid grid-cols-3 gap-3" data-skin-skeleton>
       {Array.from({ length: 9 }, (_, index) => (
         <div key={index} className="overflow-hidden rounded-xl border border-input bg-muted/40">
-          <div className="relative aspect-[4/7]">
+          <div className="relative aspect-skin">
             <Skeleton className="absolute inset-1 rounded-lg" />
           </div>
           <div className="px-1.5 pb-1.5">
