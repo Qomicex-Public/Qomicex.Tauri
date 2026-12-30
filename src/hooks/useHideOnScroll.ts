@@ -27,20 +27,28 @@ export function useHideOnScroll(
 
     let raf = 0
     let lastTop = scroller.scrollTop
+    let lastMax = scroller.scrollHeight - scroller.clientHeight
     let downAcc = 0
     let upAcc = 0
 
     // 换滚动元素（切网格/列表视图）时从展开状态开始，避免沿用上一份列表的收起状态
     setHidden(false)
     lastTop = scroller.scrollTop
+    lastMax = scroller.scrollHeight - scroller.clientHeight
 
     const onScroll = () => {
       if (raf) return
       raf = requestAnimationFrame(() => {
         raf = 0
         const top = scroller.scrollTop
+        const max = scroller.scrollHeight - scroller.clientHeight
         const delta = top - lastTop
+        const clamped = max < lastMax && top >= max - 1 && lastTop > max
         lastTop = top
+        lastMax = max
+        // 筛选详情收起/展开会改变列表高度，浏览器夹紧超界的 scrollTop 并派发 scroll；
+        // 这不是用户上滑，不能因此撤销收起。
+        if (clamped) return
 
         if (top < topSafe) {
           downAcc = 0

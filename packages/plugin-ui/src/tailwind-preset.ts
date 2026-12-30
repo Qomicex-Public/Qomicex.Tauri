@@ -48,8 +48,11 @@ export default {
         sm: "calc(var(--radius) - 4px)",
       },
       fontSize: {
-        '2xs': '0.6875rem',
-        '3xs': '0.625rem',
+        '2xs': 'max(0.6875rem, 11px)',
+        '3xs': 'max(0.625rem, 10px)',
+      },
+      backgroundImage: {
+        'skeleton-shimmer': 'linear-gradient(to right, transparent, hsl(var(--foreground) / 0.2), transparent)',
       },
       maxHeight: {
         'dialog-sm': '55vh',

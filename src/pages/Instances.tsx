@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import gsap from 'gsap'
 
@@ -242,6 +242,19 @@ function truncateMiddle(text: string, maxLen: number): string {
 
 type PageStep = 'list' | 'select-version' | 'configure'
 
+function RemoteFilterDetails({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
+  const ref = useExpandAnimation(!collapsed)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.inert = collapsed
+    if (collapsed && document.activeElement instanceof HTMLElement && el.contains(document.activeElement)) {
+      document.activeElement.blur()
+    }
+  }, [collapsed, ref])
+  return <div ref={ref} data-testid="version-filter-details">{children}</div>
+}
+
 export default function Instances() {
   const navigate = useNavigate()
   const { t, lang } = useI18n()
@@ -332,6 +345,7 @@ export default function Instances() {
   const dirPopoverRef = useRef<HTMLDivElement>(null)
   const selectVersionRef = useRef<HTMLDivElement>(null)
   const configureRef = useRef<HTMLDivElement>(null)
+  const iconPickSeqRef = useRef(0)
   const [editingPath, setEditingPath] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
 
@@ -753,6 +767,7 @@ export default function Instances() {
   }
 
   function gotoNewInstance() {
+    iconPickSeqRef.current += 1
     setForm({ name: '', gameVersion: '', loader: '', loaderVersion: '', icon: null, iconData: null })
     setSelectedAddons([])
     setLoaderVersions([])
@@ -765,6 +780,7 @@ export default function Instances() {
   }
 
   function selectRemoteVersion(v: RemoteVersionInfo) {
+    iconPickSeqRef.current += 1
     setForm({ name: v.id, gameVersion: v.id, loader: '', loaderVersion: '', icon: null, iconData: null })
     setStep('configure')
   }
@@ -802,7 +818,7 @@ export default function Instances() {
         loaderVersion: resolvedVersion || undefined,
         gameDir: currentDir,
         maxMemory: 4096,
-        icon: form.iconData ? null : form.icon ?? getDefaultIcon(form.loader, remoteVersions.find((v) => v.id === form.gameVersion)?.type),
+        icon: form.icon ?? (form.iconData ? null : getDefaultIcon(form.loader, remoteVersions.find((v) => v.id === form.gameVersion)?.type)),
         iconData: form.iconData,
       }
       const instance = await createInstance(data)
@@ -1128,16 +1144,6 @@ export default function Instances() {
   const { hidden: scrollCollapsed, show: showFilters } = useHideOnScroll(remoteScroller)
   const [filtersManuallyCollapsed, setFiltersManuallyCollapsed] = useState(false)
   const filtersCollapsed = filtersManuallyCollapsed || scrollCollapsed
-  const filterDetailsRef = useExpandAnimation(!filtersCollapsed)
-
-  useEffect(() => {
-    const el = filterDetailsRef.current
-    if (!el) return
-    el.inert = filtersCollapsed
-    if (filtersCollapsed && document.activeElement instanceof HTMLElement && el.contains(document.activeElement)) {
-      document.activeElement.blur()
-    }
-  }, [filtersCollapsed, filterDetailsRef])
 
   // 步骤切换动画
   useEffect(() => {
@@ -1198,7 +1204,7 @@ export default function Instances() {
               </Button>
             </Tooltip>
           </div>
-          <div ref={filterDetailsRef} data-testid="version-filter-details">
+          <RemoteFilterDetails collapsed={filtersCollapsed}>
             <div className="flow-root pt-4">
               <div className="space-y-2">
                 <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground/70">{t('instances.categoryLabel')}</p>
@@ -1209,7 +1215,7 @@ export default function Instances() {
                 <span>{t('instances.filteredCount', { count: sortedRemote.length })}</span>
               </div>
             </div>
-          </div>
+          </RemoteFilterDetails>
         </div>
 
         {remoteError && (
@@ -1298,13 +1304,17 @@ export default function Instances() {
                 onChange={({ icon }) => setForm((p) => ({ ...p, icon }))}
                 onFile={async (file) => {
                   if (!file) return
+                  const seq = ++iconPickSeqRef.current
                   try {
                     const iconData = await readInstanceIconFile(file)
+                    if (seq !== iconPickSeqRef.current) return
                     setForm((p) => ({ ...p, icon: null, iconData }))
                   } catch (e) {
+                    if (seq !== iconPickSeqRef.current) return
                     notify(e instanceof Error && e.message === 'ICON_TOO_LARGE' ? t('instanceDetail.settingsTab.iconTooLarge') : e instanceof Error ? e.message : String(e), 'error')
                   }
                 }}
+                pickSeqRef={iconPickSeqRef}
               />
             </div>
             <div className="space-y-2">

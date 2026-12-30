@@ -172,7 +172,7 @@ export function InstanceIconPicker({
                 type="button"
                 aria-label={t('instanceDetail.settingsTab.customIcon')}
                 onClick={() => {
-                  setOpen(false)
+                  close()
                   fileRef.current?.click()
                 }}
                 className={cn(tileClass(false), 'h-11 w-11', hasImage ? 'border-primary/40' : 'border-dashed')}

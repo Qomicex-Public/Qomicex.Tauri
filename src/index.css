@@ -545,9 +545,6 @@
   background: linear-gradient(to bottom, hsl(var(--muted) / 0.2), transparent);
 }
 
-.skeleton-shimmer {
-  background-image: linear-gradient(to right, transparent, hsl(var(--foreground) / 0.2), transparent);
-}
 
 
 

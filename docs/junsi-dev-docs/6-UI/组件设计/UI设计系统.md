@@ -90,10 +90,10 @@ All colors use HSL via CSS custom properties. Tailwind maps them with `hsl(var(-
 ### 1.7 表面、渐变与圆角约束（新增/修改组件必读）
 
 - 表面颜色只使用主题语义 token（`bg-background` / `bg-card` / `bg-popover` / `bg-muted` / `bg-secondary` / `bg-accent` 及对应的 `border-*`、`text-*`），让组件自动适配亮/暗主题、自定义主题色和 `data-material` 材质。
-- 卡片、弹窗、浮层沿用 `Card` / `Dialog` / `Popover` 的 `bg-card` / `bg-popover` / `glass-surface` 约定；普通组件不得另写 `bg-gradient-*`、`linear-gradient`、`radial-gradient` 等装饰性渐变或自定义渐变底板。功能性渐隐/高光（内容过渡遮罩、折叠渐隐、骨架高光）统一使用 `src/index.css` 的 `.content-veil` / `.collapse-fade-bottom` / `.skeleton-shimmer`；材质渐变/模糊只由材质规则提供。
+- 卡片、弹窗、浮层沿用 `Card` / `Dialog` / `Popover` 的 `bg-card` / `bg-popover` / `glass-surface` 约定；普通组件不得另写 `bg-gradient-*`、`linear-gradient`、`radial-gradient` 等装饰性渐变或自定义渐变底板。功能性渐隐/高光统一使用语义类：内容过渡遮罩与折叠渐隐用 `src/index.css` 的 `.content-veil` / `.collapse-fade-bottom`，骨架高光用共享 preset 的 `bg-skeleton-shimmer`（独立插件构建同样可用）；材质渐变/模糊只由材质规则提供。
 - 选中/激活态使用主题色组合：`border-primary bg-primary/10 text-primary` 或现有卡片选中样式 `border-primary/40 bg-primary/5`；悬停使用 `hover:bg-accent` / `hover:bg-muted/40`，不要用渐变模拟。
 - 圆角只用 Tailwind 标准尺度 `rounded-md` / `rounded-lg` / `rounded-xl` / `rounded-2xl` / `rounded-full`；禁止 `rounded-[14px]` 这类任意值。
-- 字号使用 `text-3xs`（10px）/ `text-2xs`（11px）及标准 `text-xs` 以上尺度，禁止 `text-[11px]` 等任意字号。
+- 字号使用 `text-3xs`（10px）/ `text-2xs`（11px）及标准 `text-xs` 以上尺度，禁止 `text-[11px]` 等任意字号；两档小字号以 px 为下限，Android 横屏缩根字号时不低于 10px/11px。
 - 组件视觉尺寸与间距优先用标准尺度（`h-9` / `h-11` / `h-12` / `h-14`、`gap-2`、`p-4`）。视口/安全区等响应式约束使用 preset 语义 token：`max-h-dialog-*`、`max-h-menu*`、`max-h-panel`、`max-h-widget`、`h-preview-*`、`max-w-toast*`、`max-w-version`、`max-w-value`、`w-capsule`、`w-side-panel`、`aspect-photo`、`aspect-skin`、`pb-safe-b`；层级使用 `z-tooltip` / `z-top` / `z-toast` / `z-overlay` / `z-map`。禁止 `h-[52px]`、`max-h-[60vh]`、`z-[9999]` 这类一次性任意值。
 
 ---

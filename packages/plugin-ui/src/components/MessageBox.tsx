@@ -215,7 +215,7 @@ function MessageBoxProvider({ children, messages = defaultMessages }: { children
         </DialogFooter>
       </Dialog>
 
-      <Dialog open={promptState.open} onClose={() => handlePromptClose(null)} overlayClassName="z-top">
+      <Dialog open={promptState.open} onClose={() => handlePromptClose(null)} overlayClassName="z-top" initialFocus={isAndroidRuntime() ? "container" : "first"}>
         <DialogHeader>
           <DialogTitle>{promptState.title}</DialogTitle>
         </DialogHeader>

@@ -24,7 +24,7 @@ function Skeleton({ className, children }: SkeletonProps) {
       {children}
       <span
         aria-hidden
-        className="skeleton-shimmer pointer-events-none absolute inset-0 -translate-x-full animate-shimmer motion-reduce:animate-none"
+        className="bg-skeleton-shimmer pointer-events-none absolute inset-0 -translate-x-full animate-shimmer motion-reduce:animate-none"
       />
     </div>
   )

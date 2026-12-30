@@ -37,7 +37,7 @@ export default function FpsOverlay() {
   const dotClass = fps < 30 ? 'bg-destructive' : fps < 55 ? 'bg-amber-400' : 'bg-primary'
   return (
     <div
-      className={`fixed top-3 right-3 z-tooltip flex items-center gap-1.5 rounded-md bg-popover/80 px-2.5 py-1 text-xs font-mono tabular-nums text-popover-foreground backdrop-blur-sm pointer-events-none select-none ${toneClass}`}
+      className={`fixed top-3 right-3 z-tooltip flex items-center gap-1.5 rounded-md bg-popover/80 px-2.5 py-1 text-xs font-mono tabular-nums backdrop-blur-sm pointer-events-none select-none ${toneClass}`}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
       {fps}<span className="text-muted-foreground">/{cap > 0 ? cap : '∞'}</span> FPS
