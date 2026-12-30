@@ -279,7 +279,7 @@ export default function ModCard({
         open={menuOpen}
         onOpenChange={setMenuOpen}
         align="end"
-        contentClassName="min-w-[180px]"
+        contentClassName="min-w-44"
         trigger={
           <button
             type="button"
@@ -360,7 +360,7 @@ export default function ModCard({
   // 依赖缺失 Tooltip 仅供查看（Tooltip 内容 pointer-events-none 且 mouseleave
   // 即隐藏，无法承载可点击项）；「去下载前置」入口放在 contextItems 菜单里。
   const missingDepList = (deps: ModDependency[]) => (
-    <div className="max-w-[280px] space-y-0.5">
+    <div className="max-w-72 space-y-0.5">
       <div className="font-medium">{t('instanceDetail.mods.missingDeps')}</div>
       {deps.map((dep) => (
         <div key={dep.modId} className="truncate">{formatMissingDependency(dep)}</div>
@@ -370,7 +370,7 @@ export default function ModCard({
 
   const missingDepBadge = hasMissingDeps ? (
     <Tooltip content={missingDepList(missingDepText)}>
-      <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+      <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-3xs font-medium text-amber-600 dark:text-amber-400">
         <TriangleAlert className="h-2.5 w-2.5" />
         {t('instanceDetail.mods.missingDeps')}
       </span>
@@ -380,13 +380,13 @@ export default function ModCard({
   const statusBadges = (
     <>
       {hasUpdate && (
-        <span className="inline-flex items-center rounded border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-medium text-blue-500">
+        <span className="inline-flex items-center rounded border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.5 text-3xs font-medium text-blue-500">
           {t('instanceDetail.mods.updatable')}
         </span>
       )}
       {missingDepBadge}
       <span className={cn(
-        'inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium',
+        'inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-3xs font-medium',
         mod.active
           ? 'border-primary/25 bg-primary/10 text-primary'
           : 'border-border bg-muted text-muted-foreground'
@@ -421,7 +421,7 @@ export default function ModCard({
                 <div className="flex items-center gap-2">
                   <h3 className="truncate text-sm font-semibold text-foreground leading-snug">
                     {nameText}
-                    {sourceText && <span className="ml-1.5 text-[11px] font-normal text-muted-foreground/70">{sourceText}</span>}
+                    {sourceText && <span className="ml-1.5 text-2xs font-normal text-muted-foreground/70">{sourceText}</span>}
                   </h3>
                   {updateDot}
                   <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{version}</span>
@@ -431,7 +431,7 @@ export default function ModCard({
                     <MinecraftText text={mod.description} />
                   </p>
                 )}
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted-foreground">
                   {metaNodes.map((node, i) => (
                     <span key={i} className="flex items-center gap-2">
                       {i > 0 && <span className="text-border">·</span>}
@@ -463,11 +463,11 @@ export default function ModCard({
                 !mod.active && 'opacity-50'
               )}>
                 <h3 className="truncate text-xs font-medium text-foreground">{nameText}</h3>
-                {zhLocale && <span className="truncate text-[11px] text-muted-foreground/70">{sourceText}</span>}
+                {zhLocale && <span className="truncate text-2xs text-muted-foreground/70">{sourceText}</span>}
                 <Tooltip content={version}>
                   {/* w-full：Tooltip 包装层是 flex 容器，span 作为 flex 项默认收缩为文本宽，
                       text-right 无剩余空间可对齐，短版本号会靠左。撑满列宽后右对齐才生效。 */}
-                  <span className="w-full truncate text-right text-[11px] tabular-nums text-muted-foreground">{version}</span>
+                  <span className="w-full truncate text-right text-2xs tabular-nums text-muted-foreground">{version}</span>
                 </Tooltip>
               </div>
               {/* 更新标记：固定宽度槽位（无更新时也占位），避免圆点出现/消失挤动版本列 */}

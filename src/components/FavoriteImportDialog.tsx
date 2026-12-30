@@ -103,7 +103,7 @@ export default function FavoriteImportDialog({ path, onClose, onImported }: Prop
               </div>
               <div className="min-w-0">
                 <div className="text-sm font-medium">{option.label}</div>
-                <div className={cn('text-[11px]', option.value === 'overwrite' ? 'text-destructive/80' : 'text-muted-foreground')}>
+                <div className={cn('text-2xs', option.value === 'overwrite' ? 'text-destructive/80' : 'text-muted-foreground')}>
                   {option.hint}
                 </div>
               </div>

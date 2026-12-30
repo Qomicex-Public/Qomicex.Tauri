@@ -363,7 +363,7 @@ export default function ImportDialog({ open, onClose, gameDir, versionIsolation 
                       </Button>
                     </div>
                   </div>
-                  <div className="max-h-[180px] space-y-1 overflow-y-auto rounded-lg border border-border/60 p-2">
+                  <div className="max-h-44 space-y-1 overflow-y-auto rounded-lg border border-border/60 p-2">
                     {optionalFiles.map(o => (
                       <label
                         key={o.fileId}
@@ -379,7 +379,7 @@ export default function ImportDialog({ open, onClose, gameDir, versionIsolation 
                         />
                         <span className="min-w-0 flex-1 truncate text-xs">{o.name}</span>
                         {formatSize(o.size) && (
-                          <span className="shrink-0 text-[11px] text-muted-foreground">{formatSize(o.size)}</span>
+                          <span className="shrink-0 text-2xs text-muted-foreground">{formatSize(o.size)}</span>
                         )}
                       </label>
                     ))}

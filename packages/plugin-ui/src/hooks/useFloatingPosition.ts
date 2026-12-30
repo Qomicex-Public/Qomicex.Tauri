@@ -7,13 +7,14 @@ interface FloatingOptions {
   maxHeight?: number
   margin?: number
   side?: 'bottom' | 'top'
-  align?: 'start' | 'end'
-  triggerWidth?: number
+  align?: 'start' | 'center' | 'end'
+  width?: number
 }
 
 interface FloatingResult {
   style: CSSProperties
   resolvedSide: 'bottom' | 'top'
+  availableHeight: number
 }
 
 export function useFloatingPosition<T extends HTMLElement>(
@@ -21,10 +22,11 @@ export function useFloatingPosition<T extends HTMLElement>(
   options: FloatingOptions = {},
   enabled = true
 ): FloatingResult {
-  const { maxHeight = 300, margin = 4, side, align = 'start' } = options
+  const { maxHeight = 300, margin = 4, side, align = 'start', width } = options
   const [state, setState] = useState<FloatingResult>({
     style: { position: 'fixed' },
     resolvedSide: side ?? 'bottom',
+    availableHeight: maxHeight,
   })
 
   const update = useCallback(() => {
@@ -56,10 +58,12 @@ export function useFloatingPosition<T extends HTMLElement>(
     }
 
     // 水平碰撞检测
-    const ddWidth = Math.max(tr.width, 180)
+    const ddWidth = Math.min(width ?? Math.max(tr.width, 180), vw - 16)
     let left: number
     if (align === 'end') {
       left = tr.right - ddWidth
+    } else if (align === 'center') {
+      left = tr.left + tr.width / 2 - ddWidth / 2
     } else {
       left = tr.left
     }
@@ -80,8 +84,8 @@ export function useFloatingPosition<T extends HTMLElement>(
       style.top = top
     }
 
-    setState({ style, resolvedSide })
-  }, [triggerRef, maxHeight, margin, side, align])
+    setState({ style, resolvedSide, availableHeight: availableH })
+  }, [triggerRef, maxHeight, margin, side, align, width])
 
   useEffect(() => {
     if (!enabled) return

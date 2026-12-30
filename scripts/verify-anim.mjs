@@ -314,7 +314,7 @@ try {
   // --- 场景 2c：资源详情里的宽内容不能撑破页面 ---
   await page.route('**/api/resources/**', (route) => {
     const url = new URL(route.request().url())
-    if (/^\/api\/resources\/[^/]+$/.test(url.pathname)) {
+    if (url.pathname === '/api/resources/wide') {
       return route.fulfill({
         json: {
           id: 'wide', title: '宽内容', description: 'x', author: '', iconUrl: '',
@@ -402,6 +402,59 @@ try {
     '资源详情：正文区域滚轮仍能滚动页面',
     wheelBefore.max > 0 && wheelAfter.top > wheelBefore.top,
     JSON.stringify({ wheelBefore, wheelAfter, articleBox }),
+  )
+
+  // --- 场景 2d：资源中心筛选区展开/收起动画 ---
+  await page.evaluate(() => localStorage.removeItem('qomicex-resource-filter-collapsed'))
+  await page.goto(`${VITE_URL}/resource-center?source=modrinth&category=mod`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-testid="resource-filter-details"]', { state: 'attached', timeout: 40000 })
+  await page.waitForTimeout(250)
+  const resourceFilterAnim = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+    const details = document.querySelector('[data-testid="resource-filter-details"]')
+    const toggle = () => [...document.querySelectorAll('button[aria-expanded]')]
+      .find((b) => /筛选/.test(b.getAttribute('aria-label') || ''))
+    if (!details || !toggle()) return null
+    const snap = () => ({
+      h: Math.round(details.getBoundingClientRect().height),
+      display: getComputedStyle(details).display,
+      inert: details.inert,
+    })
+    const initial = snap()
+    const waitIntermediate = async (maxHeight) => {
+      const start = performance.now()
+      while (performance.now() - start < 400) {
+        await new Promise((r) => requestAnimationFrame(r))
+        const current = snap()
+        if (current.h > 0 && current.h < maxHeight) return current
+      }
+      return snap()
+    }
+    toggle().click()
+    const expanding = await waitIntermediate(10000)
+    await wait(400)
+    const expanded = snap()
+    toggle().click()
+    const collapsing = await waitIntermediate(expanded.h)
+    await wait(400)
+    const collapsed = snap()
+    return { initial, expanding, expanded, collapsing, collapsed }
+  })
+  check(
+    '资源中心：筛选区展开/收起带动画且收起后不可聚焦',
+    !!resourceFilterAnim &&
+      resourceFilterAnim.initial.h === 0 &&
+      resourceFilterAnim.initial.display === 'none' &&
+      resourceFilterAnim.initial.inert === true &&
+      resourceFilterAnim.expanding.h > 0 &&
+      resourceFilterAnim.expanding.h < resourceFilterAnim.expanded.h &&
+      resourceFilterAnim.expanded.inert === false &&
+      resourceFilterAnim.collapsing.h > 0 &&
+      resourceFilterAnim.collapsing.h < resourceFilterAnim.expanded.h &&
+      resourceFilterAnim.collapsed.h === 0 &&
+      resourceFilterAnim.collapsed.display === 'none' &&
+      resourceFilterAnim.collapsed.inert === true,
+    JSON.stringify(resourceFilterAnim),
   )
 
   // --- 场景 3：皮肤库抽屉（骨架尺寸、缩略图占位、滚动自动续接） ---
@@ -618,11 +671,14 @@ try {
 
   // --- 场景 5：「下载新版本」分类卡随列表滚动收起/展开（useHideOnScroll）---
   // stub 默认没有远程版本清单，这里补一份，才能拿到可滚动的列表容器。
-  const remoteVersions = Array.from({ length: 60 }, (_, i) => ({
-    id: `1.20.${60 - i}`,
-    type: 'release',
-    releaseTime: new Date(2024, 0, 1 + (60 - i)).toISOString(),
-  }))
+  const remoteVersions = [
+    { id: '26.4.1', type: 'release' },
+    { id: '26w14a', type: 'snapshot' },
+    { id: '3D Shareware', type: 'april_fools' },
+    { id: 'b1.7.3', type: 'old_beta' },
+    { id: 'a1.2.6', type: 'old_alpha' },
+    ...Array.from({ length: 60 }, (_, i) => ({ id: `1.20.${60 - i}`, type: 'release' })),
+  ].map((v) => ({ ...v, releaseTime: '2026-12-17T00:00:00Z' }))
   for (const host of ['http://127.0.0.1:5000', 'http://localhost:5000']) {
     await page.route(`${host}/api/versions/remote*`, (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(remoteVersions) }))
@@ -652,17 +708,41 @@ try {
 
   const filterCard = () => page.evaluate(() => {
     const card = document.querySelector('[data-testid="version-filter-card"]')
+    const details = document.querySelector('[data-testid="version-filter-details"]')
     const list = document.querySelector('[data-testid="version-list-scroll"]')
     return {
       h: card ? Math.round(card.getBoundingClientRect().height) : null,
+      detailsHeight: details ? Math.round(details.getBoundingClientRect().height) : null,
+      listHeight: list ? Math.round(list.getBoundingClientRect().height) : null,
       pointerEvents: card ? getComputedStyle(card).pointerEvents : null,
       scrollTop: list ? Math.round(list.scrollTop) : null,
       scrollable: list ? list.scrollHeight - list.clientHeight : null,
+      detailsInert: details?.inert,
+      searchVisible: !!document.querySelector('[data-testid="version-filter-card"] input'),
     }
   })
 
   const shown = await filterCard()
-  check('分类卡：进入下载新版本视图时可见', (shown.h ?? 0) > 0, JSON.stringify(shown))
+  check(
+    '分类卡：进入下载新版本视图时可见',
+    (shown.h ?? 0) > 0 && (shown.detailsHeight ?? 0) > 0 && shown.searchVisible,
+    JSON.stringify(shown),
+  )
+
+  const typeIcons = await page.evaluate(() => {
+    const result = {}
+    for (const key of ['26.4.1', '26w14a', '3D Shareware', 'b1.7.3', 'a1.2.6']) {
+      result[key] = document.querySelector(`[data-key="${key}"] img`)?.getAttribute('src')
+    }
+    return result
+  })
+  check('版本卡：五类版本使用对应默认图标', JSON.stringify(typeIcons) === JSON.stringify({
+    '26.4.1': '/instances-icons/Grass.png',
+    '26w14a': '/instances-icons/RedstoneLampOn.png',
+    '3D Shareware': '/instances-icons/TNT.png',
+    'b1.7.3': '/instances-icons/GoldBlock.png',
+    'a1.2.6': '/instances-icons/CobbleStone.png',
+  }), JSON.stringify(typeIcons))
 
   // 向下滚动列表（超过 24px 阈值）→ 卡片收起
   const hidden = await page.evaluate(async () => {
@@ -672,12 +752,20 @@ try {
     list.dispatchEvent(new Event('scroll'))
     await new Promise((r) => setTimeout(r, 500))
     const card = document.querySelector('[data-testid="version-filter-card"]')
-    return { h: card ? Math.round(card.getBoundingClientRect().height) : null, pointerEvents: card ? getComputedStyle(card).pointerEvents : null }
+    const details = document.querySelector('[data-testid="version-filter-details"]')
+    return {
+      h: card ? Math.round(card.getBoundingClientRect().height) : null,
+      detailsHeight: details ? Math.round(details.getBoundingClientRect().height) : null,
+      listHeight: list ? Math.round(list.getBoundingClientRect().height) : null,
+      pointerEvents: card ? getComputedStyle(card).pointerEvents : null,
+      detailsInert: details?.inert,
+      searchVisible: !!document.querySelector('[data-testid="version-filter-card"] input'),
+    }
   })
   check(
-    '分类卡：列表下滑后收起且不可点',
-    !!hidden && hidden.h === 0 && hidden.pointerEvents === 'none',
-    JSON.stringify(hidden),
+    '分类卡：下滑收起详情、工具行保留且列表补满空间',
+    !!hidden && hidden.detailsHeight === 0 && hidden.detailsInert && hidden.searchVisible && (hidden.listHeight ?? 0) > (shown.listHeight ?? 0) + 50,
+    JSON.stringify({ shown, hidden }),
   )
 
   // 反向滚回顶部 → 卡片展开
@@ -688,9 +776,215 @@ try {
     list.dispatchEvent(new Event('scroll'))
     await new Promise((r) => setTimeout(r, 500))
     const card = document.querySelector('[data-testid="version-filter-card"]')
-    return { h: card ? Math.round(card.getBoundingClientRect().height) : null, scrollTop: Math.round(list.scrollTop) }
+    const details = document.querySelector('[data-testid="version-filter-details"]')
+    return {
+      h: card ? Math.round(card.getBoundingClientRect().height) : null,
+      detailsHeight: details ? Math.round(details.getBoundingClientRect().height) : null,
+      listHeight: Math.round(list.getBoundingClientRect().height),
+      scrollTop: Math.round(list.scrollTop),
+    }
   })
-  check('分类卡：上滑回顶后恢复高度', (restored?.h ?? 0) > 0, JSON.stringify(restored))
+  check(
+    '分类卡：上滑回顶后恢复高度',
+    (restored?.detailsHeight ?? 0) > 0 && restored?.listHeight === shown.listHeight,
+    JSON.stringify(restored),
+  )
+
+  const downloadFilterAnim = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+    const details = document.querySelector('[data-testid="version-filter-details"]')
+    const toggle = () => [...document.querySelectorAll('button')]
+      .find((b) => ['收起筛选', '展开筛选'].includes(b.getAttribute('aria-label') || ''))
+    if (!details || !toggle()) return null
+    const snap = () => ({
+      h: Math.round(details.getBoundingClientRect().height),
+      inert: details.inert,
+    })
+    const expandedStart = snap()
+    toggle().click()
+    await wait(60)
+    const collapsing = snap()
+    await wait(400)
+    const collapsed = snap()
+    toggle().click()
+    await wait(70)
+    const expanding = snap()
+    await wait(400)
+    const expanded = snap()
+    return { expandedStart, collapsing, collapsed, expanding, expanded, aria: toggle().getAttribute('aria-expanded') }
+  })
+  check(
+    '分类卡：手动收起/展开带高度动画且收起后不可聚焦',
+    !!downloadFilterAnim &&
+      downloadFilterAnim.collapsing.h > 0 &&
+      downloadFilterAnim.collapsing.h < downloadFilterAnim.expandedStart.h &&
+      downloadFilterAnim.collapsed.h === 0 &&
+      downloadFilterAnim.collapsed.inert === true &&
+      downloadFilterAnim.expanding.h > 0 &&
+      downloadFilterAnim.expanding.h < downloadFilterAnim.expanded.h &&
+      downloadFilterAnim.expanded.inert === false &&
+      downloadFilterAnim.expanded.h === downloadFilterAnim.expandedStart.h &&
+      downloadFilterAnim.aria === 'true',
+    JSON.stringify(downloadFilterAnim),
+  )
+
+  await page.evaluate(() => document.querySelector('[data-key="26.4.1"]')?.click())
+  await page.waitForSelector('#iname')
+  const iconTrigger = page.getByTestId('instance-icon-trigger')
+  const defaultPreview = await iconTrigger.locator('img').getAttribute('src')
+  await iconTrigger.click()
+  await page.waitForSelector('[data-testid="instance-icon-panel"]')
+  const iconPanelInfo = await page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="instance-icon-panel"]')
+    if (!panel) return null
+    const buttons = [...panel.querySelectorAll('button')]
+    const defaultBtn = buttons.find((b) => b.getAttribute('aria-label') === '默认图标')
+    const customBtn = buttons.find((b) => b.getAttribute('aria-label') === '自定义图标')
+    const builtinBtns = buttons.filter((b) => b.hasAttribute('aria-pressed') && b !== defaultBtn)
+    const grid = panel.querySelector('.grid')
+    return {
+      role: panel.getAttribute('role'),
+      labels: [...panel.querySelectorAll('section > p')].map((p) => p.textContent),
+      defaultPressed: defaultBtn?.getAttribute('aria-pressed'),
+      defaultSize: defaultBtn ? Math.round(defaultBtn.getBoundingClientRect().width) : 0,
+      defaultRadius: defaultBtn ? getComputedStyle(defaultBtn).borderRadius : '',
+      defaultBgImage: defaultBtn ? getComputedStyle(defaultBtn).backgroundImage : '',
+      triggerBgImage: getComputedStyle(document.querySelector('[data-testid="instance-icon-trigger"]')).backgroundImage,
+      builtinCount: builtinBtns.length,
+      gridCols: grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 0,
+      custom: !!customBtn,
+      arrow: !!panel.closest('[data-side]')?.querySelector(':scope > span[aria-hidden]'),
+    }
+  })
+  check(
+    '图标选择器：分组浮层与默认/内置/自定义入口',
+    defaultPreview === '/instances-icons/Grass.png' &&
+      !!iconPanelInfo &&
+      iconPanelInfo.role === 'dialog' &&
+      JSON.stringify(iconPanelInfo.labels) === JSON.stringify(['默认图标', '内置图标', '自定义图标']) &&
+      iconPanelInfo.defaultPressed === 'true' &&
+      iconPanelInfo.defaultSize >= 48 &&
+      iconPanelInfo.defaultRadius === '12px' &&
+      iconPanelInfo.defaultBgImage === 'none' &&
+      iconPanelInfo.triggerBgImage === 'none' &&
+      iconPanelInfo.builtinCount === 17 &&
+      iconPanelInfo.gridCols === 6 &&
+      iconPanelInfo.custom &&
+      iconPanelInfo.arrow,
+    JSON.stringify({ defaultPreview, iconPanelInfo }),
+  )
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('[data-testid="instance-icon-panel"]'))
+  const pickerFocusBack = await iconTrigger.evaluate((el) => document.activeElement === el)
+  check('图标选择器：Escape 关闭并回焦触发按钮', pickerFocusBack)
+
+  let createBody
+  for (const host of ['http://127.0.0.1:5000', 'http://localhost:5000']) {
+    await page.route(`${host}/api/loaders/versions*`, (route) => route.fulfill({ json: [{ version: '68.0.2', isRecommended: true }] }))
+    await page.route(`${host}/api/loaders/addons*`, (route) => route.fulfill({ json: [] }))
+    await page.route(`${host}/api/instance`, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      createBody = route.request().postDataJSON()
+      await route.fulfill({ json: {
+        id: 'icon-test',
+        name: createBody.name,
+        gameVersion: createBody.gameVersion,
+        loader: createBody.loader,
+        icon: createBody.icon,
+        iconData: createBody.iconData,
+        gameDir: createBody.gameDir,
+      } })
+    })
+    await page.route(`${host}/api/versions/scan*`, (route) => route.fulfill({ json: { versions: [], refineRequired: false } }))
+    await page.route(`${host}/api/instance/sync-scan*`, (route) => route.fulfill({ json: [] }))
+    await page.route(`${host}/api/instance/*/install`, (route) => route.fulfill({ json: {} }))
+  }
+
+  const loaderSelect = page.locator('button').filter({ hasText: '无（纯净原版）' }).first()
+  await loaderSelect.click()
+  const forgeOption = page.getByRole('button', { name: 'Forge', exact: true }).last()
+  const optionGap = await forgeOption.evaluate((btn) => {
+    const icon = btn.querySelector('img')
+    const label = btn.querySelector('span')
+    if (!icon || !label) return null
+    return {
+      gap: Math.round(label.getBoundingClientRect().left - icon.getBoundingClientRect().right),
+      columnGap: getComputedStyle(btn).columnGap,
+    }
+  })
+  check(
+    '加载器下拉：图标与文字有间距',
+    !!optionGap && optionGap.gap >= 6 && optionGap.columnGap === '8px',
+    JSON.stringify(optionGap),
+  )
+  await forgeOption.click()
+  await page.waitForTimeout(200)
+  const forgeIcon = await iconTrigger.locator('img').getAttribute('src')
+  check(
+    '配置下载：默认图标随加载器变化',
+    defaultPreview === '/instances-icons/Grass.png' && forgeIcon === '/instances-icons/Anvil.png',
+    forgeIcon ?? '',
+  )
+
+  await iconTrigger.click()
+  await page.waitForSelector('[data-testid="instance-icon-panel"]')
+  const cobbleTile = page.getByRole('button', { name: 'CobbleStone', exact: true })
+  const cobbleTileStyle = await cobbleTile.evaluate((el) => ({
+    pressed: el.getAttribute('aria-pressed'),
+    size: Math.round(el.getBoundingClientRect().width),
+    radius: getComputedStyle(el).borderRadius,
+    bgImage: getComputedStyle(el).backgroundImage,
+  }))
+  await cobbleTile.click()
+  await page.waitForFunction(() => !document.querySelector('[data-testid="instance-icon-panel"]'))
+  const selectedIcon = await iconTrigger.locator('img').getAttribute('src')
+  const pickerSelectFocus = await iconTrigger.evaluate((el) => document.activeElement === el)
+  await iconTrigger.click()
+  await page.waitForSelector('[data-testid="instance-icon-panel"]')
+  const cobblePressed = await page.getByRole('button', { name: 'CobbleStone', exact: true }).getAttribute('aria-pressed')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('[data-testid="instance-icon-panel"]'))
+  check(
+    '配置下载：可选择内置图标',
+    cobbleTileStyle.pressed === 'false' &&
+      cobbleTileStyle.size >= 40 &&
+      cobbleTileStyle.radius === '12px' &&
+      cobbleTileStyle.bgImage === 'none' &&
+      selectedIcon === '/instances-icons/CobbleStone.png' &&
+      pickerSelectFocus &&
+      cobblePressed === 'true',
+    JSON.stringify({ cobbleTileStyle, selectedIcon, pickerSelectFocus, cobblePressed }),
+  )
+
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({ name: 'icon.png', mimeType: 'image/png', buffer: png })
+  await page.waitForFunction(() => document.querySelector('[data-testid="instance-icon-trigger"] img')?.src.startsWith('data:image/png'))
+  await iconTrigger.click()
+  await page.waitForSelector('[data-testid="instance-icon-panel"]')
+  const customPanelState = await page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="instance-icon-panel"]')
+    const defaultBtn = panel?.querySelector('button[aria-label="默认图标"]')
+    const customBtn = panel?.querySelector('button[aria-label="自定义图标"]')
+    return {
+      defaultPressed: defaultBtn?.getAttribute('aria-pressed'),
+      customPreview: customBtn?.querySelector('img')?.getAttribute('src')?.slice(0, 22),
+    }
+  })
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('[data-testid="instance-icon-panel"]'))
+  check(
+    '配置下载：自定义图片预览并跟随默认选中态',
+    customPanelState.defaultPressed === 'true' && customPanelState.customPreview === 'data:image/png;base64,',
+    JSON.stringify(customPanelState),
+  )
+  await page.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent?.includes('开始下载') && !b.disabled))
+  await page.getByRole('button', { name: '开始下载', exact: true }).click()
+  await page.waitForURL('**/downloads')
+  check(
+    '配置下载：自定义图片优先于默认图标',
+    createBody?.icon === null && createBody?.iconData?.startsWith('data:image/png') && createBody?.loader === 'Forge',
+    JSON.stringify({ icon: createBody?.icon, iconDataPrefix: createBody?.iconData?.slice(0, 30), loader: createBody?.loader }),
+  )
 
   const instance = { id: 'graphics', name: 'graphics', gameDir: '.minecraft', gameVersion: '26.2', versionIsolation: true }
   const backend = {
@@ -808,7 +1102,7 @@ try {
 
   // 设置里关闭周年效果：飘雪的 Canvas 与主题光晕都不再挂载。周年开关位于「外观」分类，
   // 设置页只渲染当前分类，需经 ?tab=appearance 进入
-  const themeSwitch = () => event.locator('label.py-3:has(> [role="switch"])').getByRole('switch')
+  const themeSwitch = () => event.locator('[role="switch"][aria-label]')
   await event.goto(`${VITE_URL}/settings?tab=appearance`)
   await themeSwitch().waitFor()
   await themeSwitch().click()

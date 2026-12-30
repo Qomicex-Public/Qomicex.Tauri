@@ -65,16 +65,16 @@ export function AnalysisResults({ result }: { result: LogAnalysisResult }) {
         {result.issues.map((issue, i) => (
           <div
             key={i}
-            className={`rounded-lg border-l-[3px] bg-background/50 p-4 text-sm ${severityColor[issue.severity] || 'border-l-border'}`}
+            className={`rounded-lg border-l-4 bg-background/50 p-4 text-sm ${severityColor[issue.severity] || 'border-l-border'}`}
           >
             <div className="mb-1.5 flex items-center gap-2">
               <span className="text-xs font-medium text-muted-foreground">{categoryLabel(issue.category)}</span>
-              <span className="text-[11px] text-muted-foreground/50">L{issue.lineNumber}</span>
+              <span className="text-2xs text-muted-foreground/50">L{issue.lineNumber}</span>
             </div>
             {issue.name && (
               <p className="mb-0.5 text-sm font-semibold text-foreground">{issue.name}</p>
             )}
-            <p className="font-mono text-[11px] leading-relaxed text-muted-foreground">{issue.matchedText}</p>
+            <p className="font-mono text-2xs leading-relaxed text-muted-foreground">{issue.matchedText}</p>
             {issue.solutions.length > 0 && (
               <details className="mt-2">
                 <summary className="cursor-pointer text-xs font-medium text-primary">{t('tools.analysis.suggestedSolutions')}</summary>
@@ -96,7 +96,7 @@ export function AnalysisResults({ result }: { result: LogAnalysisResult }) {
             <Separator />
             <div>
               <p className="mb-1 text-xs font-medium text-muted-foreground">{t('tools.analysis.stackTrace')}</p>
-              <pre className="max-h-40 overflow-auto rounded-lg bg-background p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
+              <pre className="max-h-40 overflow-auto rounded-lg bg-background p-3 font-mono text-2xs leading-relaxed text-muted-foreground">
                 {result.stackTrace}
               </pre>
             </div>

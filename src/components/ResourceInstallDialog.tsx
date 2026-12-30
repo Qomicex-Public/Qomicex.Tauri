@@ -466,7 +466,7 @@ export default function ResourceInstallDialog({
             <div className="flex items-center gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-sm">
               <Box className="h-4 w-4 shrink-0 text-primary" />
               <span className="min-w-0 flex-1 truncate font-medium">{selectedInstance.name}</span>
-              <span className="shrink-0 text-[11px] text-muted-foreground">
+              <span className="shrink-0 text-2xs text-muted-foreground">
                 {selectedInstance.gameVersion}{selectedInstance.loader ? ` · ${selectedInstance.loader}` : ''}
               </span>
             </div>
@@ -481,7 +481,7 @@ export default function ResourceInstallDialog({
                   className="h-8 pl-8 text-xs"
                 />
               </div>
-              <div className="grid gap-1.5 max-h-[160px] overflow-y-auto">
+              <div className="grid gap-1.5 max-h-40 overflow-y-auto">
                 {instances.filter(i => !searchQuery || i.name.toLowerCase().includes(searchQuery.toLowerCase())).map(inst => (
                 <button
                   key={inst.id}
@@ -499,7 +499,7 @@ export default function ResourceInstallDialog({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{inst.name}</div>
-                    <div className="text-[11px] opacity-60">
+                    <div className="text-2xs opacity-60">
                       {inst.gameVersion}{inst.loader ? ` · ${inst.loader}` : ''}{inst.isDefault ? ` · ${t('dialogs.resourceInstall.default')}` : ''}
                     </div>
                   </div>
@@ -528,7 +528,7 @@ export default function ResourceInstallDialog({
           ) : (
             <div className="space-y-1.5">
               {fallbackMode && versions.length > 0 && (
-                <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-600">
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-2xs text-amber-600">
                   {allVersionsTranslated
                     ? t('dialogs.resourceInstall.connectorNotice')
                     : t('dialogs.resourceInstall.fallbackNotice')}
@@ -561,12 +561,12 @@ export default function ResourceInstallDialog({
                 )}
               </Select>
               {fallbackMode && versions.length === 0 && (
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   {t('dialogs.resourceInstall.noCompatibleVersions')}
                 </p>
               )}
               {selectedVersion && selectedVersionInfo && (selectedVersionInfo.isOtherLoader || selectedVersionInfo.translated) && (
-                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-600">
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-2xs text-amber-600">
                   {selectedVersionInfo.translated
                     ? t('dialogs.resourceInstall.translatedConfirm')
                     : t('dialogs.resourceInstall.otherLoaderConfirm', { loader: selectedVersionInfo.loaderLabel })}
@@ -591,7 +591,7 @@ export default function ResourceInstallDialog({
                 {t('dialogs.resourceInstall.noDeps')}
               </div>
             ) : (
-              <div className="grid gap-1.5 max-h-[200px] overflow-y-auto">
+              <div className="grid gap-1.5 max-h-48 overflow-y-auto">
                 {deps.map(d => {
                   const installed = installedNames.has(d.fileName) || installedByProjectId.has(d.projectId)
                   const depVersions = depVersionOptions[d.projectId]
@@ -616,15 +616,15 @@ export default function ResourceInstallDialog({
                             type="button"
                             data-dep-picker={d.projectId}
                             onClick={() => setDepPickerOpen(depPickerOpen === d.projectId ? null : d.projectId)}
-                            className="flex h-6 items-center gap-1 rounded-md border border-input bg-background/60 px-2 text-[11px] shadow-sm transition-colors hover:bg-accent/30"
+                            className="flex h-6 items-center gap-1 rounded-md border border-input bg-background/60 px-2 text-2xs shadow-sm transition-colors hover:bg-accent/30"
                           >
-                            <span className="max-w-[80px] truncate">{depSelectedVersion[d.projectId]?.downloadUrl ? depVersions.find(v => v.downloads[0]?.url === depSelectedVersion[d.projectId].downloadUrl)?.versionNumber : d.versionNumber}</span>
+                            <span className="max-w-20 truncate">{depSelectedVersion[d.projectId]?.downloadUrl ? depVersions.find(v => v.downloads[0]?.url === depSelectedVersion[d.projectId].downloadUrl)?.versionNumber : d.versionNumber}</span>
                             <ChevronDown className="h-2.5 w-2.5 shrink-0 text-muted-foreground" />
                           </button>
                           {depPickerOpen === d.projectId && createPortal(
                             <div
                               ref={depPickerRef}
-                              className="fixed z-[9999] rounded-lg border border-border/50 bg-popover p-1 shadow-xl animate-in fade-in zoom-in-95"
+                              className="fixed z-tooltip rounded-lg border border-border/50 bg-popover p-1 shadow-xl animate-in fade-in zoom-in-95"
                               style={{
                                 top: (() => { const r = document.querySelector(`[data-dep-picker="${d.projectId}"]`)?.getBoundingClientRect(); return r ? r.bottom + 4 : 0 })(),
                                 left: (() => { const r = document.querySelector(`[data-dep-picker="${d.projectId}"]`)?.getBoundingClientRect(); return r ? r.left : 0 })(),

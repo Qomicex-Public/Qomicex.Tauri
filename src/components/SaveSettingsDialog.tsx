@@ -169,7 +169,7 @@ export default function SaveSettingsDialog({ open, onClose, instanceId, saveName
       <DialogHeader onClose={onClose}>
         <DialogTitle>{t('instanceDetail.saveSettings.title')} · {saveName}</DialogTitle>
       </DialogHeader>
-      <DialogBody className="max-h-[70vh] overflow-y-auto">
+      <DialogBody className="max-h-dialog-lg overflow-y-auto">
         {running && (
           <div className="mb-3 flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
             <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />

@@ -33,13 +33,14 @@ export default function FpsOverlay() {
     return () => cancelAnimationFrame(raf)
   }, [])
 
+  const toneClass = fps < 30 ? 'text-destructive' : fps < 55 ? 'text-amber-400' : 'text-primary'
+  const dotClass = fps < 30 ? 'bg-destructive' : fps < 55 ? 'bg-amber-400' : 'bg-primary'
   return (
     <div
-      className="fixed top-3 right-3 z-[9999] flex items-center gap-1.5 rounded-md bg-black/60 px-2.5 py-1 text-xs font-mono tabular-nums backdrop-blur-sm pointer-events-none select-none"
-      style={{ color: fps < 30 ? '#ef4444' : fps < 55 ? '#f59e0b' : '#22c55e' }}
+      className={`fixed top-3 right-3 z-tooltip flex items-center gap-1.5 rounded-md bg-popover/80 px-2.5 py-1 text-xs font-mono tabular-nums backdrop-blur-sm pointer-events-none select-none ${toneClass}`}
     >
-      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: fps < 30 ? '#ef4444' : fps < 55 ? '#f59e0b' : '#22c55e' }} />
-      {fps}<span className="text-white/40">/{cap > 0 ? cap : '∞'}</span> FPS
+      <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
+      {fps}<span className="text-muted-foreground">/{cap > 0 ? cap : '∞'}</span> FPS
     </div>
   )
 }

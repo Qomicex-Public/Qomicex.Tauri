@@ -198,15 +198,15 @@ export default function GameLogWindow({ instanceId }: { instanceId: string }) {
           <span className="select-none text-xs text-muted-foreground">{t('gameLog.title')}</span>
           <div className="flex">
             <button onClick={() => win?.minimize()} data-qomicex-drag-region={false}
-              className="flex h-9 w-11 items-center justify-center rounded-[4px] text-muted-foreground/60 transition-all duration-150 hover:bg-white/10 hover:text-foreground active:bg-white/20">
+              className="flex h-9 w-11 items-center justify-center rounded-sm text-muted-foreground/60 transition-all duration-150 hover:bg-accent hover:text-foreground active:bg-accent/80">
               <svg width="12" height="12" viewBox="0 0 12 12"><rect x="1.5" y="5.5" width="9" height="1" fill="currentColor" /></svg>
             </button>
             <button onClick={() => win?.toggleMaximize()} data-qomicex-drag-region={false}
-              className="flex h-9 w-11 items-center justify-center rounded-[4px] text-muted-foreground/60 transition-all duration-150 hover:bg-white/10 hover:text-foreground active:bg-white/20">
+              className="flex h-9 w-11 items-center justify-center rounded-sm text-muted-foreground/60 transition-all duration-150 hover:bg-accent hover:text-foreground active:bg-accent/80">
               <svg width="12" height="12" viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" rx="1" stroke="currentColor" strokeWidth="1.15" fill="none" /></svg>
             </button>
             <button onClick={onClose} data-qomicex-drag-region={false}
-              className="flex h-9 w-11 items-center justify-center rounded-[4px] text-muted-foreground/60 transition-all duration-150 hover:bg-destructive/80 hover:text-destructive-foreground active:bg-destructive">
+              className="flex h-9 w-11 items-center justify-center rounded-sm text-muted-foreground/60 transition-all duration-150 hover:bg-destructive/80 hover:text-destructive-foreground active:bg-destructive">
               <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
             </button>
           </div>
@@ -258,7 +258,7 @@ export default function GameLogWindow({ instanceId }: { instanceId: string }) {
       </div>
 
       {/* 日志列表 */}
-      <div ref={listRef} className="log-selectable flex-1 overflow-auto px-3 py-2 font-mono text-[13px] leading-5" onScroll={e => {
+      <div ref={listRef} className="log-selectable flex-1 overflow-auto px-3 py-2 font-mono text-sm leading-5" onScroll={e => {
         const el = e.currentTarget
         stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
       }}>

@@ -178,7 +178,7 @@ function DependencyCategory({
       >
         <span>{t(DEP_CATEGORY_KEYS[category] ?? category)}</span>
         <div className="flex items-center gap-2">
-          <Badge variant="secondary" className="h-5 text-[10px]">{deps.length}</Badge>
+          <Badge variant="secondary" className="h-5 text-3xs">{deps.length}</Badge>
           <MorphIcon icon={expanded ? ChevronDownData : ChevronRightData} className="h-3 w-3 text-muted-foreground" spring="snappy" reducedMotion="user" />
         </div>
       </button>
@@ -194,7 +194,7 @@ function DependencyCategory({
               >
                 <div className="flex items-center gap-2">
                   <span className="text-muted-foreground">{dep.name}</span>
-                  {dep.license === '自研' && <Badge variant="outline" className="h-4 px-1 text-[9px] border-primary/30 text-primary">{t('settings.about.depInHouse')}</Badge>}
+                  {dep.license === '自研' && <Badge variant="outline" className="h-4 px-1 text-3xs border-primary/30 text-primary">{t('settings.about.depInHouse')}</Badge>}
                 </div>
                 {dep.url.startsWith('http') ? (
                   <ExternalLink className="h-2.5 w-2.5 text-muted-foreground/50 cursor-pointer" onClick={() => openUrl(dep.url).catch(() => window.open(dep.url, '_blank'))} />
@@ -556,7 +556,7 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
                 <button type="button" onClick={handleVersionTap} className="text-sm text-muted-foreground text-left select-none">
                   {t('common.version')} {APP_INFO.version}
                 </button>
-                <span className="rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground bg-muted">{versionType}</span>
+                <span className="rounded-full border px-1.5 py-0.5 text-3xs font-medium uppercase tracking-wider text-muted-foreground bg-muted">{versionType}</span>
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
@@ -577,7 +577,7 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
         <div className="p-4">
           <div className="glass-surface rounded-lg bg-card p-4 text-sm">
             <div className="grid grid-cols-2 gap-3">
-              <div><div className="text-xs text-muted-foreground">{t('settings.about.appVersion')}</div><div className="mt-0.5 flex items-center gap-2 font-medium"><button type="button" onClick={handleVersionTap} className="select-none">{APP_INFO.version}</button><span className="rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground bg-muted">{versionType}</span></div></div>
+              <div><div className="text-xs text-muted-foreground">{t('settings.about.appVersion')}</div><div className="mt-0.5 flex items-center gap-2 font-medium"><button type="button" onClick={handleVersionTap} className="select-none">{APP_INFO.version}</button><span className="rounded-full border px-1.5 py-0.5 text-3xs font-medium uppercase tracking-wider text-muted-foreground bg-muted">{versionType}</span></div></div>
               <div><div className="text-xs text-muted-foreground">{t('settings.about.versionHash')}</div><div className="mt-0.5 font-medium text-xs font-mono">{sysInfo?.gitCommit && sysInfo.gitCommit !== 'unknown' ? sysInfo.gitCommit : __GIT_SHA__}</div></div>
               <div><div className="text-xs text-muted-foreground">{t('settings.about.os')}</div><div className="mt-0.5 font-medium">{sysInfo?.osDisplayName || (sysInfo ? `${sysInfo.osName} ${sysInfo.osVersion}` : t('common.loading'))}</div></div>
               <div><div className="text-xs text-muted-foreground">{t('settings.about.architecture')}</div><div className="mt-0.5 font-medium">{sysInfo?.architecture ?? t('common.loading')}</div></div>
@@ -620,7 +620,7 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
                     onClick={() => openUrl(installedRenderer.license.url).catch(() => window.open(installedRenderer.license.url, '_blank'))}
                     className="inline-flex min-w-0 items-center gap-1 text-primary hover:underline"
                   >
-                    <span className="max-w-[240px] truncate">{installedRenderer.license.url}</span>
+                    <span className="max-w-60 truncate">{installedRenderer.license.url}</span>
                     <ExternalLink className="h-3 w-3 shrink-0" />
                   </button>
                 </div>
@@ -661,7 +661,7 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
             </div>
             <div className="flex justify-between text-xs">
               <span className="text-muted-foreground">{t('settings.about.machineCode')}</span>
-              <span className="font-mono text-[10px] max-w-[200px] truncate select-all">{licenseStatus.machineCode || '-'}</span>
+              <span className="font-mono text-3xs max-w-48 truncate select-all">{licenseStatus.machineCode || '-'}</span>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -823,7 +823,7 @@ function AboutTab({ sysInfo, licenseStatus, onOpenLicenseDialog, autoInstall, on
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="font-medium">{SERVICE_NAME_KEYS[svc.name] ? t(SERVICE_NAME_KEYS[svc.name]) : svc.name}</div>
-                  <Tooltip content={SERVICE_DESC_KEYS[svc.name] ? t(SERVICE_DESC_KEYS[svc.name]) : svc.description} side="top" className="max-w-[280px] whitespace-normal leading-relaxed">
+                  <Tooltip content={SERVICE_DESC_KEYS[svc.name] ? t(SERVICE_DESC_KEYS[svc.name]) : svc.description} side="top" className="max-w-72 whitespace-normal leading-relaxed">
                     <div className="truncate text-xs text-muted-foreground">{SERVICE_DESC_KEYS[svc.name] ? t(SERVICE_DESC_KEYS[svc.name]) : svc.description}</div>
                   </Tooltip>
                 </div>
@@ -2333,12 +2333,12 @@ export default function Settings() {
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 min-w-0">
                               <Tooltip content={j.name}><span className="min-w-0 truncate text-sm font-medium">{j.name}</span></Tooltip>
-                              <Badge variant="outline" className="h-5 px-1.5 text-[10px]">{j.type}</Badge>
-                              {j.discoveredBy === 'Custom' && <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">{t('settings.java.manualAdd')}</Badge>}
+                              <Badge variant="outline" className="h-5 px-1.5 text-3xs">{j.type}</Badge>
+                              {j.discoveredBy === 'Custom' && <Badge variant="secondary" className="h-5 px-1.5 text-3xs">{t('settings.java.manualAdd')}</Badge>}
                               {j.state === 'Valid' ? (
-                                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">{t('settings.java.usable')}</span>
+                                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-3xs font-medium text-primary">{t('settings.java.usable')}</span>
                               ) : (
-                                <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-[10px] font-medium text-destructive">{t('settings.java.unusable')}</span>
+                                <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-3xs font-medium text-destructive">{t('settings.java.unusable')}</span>
                               )}
                             </div>
                             <div className="mt-0.5 flex items-center gap-3 text-xs text-muted-foreground">
@@ -2447,7 +2447,7 @@ export default function Settings() {
                                 <div className="rounded-l-full bg-primary/30 transition-all" style={{ width: `${usedPct}%` }} />
                                 <div className="bg-primary transition-all" style={{ width: `${gamePct}%` }} />
                               </div>
-                              <div className="flex justify-between text-[11px] text-muted-foreground">
+                              <div className="flex justify-between text-2xs text-muted-foreground">
                                 <span>{t('settings.java.totalMemory', { value: (totalMb / 1024).toFixed(1) })}</span>
                                 <span>{t('settings.java.usedMemory', { value: (usedMb / 1024).toFixed(1) })}</span>
                                 <span>{t('settings.java.gameMemory', { value: (gameMb / 1024).toFixed(1) })}</span>
@@ -2609,7 +2609,7 @@ export default function Settings() {
                       />
                       <span className="w-12 shrink-0 text-sm tabular-nums text-muted-foreground">{settings.glassBlur ?? 18}px</span>
                     </div>
-                    <div className="flex justify-between text-[11px] text-muted-foreground">
+                    <div className="flex justify-between text-2xs text-muted-foreground">
                       <span>{t('settings.appearance.glassBlurLow')}</span>
                       <span>{t('settings.appearance.glassBlurHigh')}</span>
                     </div>
@@ -2634,7 +2634,7 @@ export default function Settings() {
                             />
                             <span className="w-12 shrink-0 text-right text-sm tabular-nums text-muted-foreground">{settings.cardOpacity ?? 50}%</span>
                           </div>
-                          <div className="flex justify-between text-[11px] text-muted-foreground">
+                          <div className="flex justify-between text-2xs text-muted-foreground">
                             <span>{t('settings.appearance.transparent')}</span>
                             <span>{t('settings.appearance.opaque')}</span>
                           </div>
@@ -2682,7 +2682,7 @@ export default function Settings() {
                             />
                             <span className="w-12 shrink-0 text-right text-sm tabular-nums text-muted-foreground">{settings.cardBorderWidth ?? 1}px</span>
                           </div>
-                          <div className="flex justify-between text-[11px] text-muted-foreground">
+                          <div className="flex justify-between text-2xs text-muted-foreground">
                             <span>{t('settings.appearance.borderNone')}</span>
                             <span>{t('settings.appearance.borderThick')}</span>
                           </div>
@@ -2708,7 +2708,7 @@ export default function Settings() {
                         />
                         <span className="w-12 shrink-0 text-right text-sm tabular-nums text-muted-foreground">{settings.dialogOpacity ?? 75}%</span>
                       </div>
-                      <div className="flex justify-between text-[11px] text-muted-foreground">
+                      <div className="flex justify-between text-2xs text-muted-foreground">
                         <span>{t('settings.appearance.transparent')}</span>
                         <span>{t('settings.appearance.opaque')}</span>
                       </div>
@@ -2744,7 +2744,7 @@ export default function Settings() {
                         />
                         <span className="w-10 shrink-0 text-right text-sm tabular-nums text-muted-foreground">{settings.cornerRadius}px</span>
                       </div>
-                      <div className="flex justify-between text-[11px] text-muted-foreground">
+                      <div className="flex justify-between text-2xs text-muted-foreground">
                         <span>{t('settings.appearance.cornerSharp')}</span>
                         <span>{t('settings.appearance.cornerDefault')}</span>
                         <span>{t('settings.appearance.cornerLarge')}</span>
@@ -2835,7 +2835,7 @@ export default function Settings() {
                             index={index}
                             className="h-full w-full object-cover transition-opacity group-hover:opacity-80"
                           />
-                          <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/60 to-transparent px-1 pb-0.5 pt-3 text-[10px] leading-tight text-white">
+                          <span className="absolute inset-x-0 bottom-0 truncate bg-background/80 px-1 py-0.5 text-3xs leading-tight text-foreground">
                             {name}
                           </span>
                         </button>
@@ -2917,7 +2917,7 @@ export default function Settings() {
                             <span className="text-xs tabular-nums text-muted-foreground">{settings.bgOverlayOpacity}%</span>
                           </div>
                           <input type="range" min={0} max={100} value={settings.bgOverlayOpacity} onChange={(e) => update('bgOverlayOpacity', parseInt(e.target.value))} className="w-full" />
-                          <div className="flex justify-between text-[11px] text-muted-foreground">
+                          <div className="flex justify-between text-2xs text-muted-foreground">
                             <span>{t('settings.appearance.transparent')}</span>
                             <span>{t('settings.appearance.opaque')}</span>
                           </div>
@@ -2928,7 +2928,7 @@ export default function Settings() {
                             <span className="text-xs tabular-nums text-muted-foreground">{settings.bgBlur}px</span>
                           </div>
                           <input type="range" min={0} max={20} step={0.5} value={settings.bgBlur} onChange={(e) => update('bgBlur', parseFloat(e.target.value))} className="w-full" />
-                          <div className="flex justify-between text-[11px] text-muted-foreground">
+                          <div className="flex justify-between text-2xs text-muted-foreground">
                             <span>{t('settings.appearance.sharp')}</span>
                             <span>{t('settings.appearance.blur')}</span>
                           </div>
@@ -2986,7 +2986,7 @@ export default function Settings() {
                       />
                       <span className="w-12 shrink-0 text-sm tabular-nums text-muted-foreground">{settings.animationSpeed}x</span>
                     </div>
-                    <div className="flex justify-between text-[11px] text-muted-foreground">
+                    <div className="flex justify-between text-2xs text-muted-foreground">
                       <span>{t('settings.appearance.slow')}</span>
                       <span>{t('settings.appearance.normal')}</span>
                       <span>{t('settings.appearance.fast')}</span>

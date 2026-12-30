@@ -260,7 +260,7 @@ export default function FavoriteFolderInstallDialog({
                     label: d.name,
                   }))}
                 />
-                <p className="pl-5 text-[11px] text-amber-600">
+                <p className="pl-5 text-2xs text-amber-600">
                   {t('resource.favorites.installFolder.connectorHint')}
                 </p>
               </>
@@ -347,7 +347,7 @@ function PlanGroup({
         {items.map((it) => (
           <li
             key={it.key}
-            className={cn('truncate text-[11px]', muted ? 'text-muted-foreground' : 'text-foreground/90')}
+            className={cn('truncate text-2xs', muted ? 'text-muted-foreground' : 'text-foreground/90')}
             title={it.label}
           >
             {it.label}

@@ -1092,7 +1092,7 @@ export function InitialSetupWizard({ open, settings, onComplete }: InitialSetupW
                           <div className="rounded-l-full bg-primary/30 transition-all" style={{ width: `${usedPct}%` }} />
                           <div className="bg-primary transition-all" style={{ width: `${gamePct}%` }} />
                         </div>
-                        <div className="flex justify-between text-[11px] text-muted-foreground">
+                        <div className="flex justify-between text-2xs text-muted-foreground">
                           <span>{t('settings.java.totalMemory', { value: (totalMb / 1024).toFixed(1) })}</span>
                           <span>{t('settings.java.usedMemory', { value: (usedMb / 1024).toFixed(1) })}</span>
                           <span>{t('settings.java.gameMemory', { value: (gameMb / 1024).toFixed(1) })}</span>

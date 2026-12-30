@@ -62,6 +62,10 @@ struct CreateInstanceRequest {
     gc: Option<String>,
     #[serde(default)]
     game_dir: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default)]
+    icon_data: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -639,20 +643,15 @@ async fn clear_default(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// POST /instance: create a new instance.
-async fn create_instance(
-    headers: axum::http::HeaderMap,
-    State(state): State<SharedState>,
-    Json(req): Json<CreateInstanceRequest>,
-) -> ApiResult<(StatusCode, Json<GameInstance>)> {
-    reject_foreign_origin(&headers)?;
-    if !instance_config::is_safe_instance_name(&req.name) {
-        return Err(ApiError::bad_request(
-            "INSTANCE_NAME_INVALID",
-            "Instance name must be a single valid directory name",
-        ));
-    }
-    let instance = GameInstance {
+/// 从创建请求构造实例；图标字段与更新接口复用同一套白名单/PNG 校验。
+fn build_instance(req: CreateInstanceRequest) -> ApiResult<GameInstance> {
+    let icon = req.icon.as_deref().map(normalize_icon_name).transpose()?;
+    let icon_data = req
+        .icon_data
+        .as_deref()
+        .map(normalize_icon_data)
+        .transpose()?;
+    Ok(GameInstance {
         id: short_id(),
         name: req.name,
         game_version: req.game_version,
@@ -670,8 +669,26 @@ async fn create_instance(
             .unwrap_or_else(crate::settings::default_game_dir),
         #[cfg(not(target_os = "android"))]
         game_dir: req.game_dir.unwrap_or_else(|| ".minecraft".to_string()),
+        icon,
+        icon_data,
         ..Default::default()
-    };
+    })
+}
+
+/// POST /instance: create a new instance.
+async fn create_instance(
+    headers: axum::http::HeaderMap,
+    State(state): State<SharedState>,
+    Json(req): Json<CreateInstanceRequest>,
+) -> ApiResult<(StatusCode, Json<GameInstance>)> {
+    reject_foreign_origin(&headers)?;
+    if !instance_config::is_safe_instance_name(&req.name) {
+        return Err(ApiError::bad_request(
+            "INSTANCE_NAME_INVALID",
+            "Instance name must be a single valid directory name",
+        ));
+    }
+    let instance = build_instance(req)?;
     let created = state
         .instance
         .create(instance)
@@ -3531,6 +3548,50 @@ mod update_request_tests {
         assert!(normalize_icon_data(&truncated_png(128, 128)).is_err());
         // 解码尺寸过大会让 webview 分配几十 MB：即使编码后很小也必须拒绝。
         assert!(normalize_icon_data(&truncated_png(4096, 4096)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod create_request_tests {
+    use super::*;
+
+    const PNG_1X1: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    fn request(icon: Option<&str>, icon_data: Option<&str>) -> CreateInstanceRequest {
+        let mut value = serde_json::json!({
+            "name": "icon-test",
+            "gameVersion": "1.20.1",
+            "gameDir": ".minecraft",
+        });
+        if let Some(icon) = icon {
+            value["icon"] = serde_json::json!(icon);
+        }
+        if let Some(data) = icon_data {
+            value["iconData"] = serde_json::json!(data);
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn create_request_carries_validated_icon_fields() {
+        let inst = build_instance(request(Some("GrassPath.png"), Some(PNG_1X1))).unwrap();
+        assert_eq!(inst.icon.as_deref(), Some("GrassPath"));
+        assert_eq!(inst.icon_data.as_deref(), Some(PNG_1X1));
+    }
+
+    #[test]
+    fn create_request_accepts_missing_icon_fields() {
+        let inst = build_instance(request(None, None)).unwrap();
+        assert!(inst.icon.is_none());
+        assert!(inst.icon_data.is_none());
+    }
+
+    #[test]
+    fn create_request_rejects_invalid_icon_fields() {
+        let err = build_instance(request(Some("../evil"), None)).unwrap_err();
+        assert_eq!(err.code, "INSTANCE_ICON_INVALID");
+        let err = build_instance(request(None, Some("https://example.com/icon.png"))).unwrap_err();
+        assert_eq!(err.code, "INSTANCE_ICON_INVALID");
     }
 }
 

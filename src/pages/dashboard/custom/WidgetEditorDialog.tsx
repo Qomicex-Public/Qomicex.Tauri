@@ -627,7 +627,7 @@ export function WidgetEditorDialog({ open, widgetId, onClose }: WidgetEditorDial
     hideDialog: () => {},
     onAction: (action) => { void previewAction(action) },
     renderUsing: (node) => (
-      <span className="rounded border border-dashed border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">
+      <span className="rounded border border-dashed border-border px-1.5 py-0.5 text-2xs text-muted-foreground">
         {t('dashboard.custom.nestedPreview', { name: node.name ?? node.url ?? '' })}
       </span>
     ),
@@ -644,7 +644,7 @@ export function WidgetEditorDialog({ open, widgetId, onClose }: WidgetEditorDial
         <DialogDescription>{t('dashboard.custom.editorDesc')}</DialogDescription>
       </DialogHeader>
 
-      <DialogBody className="max-h-[76vh] overflow-y-auto">
+      <DialogBody className="max-h-dialog-xl overflow-y-auto">
         {dangerous && (
           <div className="mb-3 rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
             {t('dashboard.custom.riskBanner')}
@@ -667,7 +667,7 @@ export function WidgetEditorDialog({ open, widgetId, onClose }: WidgetEditorDial
               </Button>
             </div>
             {sourcePath && (
-              <p className="truncate font-mono text-[11px] text-muted-foreground">
+              <p className="truncate font-mono text-2xs text-muted-foreground">
                 {t('dashboard.custom.sourcePath')}: {sourcePath}
               </p>
             )}
@@ -700,7 +700,7 @@ export function WidgetEditorDialog({ open, widgetId, onClose }: WidgetEditorDial
                   onSave={() => { void onSave() }}
                   onStatus={(value) => setStatus(value)}
                 />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   {status ? `${t('dashboard.custom.lineColumn', { line: status.line, column: status.column })} · ` : ''}
                   {new TextEncoder().encode(xml).length} / {WIDGET_LIMITS.maxXmlBytes}
                   {' · '}
@@ -739,7 +739,7 @@ export function WidgetEditorDialog({ open, widgetId, onClose }: WidgetEditorDial
                       onStatus={(value) => setStatus(value)}
                     />
                     {scriptResult && (
-                      <pre className="max-h-40 overflow-auto rounded-md border border-border/50 bg-muted/30 p-2 text-[11px]">{scriptResult}</pre>
+                      <pre className="max-h-40 overflow-auto rounded-md border border-border/50 bg-muted/30 p-2 text-2xs">{scriptResult}</pre>
                     )}
                   </>
                 )}
@@ -752,7 +752,7 @@ export function WidgetEditorDialog({ open, widgetId, onClose }: WidgetEditorDial
                 value={sampleJson}
                 onChange={(e) => setSampleJson(e.target.value)}
                 spellCheck={false}
-                className="min-h-[80px] resize-y font-mono text-xs"
+                className="min-h-20 resize-y font-mono text-xs"
               />
               {!sample && <p className="mt-1 text-xs text-destructive">{t('dashboard.custom.invalidJson')}</p>}
             </div>
@@ -781,11 +781,11 @@ export function WidgetEditorDialog({ open, widgetId, onClose }: WidgetEditorDial
             <div>
               <div className="mb-1 flex items-center justify-between">
                 <p className="text-xs text-muted-foreground">{t('dashboard.custom.preview')}</p>
-                <span className={doc ? 'text-[11px] text-primary' : 'text-[11px] text-destructive'}>
+                <span className={doc ? 'text-2xs text-primary' : 'text-2xs text-destructive'}>
                   {doc ? t('dashboard.custom.valid') : t('dashboard.custom.invalid')}
                 </span>
               </div>
-              <div ref={previewRef} className="max-h-[320px] min-h-[140px] overflow-auto rounded-lg border border-border/50 bg-background/40 p-3">
+              <div ref={previewRef} className="max-h-80 min-h-36 overflow-auto rounded-lg border border-border/50 bg-background/40 p-3">
                 {doc && renderContext
                   ? renderNodes(doc.nodes, renderContext)
                   : parsed.error && (
@@ -802,7 +802,7 @@ export function WidgetEditorDialog({ open, widgetId, onClose }: WidgetEditorDial
                 <p className="text-xs text-muted-foreground/60">{t('dashboard.custom.noHosts')}</p>
               ) : (
                 <div className="flex flex-col gap-1.5 rounded-lg border border-border/50 p-2">
-                  <p className="text-[11px] text-muted-foreground/70">{t('dashboard.custom.hostsHint')}</p>
+                  <p className="text-2xs text-muted-foreground/70">{t('dashboard.custom.hostsHint')}</p>
                   {hosts.map((host) => (
                     <label key={host} className="flex items-center gap-2 text-xs">
                       <Checkbox checked={confirmed.has(host)} onCheckedChange={(checked) => setHost(host, checked === true)} />
@@ -814,7 +814,7 @@ export function WidgetEditorDialog({ open, widgetId, onClose }: WidgetEditorDial
             </div>
 
             {doc && (
-              <div className="flex flex-col gap-2 rounded-lg border border-border/50 p-2 text-[11px] text-muted-foreground">
+              <div className="flex flex-col gap-2 rounded-lg border border-border/50 p-2 text-2xs text-muted-foreground">
                 <p className="font-semibold text-foreground">{t('dashboard.custom.info')}</p>
                 <div>
                   <p className="font-medium">{t('dashboard.custom.dataSources')}</p>

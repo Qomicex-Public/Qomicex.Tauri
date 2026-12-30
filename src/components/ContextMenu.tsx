@@ -148,7 +148,7 @@ export function ContextMenu({ items, children }: ContextMenuProps) {
         <div
           ref={menuRef}
           className={cn(
-            'fixed z-50 min-w-[160px] max-h-[min(320px,calc(100vh-16px))] overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-lg',
+            'fixed z-50 min-w-40 max-h-menu overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-lg',
             closing ? 'animate-zoom-fade-out pointer-events-none' : 'animate-zoom-fade-in'
           )}
           style={{ left: pos.x, top: pos.y }}

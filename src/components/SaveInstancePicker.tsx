@@ -190,7 +190,7 @@ export function SaveInstancePicker({
       {/* 工具栏：单行优先，窄窗口才换行；压在列表上方不随列表滚动 */}
       <div className="flex flex-col gap-1.5 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative min-w-[9rem] flex-1">
+          <div className="relative min-w-36 flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={search}
@@ -214,7 +214,7 @@ export function SaveInstancePicker({
             value={versionFilter}
             onChange={setVersionFilter}
             placeholder={t('settings.sync.saves.allVersions')}
-            className="w-[7.5rem] shrink-0"
+            className="w-32 shrink-0"
           >
             <SelectOption value="">{t('settings.sync.saves.allVersions')}</SelectOption>
             {allVersions.map((v) => (
@@ -227,7 +227,7 @@ export function SaveInstancePicker({
             value={loaderFilter}
             onChange={setLoaderFilter}
             placeholder={t('settings.sync.saves.allLoaders')}
-            className="w-[7.5rem] shrink-0"
+            className="w-32 shrink-0"
           >
             <SelectOption value="">{t('settings.sync.saves.allLoaders')}</SelectOption>
             {allLoaders.some((l) => l === '') && (
@@ -264,7 +264,7 @@ export function SaveInstancePicker({
             <Button
               size="sm"
               variant="ghost"
-              className="h-6 px-1.5 text-[11px]"
+              className="h-6 px-1.5 text-2xs"
               onClick={() => onToggleMany(visibleIds, true)}
               disabled={allVisibleSelected || visibleIds.length === 0}
             >
@@ -273,7 +273,7 @@ export function SaveInstancePicker({
             <Button
               size="sm"
               variant="ghost"
-              className="h-6 px-1.5 text-[11px]"
+              className="h-6 px-1.5 text-2xs"
               disabled={selectedVisible.length === 0}
               onClick={() => onToggleMany(visibleIds, false)}
             >
@@ -283,7 +283,7 @@ export function SaveInstancePicker({
         </div>
 
         {filtering && (
-          <p className="text-[11px] text-muted-foreground/75">
+          <p className="text-2xs text-muted-foreground/75">
             {t('settings.sync.saves.scopeHint', { count: visibleIds.length })}
           </p>
         )}
@@ -298,7 +298,7 @@ export function SaveInstancePicker({
           {t('settings.sync.saves.noMatch')}
         </p>
       ) : (
-        <div ref={listRef} className="max-h-[24rem] overflow-y-auto border-t border-border/40 py-1">
+        <div ref={listRef} className="max-h-96 overflow-y-auto border-t border-border/40 py-1">
           {tree.map((node) => (
             <TreeNode
               key={node.kind === 'group' ? node.key : `i:${node.id}`}
@@ -316,7 +316,7 @@ export function SaveInstancePicker({
 
       {/* 过滤后某些已选实例被隐藏时，提示一次，避免「勾了却看不见」的困惑 */}
       {filtering && totalSelected > selectedVisible.length && (
-        <p className="border-t border-border/40 px-4 py-1.5 text-[11px] text-muted-foreground/75">
+        <p className="border-t border-border/40 px-4 py-1.5 text-2xs text-muted-foreground/75">
           {t('settings.sync.saves.hiddenSelected', {
             count: totalSelected - selectedVisible.length,
           })}
@@ -372,12 +372,12 @@ function TreeNode({
           {inst.name}
         </label>
         {inst.loaderVersion && (
-          <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground/70">
+          <span className="shrink-0 font-mono text-3xs tabular-nums text-muted-foreground/70">
             {inst.loaderVersion}
           </span>
         )}
         {inst.isHidden && (
-          <span className="shrink-0 rounded bg-muted/60 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+          <span className="shrink-0 rounded bg-muted/60 px-1.5 py-0.5 text-3xs text-muted-foreground">
             {t('settings.sync.saves.hidden')}
           </span>
         )}
@@ -447,18 +447,18 @@ function GroupRow({
             className={`shrink-0 truncate ${
               depth === 0
                 ? 'text-xs font-medium text-foreground/90'
-                : 'text-[11px] font-medium text-foreground/70'
+                : 'text-2xs font-medium text-foreground/70'
             } tabular-nums`}
             title={node.label}
           >
             {node.label}
           </span>
           {node.badge && (
-            <span className="shrink-0 rounded bg-muted/50 px-1 py-px text-[10px] text-muted-foreground">
+            <span className="shrink-0 rounded bg-muted/50 px-1 py-px text-3xs text-muted-foreground">
               {node.badge}
             </span>
           )}
-          <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
+          <span className="shrink-0 text-3xs tabular-nums text-muted-foreground/70">
             {on}/{total}
           </span>
         </button>

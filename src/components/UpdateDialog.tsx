@@ -62,7 +62,7 @@ export default function UpdateDialog({ open, plan, required = false, onClose }: 
   return (
     <Dialog open={open} onClose={locked ? () => {} : onClose} closeOnBackdrop={!locked} closeOnEsc={!locked}>
       {/* Header 高度拉平：61px = py-4(32px) + 关闭按钮 28px + 1px 边框；两种状态不再抽搐 */}
-      <DialogHeader onClose={locked ? undefined : onClose} className="min-h-[3.8125rem]">
+      <DialogHeader onClose={locked ? undefined : onClose} className="min-h-16">
         <DialogTitle className="flex min-w-0 items-center gap-2">
           {required ? (
             <TriangleAlert className="h-4 w-4 shrink-0 text-amber-400" />
@@ -162,7 +162,7 @@ export default function UpdateDialog({ open, plan, required = false, onClose }: 
         )}
       </DialogBody>
       {/* Footer 高度拉平：65px = py-4(32px) + sm 按钮 32px + 1px 边框；两种形态不再改变高度 */}
-      <DialogFooter className="min-h-[4.0625rem] flex-wrap gap-2">
+      <DialogFooter className="min-h-16 flex-wrap gap-2">
         {phase === 'error' && (
           <span className="text-xs text-destructive">{t('dialogs.update.downloadFailed')}</span>
         )}

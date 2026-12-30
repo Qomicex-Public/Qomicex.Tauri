@@ -146,10 +146,10 @@ export default function DataPackCard({ pack, instanceId, gameDir, gameVersion, l
                 <h3 className="truncate text-xs font-medium text-foreground">{pack.name}</h3>
                 {compactMeta ? (
                   <Tooltip content={compactMeta}>
-                    <span className="truncate text-right text-[11px] tabular-nums text-muted-foreground">{compactMeta}</span>
+                    <span className="truncate text-right text-2xs tabular-nums text-muted-foreground">{compactMeta}</span>
                   </Tooltip>
                 ) : (
-                  <span className="truncate text-[11px] tabular-nums text-muted-foreground" />
+                  <span className="truncate text-2xs tabular-nums text-muted-foreground" />
                 )}
               </div>
             ) : (
@@ -178,7 +178,7 @@ export default function DataPackCard({ pack, instanceId, gameDir, gameVersion, l
               open={menuOpen}
               onOpenChange={setMenuOpen}
               align="end"
-              contentClassName="min-w-[180px]"
+              contentClassName="min-w-44"
               trigger={
                 <button
                   type="button"

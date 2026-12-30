@@ -242,8 +242,8 @@ export default function PluginStoreAccount() {
           <div className="text-base font-medium">{user.displayName || user.username}</div>
           {user.email && <div className="truncate text-xs text-muted-foreground">{user.email}</div>}
           <div className="mt-1 flex flex-wrap gap-1.5">
-            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary">{t(roleLabelKey(user.role))}</span>
-            <span className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">{t(levelLabelKey(user.developerLevel))}</span>
+            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-2xs text-primary">{t(roleLabelKey(user.role))}</span>
+            <span className="rounded border border-border px-1.5 py-0.5 text-2xs text-muted-foreground">{t(levelLabelKey(user.developerLevel))}</span>
           </div>
         </div>
         <Button variant="outline" size="sm" onClick={() => void handleLogout()}>
@@ -265,7 +265,7 @@ export default function PluginStoreAccount() {
             <div key={p.slug ?? i} className="flex items-center gap-3 rounded-lg border border-border px-3 py-2 text-sm">
               <span className="min-w-0 flex-1 truncate font-medium">{p.name ?? p.slug}</span>
               {p.latestVersion && <span className="text-xs text-muted-foreground">v{p.latestVersion}</span>}
-              <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{p.status ?? ''}</span>
+              <span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">{p.status ?? ''}</span>
             </div>
           ))}
         </div>

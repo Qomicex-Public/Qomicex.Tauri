@@ -198,7 +198,7 @@ export default function SchematicPreviewDialog({ open, instanceId, fileName, onC
             )}
             {/* Fixed render size proportional to the window — the material list
                 panel scrolls within this height instead of reshaping the render. */}
-            <div className="flex h-[60vh] min-h-[24rem]">
+            <div className="flex h-preview-sm min-h-96">
               {/* Canvas is mounted during BOTH rendering and ready so the
                   viewer can attach its WebGL context as soon as resources are built. */}
               <div className="relative flex-1">
@@ -216,7 +216,7 @@ export default function SchematicPreviewDialog({ open, instanceId, fileName, onC
                   </div>
                 )}
                 {!overCap && stage === 'ready' && (
-                  <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-background/80 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur">
+                  <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-background/80 px-2 py-1 text-3xs text-muted-foreground backdrop-blur">
                     {t('instanceDetail.schematics.controlsHint')}
                   </div>
                 )}
@@ -225,7 +225,7 @@ export default function SchematicPreviewDialog({ open, instanceId, fileName, onC
                 {!overCap && litematic && (
                   <div className="space-y-3 border-b border-border p-3">
                     <div>
-                      <Label className="text-[11px]">{t('instanceDetail.schematics.minY')}</Label>
+                      <Label className="text-2xs">{t('instanceDetail.schematics.minY')}</Label>
                       <input
                         type="range"
                         min={0}
@@ -236,7 +236,7 @@ export default function SchematicPreviewDialog({ open, instanceId, fileName, onC
                       />
                     </div>
                     <div>
-                      <Label className="text-[11px]">{t('instanceDetail.schematics.maxY')}</Label>
+                      <Label className="text-2xs">{t('instanceDetail.schematics.maxY')}</Label>
                       <input
                         type="range"
                         min={0}
@@ -247,7 +247,7 @@ export default function SchematicPreviewDialog({ open, instanceId, fileName, onC
                       />
                     </div>
                     <div>
-                      <Label className="text-[11px]">{t('instanceDetail.schematics.mouseSensitivity')}<span className="ml-1 text-muted-foreground/60">{sensitivity.toFixed(1)}x</span></Label>
+                      <Label className="text-2xs">{t('instanceDetail.schematics.mouseSensitivity')}<span className="ml-1 text-muted-foreground/60">{sensitivity.toFixed(1)}x</span></Label>
                       <input
                         type="range"
                         min={0.1}
@@ -259,7 +259,7 @@ export default function SchematicPreviewDialog({ open, instanceId, fileName, onC
                       />
                     </div>
                     <div>
-                      <Label className="text-[11px]">{t('instanceDetail.schematics.moveSpeed')}<span className="ml-1 text-muted-foreground/60">{moveSpeed.toFixed(1)}x</span></Label>
+                      <Label className="text-2xs">{t('instanceDetail.schematics.moveSpeed')}<span className="ml-1 text-muted-foreground/60">{moveSpeed.toFixed(1)}x</span></Label>
                       <input
                         type="range"
                         min={0.2}

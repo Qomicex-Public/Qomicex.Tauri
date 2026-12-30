@@ -27,9 +27,11 @@ interface DialogProps {
   closeOnEsc?: boolean
   /** `right` 渲染为右侧全高抽屉（皮肤库等），默认居中弹窗。 */
   side?: "center" | "right"
+  /** 初始焦点落点：`first` 聚焦首个可交互控件；`container` 聚焦对话框容器（Android 避免自动弹出输入法）。 */
+  initialFocus?: "first" | "container"
 }
 
-function Dialog({ open, onClose, children, className, overlayClassName, ariaLabel, closeOnBackdrop = true, closeOnEsc = true, side = "center" }: DialogProps) {
+function Dialog({ open, onClose, children, className, overlayClassName, ariaLabel, closeOnBackdrop = true, closeOnEsc = true, side = "center", initialFocus = "first" }: DialogProps) {
   const backdropRef = React.useRef<HTMLDivElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   // 是否正处于"open=false 但还在播退出动画"状态；动画结束才真正卸载
@@ -78,15 +80,19 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
           ).filter((el) => el.offsetParent !== null || el === document.activeElement)
         : []
     // 焦点进入对话框，避免 Tab 访问背景控件。
-    const first = focusables()[0]
-    if (first && !content?.contains(document.activeElement)) first.focus()
+    const target = initialFocus === "container" ? content : focusables()[0]
+    if (target && !content?.contains(document.activeElement)) target.focus()
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== "Tab" || !content) return
       const list = focusables()
       if (list.length === 0) return
       const firstEl = list[0]
       const lastEl = list[list.length - 1]
-      if (e.shiftKey && document.activeElement === firstEl) {
+      if (document.activeElement === content) {
+        e.preventDefault()
+        const next = e.shiftKey ? lastEl : firstEl
+        next.focus()
+      } else if (e.shiftKey && document.activeElement === firstEl) {
         e.preventDefault()
         lastEl.focus()
       } else if (!e.shiftKey && document.activeElement === lastEl) {
@@ -98,7 +104,7 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
     return () => {
       content?.removeEventListener("keydown", onKeyDown)
     }
-  }, [open, mounted])
+  }, [open, mounted, initialFocus])
 
   // 关闭或直接卸载（如 LaunchProgressDialog 在 launchProgress 清空后整体卸载）时恢复焦点。
   React.useEffect(() => {
@@ -228,8 +234,8 @@ function Dialog({ open, onClose, children, className, overlayClassName, ariaLabe
         className={cn(
           "relative z-10 w-full border bg-popover/90 backdrop-blur-lg p-0 shadow-2xl glass-surface focus:outline-none",
           side === "right"
-            ? "flex h-full max-h-none max-w-none w-[min(30rem,100vw)] flex-col overflow-hidden rounded-none rounded-l-xl"
-            : "max-w-lg max-h-[calc(100vh_-_2rem_-_env(safe-area-inset-top,0px)_-_env(safe-area-inset-bottom,0px))] overflow-y-auto rounded-xl [@media(max-height:560px)]:max-h-[85vh]",
+            ? "flex h-full max-h-none max-w-none w-side-panel flex-col overflow-hidden rounded-none rounded-l-xl"
+            : "max-w-lg max-h-dialog-safe overflow-y-auto rounded-xl [@media(max-height:560px)]:max-h-dialog-max",
           className
         )}
         // 对话框透明度由宿主设置经 --dialog-opacity 注入；inline 优先级高于

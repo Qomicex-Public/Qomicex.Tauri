@@ -5,6 +5,7 @@ import * as React from "react"
 import { createPortal } from "react-dom"
 import { cn } from "../lib/cn.js"
 import { readAnimConfig } from "../lib/anim.js"
+import { isAndroidRuntime } from "../lib/platform.js"
 
 import { Button } from "./Button.js"
 import { Input } from "./Input.js"
@@ -168,7 +169,7 @@ function MessageBoxProvider({ children, messages = defaultMessages }: { children
   }, [messages])
 
   React.useEffect(() => {
-    if (promptState.open) {
+    if (promptState.open && !isAndroidRuntime()) {
       setTimeout(() => promptInputRef.current?.focus(), 50)
     }
   }, [promptState.open])
@@ -189,7 +190,7 @@ function MessageBoxProvider({ children, messages = defaultMessages }: { children
     <MessageBoxContext.Provider value={ctx}>
       {children}
 
-      <Dialog open={state.open} onClose={() => handleMessageBoxClose(false)} overlayClassName="z-[10000]">
+      <Dialog open={state.open} onClose={() => handleMessageBoxClose(false)} overlayClassName="z-top">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MessageIcon type={state.type} />
@@ -214,7 +215,7 @@ function MessageBoxProvider({ children, messages = defaultMessages }: { children
         </DialogFooter>
       </Dialog>
 
-      <Dialog open={promptState.open} onClose={() => handlePromptClose(null)} overlayClassName="z-[10000]">
+      <Dialog open={promptState.open} onClose={() => handlePromptClose(null)} overlayClassName="z-top" initialFocus={isAndroidRuntime() ? "container" : "first"}>
         <DialogHeader>
           <DialogTitle>{promptState.title}</DialogTitle>
         </DialogHeader>
@@ -245,7 +246,7 @@ function MessageBoxProvider({ children, messages = defaultMessages }: { children
         <div
           key={toast.count}
           className={cn(
-            'fixed bottom-6 right-6 z-[100] flex w-fit max-w-[min(92vw,520px)] items-center gap-2.5 rounded-xl border border-border/50 bg-popover/90 px-4 py-3 text-sm shadow-2xl backdrop-blur-lg glass-surface',
+            'fixed bottom-6 right-6 z-toast flex w-fit max-w-toast-sm items-center gap-2.5 rounded-xl border border-border/50 bg-popover/90 px-4 py-3 text-sm shadow-2xl backdrop-blur-lg glass-surface',
             toast.open ? 'animate-zoom-fade-in' : 'animate-zoom-fade-out pointer-events-none'
           )}
         >

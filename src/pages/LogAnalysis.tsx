@@ -158,12 +158,12 @@ export default function LogAnalysis() {
               return (
                 <div
                   key={i}
-                  className={`rounded-lg border-l-[3px] p-4 text-sm ${severityColors[issue.severity] || 'border-l-border'}`}
+                  className={`rounded-lg border-l-4 p-4 text-sm ${severityColors[issue.severity] || 'border-l-border'}`}
                 >
                   <div className="mb-1.5 flex items-center gap-2">
                     <Icon className="h-3.5 w-3.5 shrink-0" />
                     <span className="text-xs font-medium text-muted-foreground">{categoryLabel(issue.category)}</span>
-                    <span className="text-[11px] text-muted-foreground/50">L{issue.lineNumber}</span>
+                    <span className="text-2xs text-muted-foreground/50">L{issue.lineNumber}</span>
                   </div>
                   <p className="font-mono text-xs leading-relaxed">{issue.matchedText}</p>
                   {issue.solutions.length > 0 && (
@@ -188,7 +188,7 @@ export default function LogAnalysis() {
                 <Separator />
                 <div>
                   <p className="mb-1 text-xs font-medium text-muted-foreground">{t('tools.analysis.stackTrace')}</p>
-                  <pre className="max-h-40 overflow-auto rounded-lg bg-background p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
+                  <pre className="max-h-40 overflow-auto rounded-lg bg-background p-3 font-mono text-2xs leading-relaxed text-muted-foreground">
                     {result.stackTrace}
                   </pre>
                 </div>

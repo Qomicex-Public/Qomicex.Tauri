@@ -496,7 +496,7 @@ function OverlaySidebarButton({ pluginId, item, overlay }: { pluginId: string; i
         content={item.label}
         side="right"
         delay={150}
-        className="rounded-full border-border/60 bg-popover px-3 py-1 text-[13px] font-medium text-popover-foreground shadow-xl shadow-black/20"
+        className="rounded-full border-border/60 bg-popover px-3 py-1 text-sm font-medium text-popover-foreground shadow-xl shadow-black/20"
       >
         <button
           onClick={handleClick}

@@ -263,7 +263,7 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
                 />
               </div>
               {active.currentFile && (
-                <p className="truncate font-mono text-[11px] text-muted-foreground">
+                <p className="truncate font-mono text-2xs text-muted-foreground">
                   {active.currentFile}
                 </p>
               )}
@@ -273,7 +273,7 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
             {tasks.length > 1 && (
               <ul className="flex flex-col gap-1 rounded-md border border-border/50 bg-muted/30 p-2">
                 {tasks.map((item) => (
-                  <li key={item.taskId} className="flex items-center gap-2 text-[11px]">
+                  <li key={item.taskId} className="flex items-center gap-2 text-2xs">
                     <span className="truncate font-mono text-muted-foreground">
                       {item.providerId}
                     </span>
@@ -320,7 +320,7 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
             {(active.warnings?.length ?? 0) > 0 && (
               <ul className="flex flex-col gap-1 rounded-md border border-border/50 bg-muted/30 p-2">
                 {active.warnings?.map((w) => (
-                  <li key={w} className="text-[11px] text-muted-foreground">
+                  <li key={w} className="text-2xs text-muted-foreground">
                     {w}
                   </li>
                 ))}
@@ -353,7 +353,7 @@ export function SyncRunDialog({ open, providerIds, includeSaves, onClose }: Prop
                     >
                       <div className="min-w-0">
                         <p className="truncate font-mono text-xs">{c.unit}</p>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-2xs text-muted-foreground">
                           {c.kind === 'saves'
                             ? t('settings.sync.run.kindSaves')
                             : t('settings.sync.run.kindConfig')}

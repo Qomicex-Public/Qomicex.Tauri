@@ -70,7 +70,7 @@ export default function UpdateCompleteDialog({ open, notice, error, onClose }: P
     const failedVersion = (error.version || '').replace(/^v+/, '')
     return (
       <Dialog open={open} onClose={onClose} closeOnBackdrop closeOnEsc>
-        <DialogHeader onClose={onClose} className="min-h-[3.8125rem]">
+        <DialogHeader onClose={onClose} className="min-h-16">
           <DialogTitle className="flex min-w-0 items-center gap-2">
             <CircleAlert className="h-4 w-4 shrink-0 text-destructive" />
             <span className="min-w-0 leading-snug [overflow-wrap:anywhere]">
@@ -94,16 +94,16 @@ export default function UpdateCompleteDialog({ open, notice, error, onClose }: P
               : t('dialogs.updateComplete.failed.hint')}
           </p>
           <div className="break-words rounded-lg border bg-background/50 p-2">
-            <p className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <p className="mb-1 text-3xs uppercase tracking-wider text-muted-foreground">
               {t('dialogs.updateComplete.failed.detail')}
             </p>
             {/* message 是 updater 落的 OS 报错原文，不进翻译，只作诊断展示 */}
-            <p className="font-mono text-[11px] leading-relaxed text-muted-foreground">
+            <p className="font-mono text-2xs leading-relaxed text-muted-foreground">
               {error.message}
             </p>
           </div>
         </DialogBody>
-        <DialogFooter className="min-h-[4.0625rem] flex-wrap gap-2">
+        <DialogFooter className="min-h-16 flex-wrap gap-2">
           <Button size="sm" onClick={onClose}>
             {t('dialogs.updateComplete.dismiss')}
           </Button>
@@ -123,7 +123,7 @@ export default function UpdateCompleteDialog({ open, notice, error, onClose }: P
 
   return (
     <Dialog open={open} onClose={onClose} closeOnBackdrop closeOnEsc>
-      <DialogHeader onClose={onClose} className="min-h-[3.8125rem]">
+      <DialogHeader onClose={onClose} className="min-h-16">
         <DialogTitle className="flex min-w-0 items-center gap-2">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-primary" />
           <span className="min-w-0 leading-snug [overflow-wrap:anywhere]">
@@ -144,7 +144,7 @@ export default function UpdateCompleteDialog({ open, notice, error, onClose }: P
             </span>
           )}
           <span className="min-w-0 break-words font-medium text-foreground">{version}</span>
-          <span className="shrink-0 rounded-full border bg-muted px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+          <span className="shrink-0 rounded-full border bg-muted px-1.5 py-0.5 text-3xs font-medium uppercase tracking-wider text-muted-foreground">
             {t(channelKey)}
           </span>
           <button
@@ -174,7 +174,7 @@ export default function UpdateCompleteDialog({ open, notice, error, onClose }: P
           </div>
         )}
       </DialogBody>
-      <DialogFooter className="min-h-[4.0625rem] flex-wrap gap-2">
+      <DialogFooter className="min-h-16 flex-wrap gap-2">
         {/* 「查看完整更新内容」放在 footer（按参考设计）：与「知道了」并列，
             不打断上方滚动区。UpdateDialog 不放这个按钮——它要留给
             「下次再说 / 立即更新」，且上方已有「查看发布页」。 */}

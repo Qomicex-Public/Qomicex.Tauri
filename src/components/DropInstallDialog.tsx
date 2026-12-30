@@ -233,7 +233,7 @@ export default function DropInstallDialog({ group, onClose, preferredInstanceId 
           <span className="text-xs font-medium text-muted-foreground">
             {t('dialogs.dropInstall.filesTitle', { count: group?.files.length ?? 0 })}
           </span>
-          <div className="grid gap-1 max-h-[100px] overflow-y-auto rounded-lg border border-border/60 p-2">
+          <div className="grid gap-1 max-h-24 overflow-y-auto rounded-lg border border-border/60 p-2">
             {(group?.files ?? []).map(f => (
               <div key={f.path} className="flex items-center gap-2 text-xs">
                 <Layers className="h-3 w-3 shrink-0 text-muted-foreground" />
@@ -307,7 +307,7 @@ export default function DropInstallDialog({ group, onClose, preferredInstanceId 
                     className="h-8 pl-8 text-xs"
                   />
                 </div>
-                <div className="grid max-h-[160px] gap-1.5 overflow-y-auto">
+                <div className="grid max-h-40 gap-1.5 overflow-y-auto">
                   {filteredInstances.map(inst => (
                     <button
                       key={inst.id}
@@ -327,7 +327,7 @@ export default function DropInstallDialog({ group, onClose, preferredInstanceId 
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-medium">{inst.name}</div>
-                        <div className="text-[11px] opacity-60">
+                        <div className="text-2xs opacity-60">
                           {inst.gameVersion}{inst.loader ? ` · ${inst.loader}` : ''}{inst.isDefault ? ` · ${t('dialogs.resourceInstall.default')}` : ''}
                         </div>
                       </div>

@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
-import { ArrowLeft, ArrowUp, Ban, Bot, Box, Camera, Check, ChevronDown, Clipboard, Cloud, CopyPlus, Database, Download, Eye, FileOutput, FolderOpen, Gamepad2, ImagePlus, Info, Layers, LayoutList, List, ListChecks, MemoryStick, Monitor, Package, Pen, PenTool, Play, Plus, RotateCcw, RotateCw, Rows3, Save, Search, Server, Settings, ShieldCheck, SlidersHorizontal, SquareTerminal, Star, Sun, Trash2, TriangleAlert, User, Wifi, X, Zap } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Ban, Bot, Box, Camera, Check, ChevronDown, Clipboard, Cloud, CopyPlus, Database, Download, Eye, FileOutput, FolderOpen, Gamepad2, Info, Layers, LayoutList, List, ListChecks, MemoryStick, Monitor, Package, Pen, PenTool, Play, Plus, RotateCcw, RotateCw, Rows3, Save, Search, Server, Settings, ShieldCheck, SlidersHorizontal, SquareTerminal, Star, Sun, Trash2, TriangleAlert, User, Wifi, X, Zap } from 'lucide-react'
 import { ArrowUp as ArrowUpData, RotateCw as RotateCwData, Upload as UploadData } from 'lucide'
 import { MorphActionIcon } from '../components/MorphActionIcon.tsx'
 import { SettingRow, SettingSection } from '../components/settings/SettingRow.tsx'
@@ -49,7 +49,8 @@ import { MicrosoftReauthDialog } from '../components/MicrosoftReauthDialog.tsx'
 import { ApiError } from '../api/client.ts'
 import { AccountSelectDialog } from '../components/AccountSelectDialog.tsx'
 import { NoAccountDialog } from '../components/NoAccountDialog.tsx'
-import { InstanceIcon, ICON_NAMES } from '../components/InstanceIcon.tsx'
+import { InstanceIcon } from '../components/InstanceIcon.tsx'
+import { InstanceIconPicker, readInstanceIconFile } from '../components/InstanceIconPicker.tsx'
 import { useRunningActions } from '../contexts/RunningContext.tsx'
 import { useRunningInstances } from '../stores/runningStore.ts'
 import { PageShell } from '../components/PageShell.tsx'
@@ -251,7 +252,7 @@ function SavesSyncStatus({ instanceId }: { instanceId: string }) {
       >
         <Link
           to="/settings?tab=sync&section=targets"
-          className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
+          className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
         >
           {t('instanceDetail.saves.syncNoProvider')}
         </Link>
@@ -267,7 +268,7 @@ function SavesSyncStatus({ instanceId }: { instanceId: string }) {
       >
         <Link
           to="/settings?tab=sync&section=saves"
-          className="rounded bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
+          className="rounded bg-muted/40 px-1.5 py-0.5 text-2xs text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
         >
           {t('instanceDetail.saves.syncOff')}
         </Link>
@@ -283,14 +284,14 @@ function SavesSyncStatus({ instanceId }: { instanceId: string }) {
       >
         <Link
           to="/settings?tab=sync&section=saves"
-          className="flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary underline decoration-dotted underline-offset-2 transition-colors hover:bg-primary/20"
+          className="flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-2xs text-primary underline decoration-dotted underline-offset-2 transition-colors hover:bg-primary/20"
         >
           <Cloud className="h-3 w-3" />
           {t('instanceDetail.saves.syncOn')}
         </Link>
       </Tooltip>
       {lastSync && (
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-2xs text-muted-foreground">
           {t('instanceDetail.saves.syncLast', {
             time: new Date(lastSync).toLocaleDateString(),
           })}
@@ -1205,7 +1206,7 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
       >
           {/* 单行工具栏：搜索占满剩余宽度，筛选与排序靠右 */}
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <div className="relative min-w-[160px] flex-1">
+            <div className="relative min-w-40 flex-1">
               <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('instanceDetail.mods.search')} className="h-8 pl-8 text-xs" />
             </div>
@@ -1565,7 +1566,7 @@ function ResourcePacksTab({ instanceId, gameDir, gameVersion, loader, refreshKey
       >
           {/* 单行工具栏：搜索占满剩余宽度，筛选与排序靠右（与 ModsTab 同构）。 */}
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <div className="relative min-w-[160px] flex-1">
+            <div className="relative min-w-40 flex-1">
               <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('instanceDetail.resourcepacks.search')} className="h-8 pl-8 text-xs" />
             </div>
@@ -1819,7 +1820,7 @@ function ShadersTab({ instanceId, gameDir, gameVersion, loader, refreshKey, onRe
         }
       >
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <div className="relative min-w-[160px] flex-1">
+            <div className="relative min-w-40 flex-1">
               <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('instanceDetail.shaderpacks.search')} className="h-8 pl-8 text-xs" />
             </div>
@@ -2072,7 +2073,7 @@ function DataPacksTab({ instanceId, gameDir, gameVersion, loader, refreshKey, on
         }
       >
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <div className="relative min-w-[160px] flex-1">
+            <div className="relative min-w-40 flex-1">
               <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('instanceDetail.datapacks.search')} className="h-8 pl-8 text-xs" />
             </div>
@@ -2384,7 +2385,7 @@ function SchematicsTab({ instanceId, gameDir, refreshKey, onRefresh: _onRefresh 
                       <span className="text-border">·</span>
                       <span>{new Date(f.lastModified).toLocaleString()}</span>
                       {f.extension === 'litematic' && (
-                        <span className="rounded border px-1 py-px text-[10px] text-muted-foreground/70">litematic</span>
+                        <span className="rounded border px-1 py-px text-3xs text-muted-foreground/70">litematic</span>
                       )}
                     </div>
                   </div>
@@ -2903,11 +2904,11 @@ function GameListSettingEditor({ name, value, onChange, t }: {
     setDraft('')
   }
   return (
-    <div className="flex max-w-full min-w-[260px] flex-wrap items-center justify-end gap-1">
+    <div className="flex max-w-full min-w-64 flex-wrap items-center justify-end gap-1">
       {items.map((item, i) => (
         <span
           key={`${i}-${item}`}
-          className="inline-flex max-w-[180px] items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-xs"
+          className="inline-flex max-w-44 items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-xs"
         >
           <span className="truncate">{item}</span>
           <Tooltip content={t('instanceDetail.gamesettings.remove')}>
@@ -3129,11 +3130,11 @@ function GameSettingsTab({ gameSettings }: { gameSettings: ReturnType<typeof use
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-sm font-medium truncate">{graphicsBackend ? backendLabel : s.name}</span>
-                      {saving.has(s.name) && <span className="shrink-0 text-[10px] text-muted-foreground">...</span>}
+                      {saving.has(s.name) && <span className="shrink-0 text-3xs text-muted-foreground">...</span>}
                     </div>
                     <p className="text-xs text-muted-foreground truncate">{s.description}</p>
                   </div>
-                  <div className={cn('shrink-0 min-w-0', s.valueKind === 'List' || isJsonArrayValue(s.currentValue) ? 'max-w-[60%]' : 'max-w-40')}>
+                  <div className={cn('shrink-0 min-w-0', s.valueKind === 'List' || isJsonArrayValue(s.currentValue) ? 'max-w-value' : 'max-w-40')}>
                     {s.valueKind === 'Boolean' && (
                       <Checkbox
                         checked={s.currentValue === 'true'}
@@ -3144,7 +3145,7 @@ function GameSettingsTab({ gameSettings }: { gameSettings: ReturnType<typeof use
                       <button
                         onClick={() => setListeningKey(s.name)}
                         className={cn(
-                          'h-7 rounded-md border px-2.5 text-xs font-medium transition-colors min-w-[60px]',
+                          'h-7 rounded-md border px-2.5 text-xs font-medium transition-colors min-w-16',
                           listeningKey === s.name
                             ? 'border-primary bg-primary/10 text-primary animate-pulse'
                             : 'border-input bg-background hover:bg-accent hover:text-accent-foreground'
@@ -3445,7 +3446,6 @@ export default function InstanceDetailPage() {
   const memPlanSeqRef = useRef(0)
   /** 待提交的字段补丁：防抖期间连续修改多个字段也会合并，但每个字段仍是独立键。 */
   const pendingPatchRef = useRef<InstancePatch>({})
-  const iconFileRef = useRef<HTMLInputElement>(null)
   /** 图标选择序号：解码完成时序号已变说明用户改选了别的图标，旧结果必须丢弃。 */
   const iconPickSeqRef = useRef(0)
 
@@ -3843,30 +3843,16 @@ export default function InstanceDetailPage() {
     if (patch) queuePatch(patch)
   }, [queuePatch])
 
-  /** 自定义图标：先缩到 128px PNG 再上传，避免把原图（可能几 MB）塞进 instances.json。 */
   const handleIconFile = useCallback(async (file: File | undefined) => {
     if (!file) return
-    if (file.size > 2 * 1024 * 1024) {
-      notify(t('instanceDetail.settingsTab.iconTooLarge'), 'error')
-      return
-    }
     const seq = ++iconPickSeqRef.current
     try {
-      const bitmap = await createImageBitmap(file)
-      // 等比中心裁剪成正方形：直接拉伸会把矩形图标压变形。
-      const side = Math.min(bitmap.width, bitmap.height)
-      const canvas = document.createElement('canvas')
-      canvas.width = 128
-      canvas.height = 128
-      const ctx = canvas.getContext('2d')
-      if (!ctx) throw new Error('canvas 2d context unavailable')
-      ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 128, 128)
-      bitmap.close()
+      const iconData = await readInstanceIconFile(file)
       if (seq !== iconPickSeqRef.current) return
-      update('iconData', canvas.toDataURL('image/png'))
+      update('iconData', iconData)
       update('icon', null)
     } catch (e) {
-      notify(e instanceof Error ? e.message : String(e), 'error')
+      notify(e instanceof Error && e.message === 'ICON_TOO_LARGE' ? t('instanceDetail.settingsTab.iconTooLarge') : e instanceof Error ? e.message : String(e), 'error')
     }
   }, [notify, t, update])
 
@@ -3959,7 +3945,7 @@ export default function InstanceDetailPage() {
             </Button>
             <Popover
               align="end"
-              contentClassName="min-w-[200px]"
+              contentClassName="min-w-48"
               trigger={
                 <button
                   type="button"
@@ -4138,7 +4124,7 @@ export default function InstanceDetailPage() {
                     value={selectedAccountUuid ?? ''}
                     onChange={(v) => setSelectedAccountUuid(v || null)}
                     placeholder={t('instanceDetail.overview.defaultAccount')}
-                    className="min-w-[120px]"
+                    className="min-w-32"
                   >
                     <SelectOption value="">{t('instanceDetail.overview.defaultAccount')}</SelectOption>
                     {accounts.map((a) => (
@@ -4203,61 +4189,14 @@ export default function InstanceDetailPage() {
               <SettingSection title={t('instanceDetail.settingsTab.instanceName')} icon={<Settings className="h-4 w-4" />} action={<ResetButton fields={['name', 'icon', 'javaPath']} />}>
                 <SettingRow label={t('instanceDetail.settingsTab.instanceName')} control={<Input value={form.name} onChange={(e) => update('name', e.target.value)} />} />
                 <SettingRow label={t('instanceDetail.settingsTab.instanceIcon')} control={
-                  <div>
-                    <div className="grid grid-cols-8 gap-2">
-                      <Tooltip content={t('instanceDetail.settingsTab.defaultIcon')}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            iconPickSeqRef.current += 1
-                            update('icon', null)
-                          }}
-                          className={cn(
-                            'flex items-center justify-center rounded-lg border p-1 transition-colors hover:border-muted-foreground/30',
-                            form.icon == null ? 'border-primary bg-primary/10' : 'border-transparent'
-                          )}
-                        >
-                          <InstanceIcon icon={null} iconData={form.iconData} loader={form.loader} className="h-8 w-8" />
-                        </button>
-                      </Tooltip>
-                      {ICON_NAMES.map((name) => (
-                        <button
-                          key={name}
-                          type="button"
-                          onClick={() => {
-                            iconPickSeqRef.current += 1
-                            update('icon', name)
-                          }}
-                          className={cn(
-                            'flex items-center justify-center rounded-lg border p-1 transition-colors hover:border-muted-foreground/30',
-                            form.icon === name ? 'border-primary bg-primary/10' : 'border-transparent'
-                          )}
-                        >
-                          <InstanceIcon icon={name} className="h-8 w-8" />
-                        </button>
-                      ))}
-                      <Tooltip content={t('instanceDetail.settingsTab.customIcon')}>
-                        <button
-                          type="button"
-                          onClick={() => iconFileRef.current?.click()}
-                          className="flex items-center justify-center rounded-lg border border-dashed border-border p-1 text-muted-foreground transition-colors hover:border-muted-foreground/30 hover:text-foreground"
-                        >
-                          <ImagePlus className="h-8 w-8 p-1" />
-                        </button>
-                      </Tooltip>
-                    </div>
-                    <input
-                      ref={iconFileRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0]
-                        e.target.value = ''
-                        void handleIconFile(file)
-                      }}
-                    />
-                  </div>
+                  <InstanceIconPicker
+                    icon={form.icon}
+                    iconData={form.iconData}
+                    loader={form.loader}
+                    onChange={({ icon }) => update('icon', icon)}
+                    onFile={handleIconFile}
+                    pickSeqRef={iconPickSeqRef}
+                  />
                 } />
                 <SettingRow label={t('instanceDetail.settingsTab.gameVersion')} control={<Input value={form.gameVersion} disabled className="text-muted-foreground" />} />
                 <SettingRow label={t('instanceDetail.settingsTab.javaRuntime')} control={
@@ -4339,7 +4278,7 @@ export default function InstanceDetailPage() {
                           <div className="rounded-l-full bg-primary/30 transition-all" style={{ width: `${usedPct}%` }} />
                           <div className="bg-primary transition-all" style={{ width: `${gamePct}%` }} />
                         </div>
-                        <div className="flex justify-between text-[11px] text-muted-foreground">
+                        <div className="flex justify-between text-2xs text-muted-foreground">
                           <span>{t('instanceDetail.settingsTab.totalMem', { size: (totalMb / 1024).toFixed(1) })}</span>
                           <span>{t('instanceDetail.settingsTab.usedMem', { size: (usedMb / 1024).toFixed(1) })}</span>
                           <span>{t('instanceDetail.settingsTab.gameAlloc', { size: (gameMb / 1024).toFixed(1) })}</span>

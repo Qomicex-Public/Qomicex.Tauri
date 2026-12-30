@@ -250,7 +250,7 @@ export default function LogTab() {
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium truncate">{entry.name}</span>
                         {entry.isCurrentSession && (
-                          <Badge variant="default" className="shrink-0 h-5 px-1.5 text-[10px]">{t('tools.logs.currentSession')}</Badge>
+                          <Badge variant="default" className="shrink-0 h-5 px-1.5 text-3xs">{t('tools.logs.currentSession')}</Badge>
                         )}
                       </div>
                       <p className="mt-0.5 text-xs text-muted-foreground">
@@ -304,7 +304,7 @@ export default function LogTab() {
                   <MorphIcon icon={previewExpanded ? ChevronDownData : ChevronRightData} className="h-3 w-3 shrink-0 text-muted-foreground" spring="snappy" reducedMotion="user" />
                   <span className="truncate">{preview.path.split(/[/\\]/).pop()}</span>
                   {preview.truncated && (
-                    <Badge variant="secondary" className="shrink-0 h-4 px-1.5 text-[9px]">{t('tools.logs.truncated')}</Badge>
+                    <Badge variant="secondary" className="shrink-0 h-4 px-1.5 text-3xs">{t('tools.logs.truncated')}</Badge>
                   )}
                 </button>
                 <div className="flex items-center gap-1.5">

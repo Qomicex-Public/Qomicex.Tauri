@@ -51,7 +51,7 @@ const TILE =
   'relative z-10 flex h-12 w-12 items-center justify-center rounded-2xl anim-tap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(max-height:560px)]:h-8 [@media(max-height:560px)]:w-11'
 
 /** tooltip 用主题 popover 配色，只把圆角改成全圆角 */
-const TOOLTIP_CLASS = 'rounded-full border-border/60 bg-popover px-3 py-1 text-[13px] font-medium text-popover-foreground shadow-xl shadow-black/20'
+const TOOLTIP_CLASS = 'rounded-full border-border/60 bg-popover px-3 py-1 text-sm font-medium text-popover-foreground shadow-xl shadow-black/20'
 
 /** 插件菜单项按设置里的侧边栏样式渲染对应形态。 */
 export function NavItem({
@@ -259,7 +259,7 @@ function CapsuleSidebar() {
   return (
     <nav
       ref={navRef}
-      className="relative z-20 my-3 ml-3 flex w-[4.25rem] shrink-0 flex-col items-center rounded-[2rem] bg-card py-3 text-card-foreground shadow-2xl shadow-black/30 transition-colors duration-300 anim-transition glass-surface capsule-sidebar [@media(max-height:560px)]:my-1 [@media(max-height:560px)]:ml-1 [@media(max-height:560px)]:py-1"
+      className="relative z-20 my-3 ml-3 flex w-capsule shrink-0 flex-col items-center rounded-full bg-card py-3 text-card-foreground shadow-2xl shadow-black/30 transition-colors duration-300 anim-transition glass-surface capsule-sidebar [@media(max-height:560px)]:my-1 [@media(max-height:560px)]:ml-1 [@media(max-height:560px)]:py-1"
     >
       {!compact && (
         <div className="flex h-12 w-12 items-center justify-center">

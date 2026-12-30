@@ -75,7 +75,7 @@ export function AccountSelectDialog({ open, onClose, onSelect }: Props) {
                     <div className="truncate text-sm font-medium">{acc.name}</div>
                     <div className="flex items-center gap-1">
                       {acc.loginMethod === 'Microsoft' ? <Star className="h-2 w-2 text-muted-foreground" /> : <User className="h-2 w-2 text-muted-foreground" />}
-                      <span className="text-[10px] text-muted-foreground">{acc.loginMethod}</span>
+                      <span className="text-3xs text-muted-foreground">{acc.loginMethod}</span>
                     </div>
                   </div>
                   {isSelected && (

@@ -373,7 +373,7 @@ function MinimizedBar() {
   if (overlays.length === 0) return null
 
   return createPortal(
-    <div className="fixed bottom-4 right-4 z-[9999] flex items-center gap-2 bg-card/95 backdrop-blur border border-border/50 rounded-lg shadow-lg px-3 py-2">
+    <div className="fixed bottom-4 right-4 z-tooltip flex items-center gap-2 bg-card/95 backdrop-blur border border-border/50 rounded-lg shadow-lg px-3 py-2">
       <span className="text-xs text-muted-foreground">最小化 {overlays.length}</span>
       {overlays.map(o => (
         <span key={o.id} className="flex items-center gap-1">

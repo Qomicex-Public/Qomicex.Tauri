@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import gsap from 'gsap'
 
@@ -36,7 +36,8 @@ import type { ScannedVersion, RemoteVersionInfo, CreateInstanceRequest, LoaderVe
 import { getSettings, saveSettings as apiSaveSettings, loadSettings as apiLoadSettings, onSettingsChange, openFolder, ensureDir } from '../api/settings.ts'
 import { getSystemInfo } from '../api/system.ts'
 import { hasPublicStorageAccess, requestPublicStorageAccess } from '../api/storage.ts'
-import { InstanceIcon } from '../components/InstanceIcon.tsx'
+import { InstanceIcon, getDefaultIcon } from '../components/InstanceIcon.tsx'
+import { InstanceIconPicker, readInstanceIconFile } from '../components/InstanceIconPicker.tsx'
 import { MicrosoftReauthDialog } from '../components/MicrosoftReauthDialog.tsx'
 import { ApiError } from '../api/client.ts'
 import { deleteAccount } from '../api/account.ts'
@@ -49,7 +50,7 @@ import { useHideOnScroll } from '../hooks/useHideOnScroll.ts'
 import { ContentTransition } from '../components/ContentTransition.tsx'
 import { useFavoritesStore } from '../stores/favoritesStore.ts'
 import { scheduleFavoriteInstall } from '../stores/pendingFavoriteInstallStore.ts'
-import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
+import { useAnimatedList, useExpandAnimation } from '../hooks/useGsapAnimations.ts'
 import ImportDialog from '../components/ImportDialog.tsx'
 import { cacheInvalidate } from '../lib/simple-cache.ts'
 import { loadInstances, useInstancesStore } from '../stores/instancesStore.ts'
@@ -117,6 +118,8 @@ function mergeFixedDirs(dirs: ManagedDir[], presets: FixedDirPreset[]): ManagedD
   })
   return changed ? next : dirs
 }
+
+const LOADER_NAMES = ['Forge', 'Fabric', 'NeoForge', 'Quilt', 'LegacyFabric', 'LiteLoader', 'Cleanroom', 'Babric']
 
 const LOADER_COLORS: Record<string, string> = {
   Forge: 'text-orange-500 bg-orange-500/10 border-orange-500/25',
@@ -239,6 +242,19 @@ function truncateMiddle(text: string, maxLen: number): string {
 
 type PageStep = 'list' | 'select-version' | 'configure'
 
+function RemoteFilterDetails({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
+  const ref = useExpandAnimation(!collapsed)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.inert = collapsed
+    if (collapsed && document.activeElement instanceof HTMLElement && el.contains(document.activeElement)) {
+      document.activeElement.blur()
+    }
+  }, [collapsed, ref])
+  return <div ref={ref} data-testid="version-filter-details">{children}</div>
+}
+
 export default function Instances() {
   const navigate = useNavigate()
   const { t, lang } = useI18n()
@@ -329,6 +345,7 @@ export default function Instances() {
   const dirPopoverRef = useRef<HTMLDivElement>(null)
   const selectVersionRef = useRef<HTMLDivElement>(null)
   const configureRef = useRef<HTMLDivElement>(null)
+  const iconPickSeqRef = useRef(0)
   const [editingPath, setEditingPath] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
 
@@ -376,7 +393,7 @@ export default function Instances() {
   }, [backedInstances, currentDir])
   const [manageGroupsOpen, setManageGroupsOpen] = useState(false)
   const [assignGroupVersion, setAssignGroupVersion] = useState<ScannedVersion | null>(null)
-  const [form, setForm] = useState({ name: '', gameVersion: '', loader: '', loaderVersion: '' })
+  const [form, setForm] = useState({ name: '', gameVersion: '', loader: '', loaderVersion: '', icon: null as string | null, iconData: null as string | null })
   const [selectedAddons, setSelectedAddons] = useState<string[]>([])
   const [loaderVersions, setLoaderVersions] = useState<LoaderVersionInfo[]>([])
   const [loadingVersions, setLoadingVersions] = useState(false)
@@ -750,7 +767,8 @@ export default function Instances() {
   }
 
   function gotoNewInstance() {
-    setForm({ name: '', gameVersion: '', loader: '', loaderVersion: '' })
+    iconPickSeqRef.current += 1
+    setForm({ name: '', gameVersion: '', loader: '', loaderVersion: '', icon: null, iconData: null })
     setSelectedAddons([])
     setLoaderVersions([])
     setVersionSearch('')
@@ -762,7 +780,8 @@ export default function Instances() {
   }
 
   function selectRemoteVersion(v: RemoteVersionInfo) {
-    setForm({ name: v.id, gameVersion: v.id, loader: '', loaderVersion: '' })
+    iconPickSeqRef.current += 1
+    setForm({ name: v.id, gameVersion: v.id, loader: '', loaderVersion: '', icon: null, iconData: null })
     setStep('configure')
   }
 
@@ -792,7 +811,6 @@ export default function Instances() {
 
     setCreating(true)
     try {
-      const isAprilFools = remoteVersions.some((v) => v.id === form.gameVersion && v.type === 'april_fools')
       const data: CreateInstanceRequest = {
         name: form.name.trim(),
         gameVersion: form.gameVersion,
@@ -800,7 +818,8 @@ export default function Instances() {
         loaderVersion: resolvedVersion || undefined,
         gameDir: currentDir,
         maxMemory: 4096,
-        icon: isAprilFools ? 'TNT' : undefined,
+        icon: form.icon ?? (form.iconData ? null : getDefaultIcon(form.loader, remoteVersions.find((v) => v.id === form.gameVersion)?.type)),
+        iconData: form.iconData,
       }
       const instance = await createInstance(data)
 
@@ -1116,31 +1135,15 @@ export default function Instances() {
   const remoteGridAnimRef = useAnimatedList<HTMLDivElement>([sortedRemote.length, remoteViewMode], { y: 12, scale: 0.95 })
   const remoteListAnimRef = useAnimatedList<HTMLDivElement>([sortedRemote.length, remoteViewMode], { y: 12, scale: 0.95 })
 
-  /** 「下载新版本」视图的筛选卡片：随内嵌列表滚动收起/展开（滚动的是列表容器，不是页面） */
+  /** 「下载新版本」只收起筛选详情，工具行常驻；列表 flex 自动补回空间。 */
   const [remoteScroller, setRemoteScroller] = useState<HTMLElement | null>(null)
   useEffect(() => {
     if (step !== 'select-version') { setRemoteScroller(null); return }
     setRemoteScroller((remoteViewMode === 'grid' ? remoteGridAnimRef.current : remoteListAnimRef.current) ?? null)
   }, [step, remoteViewMode, sortedRemote.length])
-  const { hidden: headerHidden, ref: headerRef } = useHideOnScroll<HTMLDivElement>(remoteScroller)
-
-  /** 收起时容器连同控件一起失效：pointer-events 只挡指针，键盘/读屏还要靠 inert */
-  const filterCardEl = useRef<HTMLDivElement | null>(null)
-  const bindFilterCard = useCallback((node: HTMLDivElement | null) => {
-    headerRef(node)
-    filterCardEl.current = node
-  }, [headerRef])
-  useEffect(() => {
-    const el = filterCardEl.current
-    if (!el) return
-    if (!headerHidden) {
-      el.inert = false
-      return
-    }
-    const active = document.activeElement
-    if (active instanceof HTMLElement && el.contains(active)) active.blur()
-    el.inert = true
-  }, [headerHidden])
+  const { hidden: scrollCollapsed, show: showFilters } = useHideOnScroll(remoteScroller)
+  const [filtersManuallyCollapsed, setFiltersManuallyCollapsed] = useState(false)
+  const filtersCollapsed = filtersManuallyCollapsed || scrollCollapsed
 
   // 步骤切换动画
   useEffect(() => {
@@ -1168,46 +1171,51 @@ export default function Instances() {
 
   if (step === 'select-version') {
     return (
-      <PageShell className="page-scroll space-y-6 scroll-fade-mask">
+      <PageShell className="page-scroll gap-6 overflow-hidden scroll-fade-mask">
         <PageHeader
           title={t('instances.downloadTitle')}
           onBack={() => setStep('list')}
         />
         <ComplianceNotice />
-        <div ref={bindFilterCard} data-testid="version-filter-card" className={cn(
-          'shrink-0 overflow-hidden transition-[max-height,opacity] duration-200 anim-transition',
-          headerHidden ? 'pointer-events-none -mb-6 max-h-0 opacity-0' : 'max-h-[400px] opacity-100',
-        )}>
-        <div ref={selectVersionRef} className="glass-surface rounded-xl border border-border/60 bg-card p-4 space-y-4">
-          <div className="space-y-2">
-            <p className="text-xs font-medium uppercase tracking-[0.2em] text-muted-foreground/70">{t('instances.categoryLabel')}</p>
-            <Tabs tabs={REMOTE_VERSION_CATEGORIES.map(c => ({ id: c.key, label: t(`instances.category.${c.key}`) }))} activeTab={remoteCategory} onChange={setRemoteCategory} />
-          </div>
-
+        <div ref={selectVersionRef} data-testid="version-filter-card" className="glass-surface shrink-0 rounded-xl border border-border/60 bg-card p-4">
           <div className="flex items-center gap-3 [@media(max-width:560px)]:flex-wrap">
-            <div className="relative min-w-0 flex-1 [@media(max-width:560px)]:min-w-[160px]">
+            <div className="relative min-w-0 flex-1 [@media(max-width:560px)]:min-w-40">
               <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input placeholder={t('instances.searchPlaceholder')} value={versionSearch} onChange={(e) => setVersionSearch(e.target.value)} className="pl-9" />
             </div>
-
-            <div className="w-[180px] shrink-0 [@media(max-width:560px)]:flex-1 [@media(max-width:560px)]:min-w-[120px]">
+            <div className="w-44 shrink-0 [@media(max-width:560px)]:flex-1 [@media(max-width:560px)]:min-w-32">
               <Select value={remoteSort} onChange={setRemoteSort}>
                 {REMOTE_SORT_OPTIONS.map((item) => (
                   <SelectOption key={item.key} value={item.key}>{t(`instances.sort.${item.key}`)}</SelectOption>
                 ))}
               </Select>
             </div>
-
-            <button onClick={() => changeRemoteViewMode(remoteViewMode === 'grid' ? 'list' : 'grid')} className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-card text-muted-foreground hover:bg-accent hover:text-foreground transition-colors', remoteViewMode === 'grid' ? 'border-primary/30 text-primary' : 'border-input')}>
-              <MorphIcon icon={remoteViewMode === 'grid' ? GripData : ListData} className="h-3.5 w-3.5" spring="snappy" reducedMotion="user" />
-            </button>
+            <Tooltip content={remoteViewMode === 'grid' ? t('instances.listView') : t('instances.gridView')}>
+              <button aria-label={remoteViewMode === 'grid' ? t('instances.listView') : t('instances.gridView')} onClick={() => changeRemoteViewMode(remoteViewMode === 'grid' ? 'list' : 'grid')} className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-card text-muted-foreground hover:bg-accent hover:text-foreground transition-colors', remoteViewMode === 'grid' ? 'border-primary/30 text-primary' : 'border-input')}>
+                <MorphIcon icon={remoteViewMode === 'grid' ? GripData : ListData} className="h-3.5 w-3.5" spring="snappy" reducedMotion="user" />
+              </button>
+            </Tooltip>
+            <Tooltip content={t(filtersCollapsed ? 'resource.expandFilters' : 'resource.collapseFilters')}>
+              <Button variant="outline" size="icon" className="h-9 w-9 shrink-0" aria-label={t(filtersCollapsed ? 'resource.expandFilters' : 'resource.collapseFilters')} aria-expanded={!filtersCollapsed} onClick={() => {
+                if (filtersCollapsed) { setFiltersManuallyCollapsed(false); showFilters() }
+                else setFiltersManuallyCollapsed(true)
+              }}>
+                <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', filtersCollapsed && 'rotate-180')} />
+              </Button>
+            </Tooltip>
           </div>
-
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>{t('instances.remoteCount', { count: remoteVersions.length })}</span>
-            <span>{t('instances.filteredCount', { count: sortedRemote.length })}</span>
-          </div>
-        </div>
+          <RemoteFilterDetails collapsed={filtersCollapsed}>
+            <div className="flow-root pt-4">
+              <div className="space-y-2">
+                <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground/70">{t('instances.categoryLabel')}</p>
+                <Tabs tabs={REMOTE_VERSION_CATEGORIES.map(c => ({ id: c.key, label: t(`instances.category.${c.key}`) }))} activeTab={remoteCategory} onChange={setRemoteCategory} />
+              </div>
+              <div className="mt-4 flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t('instances.remoteCount', { count: remoteVersions.length })}</span>
+                <span>{t('instances.filteredCount', { count: sortedRemote.length })}</span>
+              </div>
+            </div>
+          </RemoteFilterDetails>
         </div>
 
         {remoteError && (
@@ -1229,31 +1237,31 @@ export default function Instances() {
             <p className="mt-1 text-xs text-muted-foreground/70">{t('instances.noRemoteMatchHint')}</p>
           </div>
         ) : remoteViewMode === 'grid' ? (
-          <div ref={remoteGridAnimRef} data-testid="version-list-scroll" className="grid max-h-[520px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div ref={remoteGridAnimRef} data-testid="version-list-scroll" className="grid min-h-0 flex-1 auto-rows-min grid-cols-2 content-start gap-2 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {sortedRemote.map((v) => (
               <button key={v.id} data-key={v.id} onClick={() => selectRemoteVersion(v)} className="group glass-surface flex flex-col gap-1.5 rounded-lg border bg-card p-3 text-left anim-row hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5">
                 <div className="flex items-center gap-1.5">
-                  <Box className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <InstanceIcon icon={null} versionType={v.type} className="h-4 w-4 shrink-0 rounded-sm" />
                   <span className="truncate text-sm font-medium">{v.id}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium', v.type === 'release' ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' : v.type === 'snapshot' ? 'border-amber-500/30 bg-amber-500/10 text-amber-400' : v.type === 'april_fools' ? 'border-pink-500/30 bg-pink-500/10 text-pink-400' : 'border-muted-foreground/20 bg-muted text-muted-foreground')}>{t(TYPE_LABEL[v.type] ?? v.type)}</span>
+                  <span className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs font-medium', v.type === 'release' ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' : v.type === 'snapshot' ? 'border-amber-500/30 bg-amber-500/10 text-amber-400' : v.type === 'april_fools' ? 'border-pink-500/30 bg-pink-500/10 text-pink-400' : 'border-muted-foreground/20 bg-muted text-muted-foreground')}>{t(TYPE_LABEL[v.type] ?? v.type)}</span>
                 </div>
-                <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground/60"><Calendar className="h-2.5 w-2.5 shrink-0" />{formatDate(v.releaseTime)}</span>
+                <span className="inline-flex items-center gap-1 text-3xs text-muted-foreground/60"><Calendar className="h-2.5 w-2.5 shrink-0" />{formatDate(v.releaseTime)}</span>
               </button>
             ))}
           </div>
         ) : (
-          <div ref={remoteListAnimRef} data-testid="version-list-scroll" className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
+          <div ref={remoteListAnimRef} data-testid="version-list-scroll" className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
             {sortedRemote.map((v) => (
               <div key={v.id} data-key={v.id} role="button" tabIndex={0} onClick={() => selectRemoteVersion(v)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectRemoteVersion(v) } }} className="group glass-surface flex w-full cursor-pointer items-center justify-between gap-4 rounded-xl border bg-card p-4 text-left anim-row hover:border-primary/30 hover:shadow-sm">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex items-center gap-2">
-                      <Box className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      <InstanceIcon icon={null} versionType={v.type} className="h-4 w-4 shrink-0 rounded-sm" />
                       <span className="text-sm font-medium text-foreground">{v.id}</span>
                     </div>
-                    <span className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium', v.type === 'release' ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' : v.type === 'snapshot' ? 'border-amber-500/30 bg-amber-500/10 text-amber-400' : v.type === 'april_fools' ? 'border-pink-500/30 bg-pink-500/10 text-pink-400' : 'border-muted-foreground/20 bg-muted text-muted-foreground')}>{t(TYPE_LABEL[v.type] ?? v.type)}</span>
+                    <span className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-medium', v.type === 'release' ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' : v.type === 'snapshot' ? 'border-amber-500/30 bg-amber-500/10 text-amber-400' : v.type === 'april_fools' ? 'border-pink-500/30 bg-pink-500/10 text-pink-400' : 'border-muted-foreground/20 bg-muted text-muted-foreground')}>{t(TYPE_LABEL[v.type] ?? v.type)}</span>
                   </div>
                   <div className="mt-1 inline-flex items-center gap-1 text-xs text-muted-foreground/70">
                     <Calendar className="h-2.5 w-2.5 shrink-0" />
@@ -1287,12 +1295,35 @@ export default function Instances() {
               </div>
             </div>
             <div className="space-y-2">
+              <Label>{t('instanceDetail.settingsTab.instanceIcon')}</Label>
+              <InstanceIconPicker
+                icon={form.icon}
+                iconData={form.iconData}
+                loader={form.loader}
+                versionType={selectedVer?.type}
+                onChange={({ icon }) => setForm((p) => ({ ...p, icon }))}
+                onFile={async (file) => {
+                  if (!file) return
+                  const seq = ++iconPickSeqRef.current
+                  try {
+                    const iconData = await readInstanceIconFile(file)
+                    if (seq !== iconPickSeqRef.current) return
+                    setForm((p) => ({ ...p, icon: null, iconData }))
+                  } catch (e) {
+                    if (seq !== iconPickSeqRef.current) return
+                    notify(e instanceof Error && e.message === 'ICON_TOO_LARGE' ? t('instanceDetail.settingsTab.iconTooLarge') : e instanceof Error ? e.message : String(e), 'error')
+                  }
+                }}
+                pickSeqRef={iconPickSeqRef}
+              />
+            </div>
+            <div className="space-y-2">
               <Label>{t('instances.gameVersion')}</Label>
               <div className="flex h-9 items-center gap-2 rounded-md border bg-muted/30 px-3 text-sm text-muted-foreground">
-                <Box className="h-3.5 w-3.5 shrink-0" />
+                <InstanceIcon icon={null} versionType={selectedVer?.type} className="h-4 w-4 shrink-0 rounded-sm" />
                 <span className="font-medium text-foreground">{form.gameVersion}</span>
                 {selectedVer && (
-                  <span className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium', selectedVer.type === 'release' ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' : selectedVer.type === 'snapshot' ? 'border-amber-500/30 bg-amber-500/10 text-amber-400' : selectedVer.type === 'april_fools' ? 'border-pink-500/30 bg-pink-500/10 text-pink-400' : 'border-muted-foreground/20 bg-muted text-muted-foreground')}>{t(TYPE_LABEL[selectedVer.type] || selectedVer.type)}</span>
+                  <span className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs font-medium', selectedVer.type === 'release' ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' : selectedVer.type === 'snapshot' ? 'border-amber-500/30 bg-amber-500/10 text-amber-400' : selectedVer.type === 'april_fools' ? 'border-pink-500/30 bg-pink-500/10 text-pink-400' : 'border-muted-foreground/20 bg-muted text-muted-foreground')}>{t(TYPE_LABEL[selectedVer.type] || selectedVer.type)}</span>
                 )}
               </div>
             </div>
@@ -1304,15 +1335,10 @@ export default function Instances() {
                   onChange={(v) => { setForm((p) => ({ ...p, loader: v, loaderVersion: '' })); setSelectedAddons([]) }}
                   placeholder={t('instances.loaderPlaceholder')}
                 >
-                  <SelectOption value="">{t('instances.noneVanilla')}</SelectOption>
-                  <SelectOption value="Forge">Forge</SelectOption>
-                  <SelectOption value="Fabric">Fabric</SelectOption>
-                  <SelectOption value="NeoForge">NeoForge</SelectOption>
-                  <SelectOption value="Quilt">Quilt</SelectOption>
-                  <SelectOption value="LegacyFabric">LegacyFabric</SelectOption>
-                  <SelectOption value="LiteLoader">LiteLoader</SelectOption>
-                  <SelectOption value="Cleanroom">Cleanroom</SelectOption>
-                  <SelectOption value="Babric">Babric</SelectOption>
+                  <SelectOption value="" icon={<InstanceIcon icon={null} versionType={selectedVer?.type} className="h-5 w-5 shrink-0 rounded-sm" />}>{t('instances.noneVanilla')}</SelectOption>
+                  {LOADER_NAMES.map((loader) => (
+                    <SelectOption key={loader} value={loader} icon={<InstanceIcon icon={null} loader={loader} className="h-5 w-5 shrink-0 rounded-sm" />}>{loader}</SelectOption>
+                  ))}
                 </Select>
                 {form.loader ? (
                   <Select
@@ -1340,7 +1366,7 @@ export default function Instances() {
               </div>
               {form.loader && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium', LOADER_COLORS[form.loader] || '')}>{form.loader}</span>
+                  <span className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-medium', LOADER_COLORS[form.loader] || '')}>{form.loader}</span>
                   <span>{form.loaderVersion || t('instances.latestVersion', { version: loaderVersions.length > 0 ? loaderVersions[0].version : '...' })}</span>
                 </div>
               )}
@@ -1363,9 +1389,9 @@ export default function Instances() {
                   ))}
                 </Select>
                 {!form.loader ? (
-                  <p className="text-[11px] text-muted-foreground">{t('instances.favoriteFolder.requiresLoader')}</p>
+                  <p className="text-2xs text-muted-foreground">{t('instances.favoriteFolder.requiresLoader')}</p>
                 ) : favoriteFolderId ? (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     {t('instances.favoriteFolder.scheduled', { name: favFolders.find((f) => f.id === favoriteFolderId)?.name ?? '' })}
                   </p>
                 ) : null}
@@ -1410,7 +1436,7 @@ export default function Instances() {
                           <div className="flex items-center gap-1.5">
                             <span className="text-sm font-medium">{addon.label}</span>
                             {addon.recommended && (
-                              <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">{t('instances.recommended')}</span>
+                              <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-3xs font-medium text-emerald-400">{t('instances.recommended')}</span>
                             )}
                           </div>
                           <p className="mt-0.5 text-xs text-muted-foreground/70">{addon.description}</p>
@@ -1590,7 +1616,7 @@ export default function Instances() {
 
 
 
-      <Dialog open={dirManager} onClose={() => setDirManager(false)} className="w-[600px]">
+      <Dialog open={dirManager} onClose={() => setDirManager(false)} className="max-w-2xl">
         <DialogHeader onClose={() => setDirManager(false)}>
           <DialogTitle>{t('instances.dirManagerTitle')}</DialogTitle>
         </DialogHeader>
@@ -1694,7 +1720,7 @@ export default function Instances() {
         </DialogFooter>
       </Dialog>
 
-      <Dialog open={!!settingsVersion} onClose={handleCloseSettings} className="w-[560px]">
+      <Dialog open={!!settingsVersion} onClose={handleCloseSettings} className="max-w-xl">
         <DialogHeader onClose={handleCloseSettings}>
           <DialogTitle>{settingsVersion?.name || t('instances.instanceSettings')}</DialogTitle>
         </DialogHeader>
@@ -1729,7 +1755,7 @@ export default function Instances() {
                     <Label className="text-xs text-muted-foreground">{t('instances.loader')}</Label>
                     <div className="mt-1 flex flex-wrap gap-1.5">
                       {settingsVersion.loaders.map((l) => (
-                        <span key={l.type} className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${LOADER_COLORS[l.type] || 'text-muted-foreground bg-muted border-border'}`}>{l.type} {l.version}</span>
+                        <span key={l.type} className={`inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-medium ${LOADER_COLORS[l.type] || 'text-muted-foreground bg-muted border-border'}`}>{l.type} {l.version}</span>
                       ))}
                     </div>
                   </div>
@@ -1783,7 +1809,7 @@ export default function Instances() {
               )}
             >
               <Folder className="h-3.5 w-3.5 text-muted-foreground" />
-              <span className="max-w-[140px] truncate">
+              <span className="max-w-36 truncate">
                 {currentDir
                   ? (() => {
                       const fixed = managedDirs.find((d) => d.fixed && pathKey(d.path) === pathKey(currentDir))
@@ -1822,7 +1848,7 @@ export default function Instances() {
           </div>
           {scanning && <span className="text-xs text-muted-foreground animate-pulse">{t('instances.scanning')}</span>}
         </div>
-        <div className="relative min-w-0 max-w-sm flex-1 [@media(max-width:560px)]:min-w-[160px]">
+        <div className="relative min-w-0 max-w-sm flex-1 [@media(max-width:560px)]:min-w-40">
           <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input placeholder={t('instances.searchPlaceholder')} value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
         </div>
@@ -1957,19 +1983,19 @@ export default function Instances() {
                 <div className="mt-1 flex flex-wrap justify-center gap-1">
                   {getLoadersForVersion(v).length > 0 ? (
                     getLoadersForVersion(v).map((l) => (
-                      <span key={l.type} className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium', LOADER_COLORS[l.type] || 'text-muted-foreground bg-muted border-border')}>{l.type}</span>
+                      <span key={l.type} className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs font-medium', LOADER_COLORS[l.type] || 'text-muted-foreground bg-muted border-border')}>{l.type}</span>
                     ))
                   ) : (
-                    <span className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium', LOADER_COLORS.Vanilla)}>Vanilla</span>
+                    <span className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs font-medium', LOADER_COLORS.Vanilla)}>Vanilla</span>
                   )}
                 </div>
-                <div className="mt-2 flex items-center gap-1 text-[11px] text-muted-foreground/70">
-                  <span className={cn('inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium', v.state === 'Available' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400')}>
+                <div className="mt-2 flex items-center gap-1 text-2xs text-muted-foreground/70">
+                  <span className={cn('inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-3xs font-medium', v.state === 'Available' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400')}>
                     {v.state === 'Available' ? <Check className="h-2.5 w-2.5" /> : <TriangleAlert className="h-2.5 w-2.5" />}
                     {v.state === 'Available' ? t('instances.available') : t('instances.unavailable')}
                   </span>
                 </div>
-                <div className={cn('absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/60 backdrop-blur-sm transition-opacity', touchMode ? (revealed ? 'opacity-100' : 'pointer-events-none opacity-0') : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100')} onClick={(e) => e.stopPropagation()}>
+                <div className={cn('absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-background/70 backdrop-blur-sm transition-opacity', touchMode ? (revealed ? 'opacity-100' : 'pointer-events-none opacity-0') : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100')} onClick={(e) => e.stopPropagation()}>
                     <Tooltip content={t('instances.launch')}>
                     <Button className="h-10 w-10 rounded-full bg-primary text-primary-foreground shadow-lg shadow-primary/30 hover:bg-primary/90" onClick={(e) => { e.stopPropagation(); handleLaunch(v) }}>
                       <Play className="h-5 w-5" />
@@ -1977,20 +2003,20 @@ export default function Instances() {
                   </Tooltip>
                   <div className="flex items-center gap-1">
                     <Tooltip content={t('instances.settings')}>
-                      <Button size="icon" variant="ghost" className="h-8 w-8 text-white/70 hover:bg-white/15 hover:text-white" onClick={(e) => { e.stopPropagation(); openVersionSettings(v) }}><Settings className="h-3.5 w-3.5" /></Button>
+                      <Button size="icon" variant="ghost" className="h-8 w-8 text-foreground/70 hover:bg-accent hover:text-foreground" onClick={(e) => { e.stopPropagation(); openVersionSettings(v) }}><Settings className="h-3.5 w-3.5" /></Button>
                     </Tooltip>
                     <Tooltip content={t('instances.groups')}>
-                      <Button size="icon" variant="ghost" className="h-8 w-8 text-white/70 hover:bg-white/15 hover:text-white" onClick={(e) => { e.stopPropagation(); setAssignGroupVersion(v) }}><Layers className="h-3.5 w-3.5" /></Button>
+                      <Button size="icon" variant="ghost" className="h-8 w-8 text-foreground/70 hover:bg-accent hover:text-foreground" onClick={(e) => { e.stopPropagation(); setAssignGroupVersion(v) }}><Layers className="h-3.5 w-3.5" /></Button>
                     </Tooltip>
                     {(() => { const inst = getInstanceForVersion(v); return (
                       <Tooltip content={inst && defaultInstanceId === inst.id ? t('instances.unpin') : t('instances.pinToHome')}>
-                        <Button size="icon" variant="ghost" className="h-8 w-8 text-white/70 hover:bg-white/15 hover:text-white" onClick={(e) => { e.stopPropagation(); handleToggleDefault(v) }}>
+                        <Button size="icon" variant="ghost" className="h-8 w-8 text-foreground/70 hover:bg-accent hover:text-foreground" onClick={(e) => { e.stopPropagation(); handleToggleDefault(v) }}>
                           <Star className={cn('h-3.5 w-3.5', inst && defaultInstanceId === inst.id && 'text-yellow-400')} />
                         </Button>
                       </Tooltip>
                     )})()}
                     <Tooltip content={t('instances.openFolder')}>
-                      <Button size="icon" variant="ghost" className="h-8 w-8 text-white/70 hover:bg-white/15 hover:text-white" onClick={(e) => { e.stopPropagation(); openFolder(`${currentDir.replace(/[/\\]+$/, '').replace(/\\/g, '/')}/versions/${matchKeyOf(v)}`).catch(() => {}) }}><FolderOpen className="h-3.5 w-3.5" /></Button>
+                      <Button size="icon" variant="ghost" className="h-8 w-8 text-foreground/70 hover:bg-accent hover:text-foreground" onClick={(e) => { e.stopPropagation(); openFolder(`${currentDir.replace(/[/\\]+$/, '').replace(/\\/g, '/')}/versions/${matchKeyOf(v)}`).catch(() => {}) }}><FolderOpen className="h-3.5 w-3.5" /></Button>
                     </Tooltip>
                   </div>
                   </div>
@@ -2013,12 +2039,12 @@ export default function Instances() {
                     <h3 className="truncate text-sm font-medium">{matchKeyOf(v)}</h3>
                     {getLoadersForVersion(v).length > 0 ? (
                       getLoadersForVersion(v).map((l) => (
-                        <span key={l.type} className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium shrink-0', LOADER_COLORS[l.type] || 'text-muted-foreground bg-muted border-border')}>{l.type}</span>
+                        <span key={l.type} className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs font-medium shrink-0', LOADER_COLORS[l.type] || 'text-muted-foreground bg-muted border-border')}>{l.type}</span>
                       ))
                     ) : (
-                      <span className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium shrink-0', LOADER_COLORS.Vanilla)}>Vanilla</span>
+                      <span className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs font-medium shrink-0', LOADER_COLORS.Vanilla)}>Vanilla</span>
                     )}
-                    <span className={cn('inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium', v.state === 'Available' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400')}>
+                    <span className={cn('inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-3xs font-medium', v.state === 'Available' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400')}>
                       {v.state === 'Available' ? <Check className="h-2.5 w-2.5" /> : <TriangleAlert className="h-2.5 w-2.5" />}
                     {v.state === 'Available' ? t('instances.available') : t('instances.unavailable')}
                     </span>
@@ -2301,7 +2327,7 @@ function ManageGroupsDialog({ open, groups, colors, groupCounts, onClose, onCrea
         {/* 已有分组：标题带数量，高度自适应，超出仅列表内部滚动 */}
         <div className="flex min-h-0 flex-col gap-2">
           <div className="flex items-center justify-between px-0.5">
-            <p className="text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground/70">
+            <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground/70">
               {t('instances.existingGroups')}
             </p>
             {groups.length > 0 && (
@@ -2313,10 +2339,10 @@ function ManageGroupsDialog({ open, groups, colors, groupCounts, onClose, onCrea
             <div className="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-6 text-center">
               <FolderPlus className="h-4 w-4 text-muted-foreground/40" />
               <p className="text-xs text-muted-foreground">{t('instances.noGroups')}</p>
-              <p className="text-[11px] leading-relaxed text-muted-foreground/60">{t('instances.noGroupsHint')}</p>
+              <p className="text-2xs leading-relaxed text-muted-foreground/60">{t('instances.noGroupsHint')}</p>
             </div>
           ) : (
-            <ul className="scroll-fade-mask max-h-[min(38vh,300px)] space-y-1 overflow-y-auto pr-1">
+            <ul className="scroll-fade-mask max-h-menu-sm space-y-1 overflow-y-auto pr-1">
               {groups.map((g) => {
                 const count = groupCounts?.[g.id] ?? 0
                 const editing = editingId === g.id
@@ -2373,11 +2399,11 @@ function ManageGroupsDialog({ open, groups, colors, groupCounts, onClose, onCrea
                           pending && 'border-destructive/30 bg-destructive/5',
                         )}
                       >
-                        <span className="h-3 w-3 shrink-0 rounded-full ring-1 ring-inset ring-black/10" style={{ backgroundColor: g.color }} />
+                        <span className="h-3 w-3 shrink-0 rounded-full ring-1 ring-inset ring-border/60" style={{ backgroundColor: g.color }} />
                         <span className="min-w-0 flex-1 truncate text-sm font-medium">{g.name}</span>
                         {count > 0 && (
                           <Tooltip content={t('instances.groupInstanceCount', { count })}>
-                            <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">{count}</span>
+                            <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-2xs tabular-nums text-muted-foreground">{count}</span>
                           </Tooltip>
                         )}
                         {pending ? (

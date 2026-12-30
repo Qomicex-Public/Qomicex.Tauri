@@ -197,13 +197,13 @@ export default function ModpackUpdateDialog({ open, onClose, instanceId, instanc
                       {(v.changesGameVersion || v.changesLoader) && (
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
                           {v.changesGameVersion && (
-                            <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
+                            <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-3xs font-medium text-destructive">
                               <AlertTriangle className="h-3 w-3" />
                               {t('dialogs.modpackUpdate.gameVersionChanged')}
                             </span>
                           )}
                           {v.changesLoader && (
-                            <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
+                            <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-3xs font-medium text-destructive">
                               <AlertTriangle className="h-3 w-3" />
                               {t('dialogs.modpackUpdate.loaderChanged')}
                             </span>
@@ -241,7 +241,7 @@ export default function ModpackUpdateDialog({ open, onClose, instanceId, instanc
                     ].map(([, label, count, cls]) => (
                       <div key={String(label)} className="rounded-md border p-2">
                         <div className={cn('text-lg font-semibold', String(cls))}>{String(count)}</div>
-                        <div className="text-[11px] leading-tight text-muted-foreground">{String(label)}</div>
+                        <div className="text-2xs leading-tight text-muted-foreground">{String(label)}</div>
                       </div>
                     ))}
                   </div>
@@ -270,7 +270,7 @@ export default function ModpackUpdateDialog({ open, onClose, instanceId, instanc
                     {showModified && (
                       <div className="max-h-40 overflow-y-auto border-t px-2 py-1">
                         {preview.locallyModified.map((e) => (
-                          <div key={e.path} className="truncate py-0.5 font-mono text-[11px] text-muted-foreground">{e.path}</div>
+                          <div key={e.path} className="truncate py-0.5 font-mono text-2xs text-muted-foreground">{e.path}</div>
                         ))}
                       </div>
                     )}
@@ -290,7 +290,7 @@ export default function ModpackUpdateDialog({ open, onClose, instanceId, instanc
                     {showRemoved && (
                       <div className="max-h-40 overflow-y-auto border-t px-2 py-1">
                         {preview.removed.map((e) => (
-                          <div key={e.path} className="truncate py-0.5 font-mono text-[11px] text-muted-foreground">{e.path}</div>
+                          <div key={e.path} className="truncate py-0.5 font-mono text-2xs text-muted-foreground">{e.path}</div>
                         ))}
                       </div>
                     )}

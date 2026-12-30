@@ -493,7 +493,7 @@ function dialogWidthClass(width: DialogNode['width']): string {
     case 'Xl':
       return 'max-w-4xl'
     case 'Full':
-      return 'max-w-[calc(100vw-2rem)]'
+      return 'max-w-viewport'
     default:
       return 'max-w-lg'
   }
@@ -513,7 +513,7 @@ function renderDialog(node: DialogNode, ctx: RenderContext): ReactNode {
       </DialogHeader>
       <DialogBody
         style={{ ...effectStyle(node.effects), ...animationStyle(node.animations) }}
-        className={cn('max-h-[calc(100vh-7rem)] overflow-auto', animationClass(node.animations))}
+        className={cn('max-h-widget overflow-auto', animationClass(node.animations))}
       >
         {renderNodes(content, ctx, `dialog-${node.name}-`)}
       </DialogBody>
@@ -960,7 +960,7 @@ function TextBoxControl({ node, ctx, root = false }: { node: TextBoxNode; ctx: R
             setValue(e.target.value)
             ctx.onAction(node.onChange)
           }}
-          className={cn(className, 'min-h-[72px] resize-y')}
+          className={cn(className, 'min-h-20 resize-y')}
         />
       ) : (
         <input
@@ -1134,7 +1134,7 @@ function FilePickerControl({ node, ctx, root = false }: { node: FilePickerNode; 
       <Button type="button" variant="outline" size="sm" onClick={() => void pick()}>
         {interpolate(node.text, ctx.scope, ctx.bindingOptions)}
       </Button>
-      <span className="truncate font-mono text-[11px] text-muted-foreground">{value}</span>
+      <span className="truncate font-mono text-2xs text-muted-foreground">{value}</span>
     </div>
   )
 }

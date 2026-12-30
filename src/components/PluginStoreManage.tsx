@@ -208,7 +208,7 @@ export default function PluginStoreManage() {
           <span className="text-sm text-muted-foreground">
             {t('settings.plugins.installedCount', { count: plugins.length })}
             {Object.keys(updates).length > 0 && (
-              <span className="ml-2 rounded bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+              <span className="ml-2 rounded bg-primary/15 px-1.5 py-0.5 text-2xs font-medium text-primary">
                 {t('settings.plugins.store.updatesAvailable', { count: Object.keys(updates).length })}
               </span>
             )}
@@ -249,7 +249,7 @@ export default function PluginStoreManage() {
           </div>
         }>
         {plugins.length === 0 ? (
-          <div className="flex min-h-[200px] items-center justify-center">
+          <div className="flex min-h-48 items-center justify-center">
             <p className="text-muted-foreground">{t('settings.plugins.noneInstalled')}</p>
           </div>
         ) : (
@@ -259,7 +259,7 @@ export default function PluginStoreManage() {
               return (
                 <div key={p.manifest.id} data-key={p.manifest.id} className="relative">
                   {updateTo && (
-                    <span className="absolute -right-1.5 -top-1.5 z-10 rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground shadow">
+                    <span className="absolute -right-1.5 -top-1.5 z-10 rounded bg-primary px-1.5 py-0.5 text-3xs font-medium text-primary-foreground shadow">
                       v{updateTo.latestVersion}
                     </span>
                   )}
