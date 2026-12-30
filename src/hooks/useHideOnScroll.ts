@@ -3,10 +3,9 @@
 
 import { useCallback, useEffect, useState } from 'react'
 
-export interface HideOnScrollResult<T extends HTMLElement> {
+export interface HideOnScrollResult {
   hidden: boolean
-  /** 回调 ref：目标块随步骤切换挂载/卸载时重新绑定，不必依赖 effect 首次运行时的 ref 快照 */
-  ref: (node: T | null) => void
+  show: () => void
 }
 
 /**
@@ -16,16 +15,15 @@ export interface HideOnScrollResult<T extends HTMLElement> {
  * 用 rAF 节流，滚动事件里不做布局读取。滚动元素由调用方显式给出（本视图真正滚动的是内嵌列表，
  * 不是页面容器）。
  */
-export function useHideOnScroll<T extends HTMLElement = HTMLDivElement>(
+export function useHideOnScroll(
   scroller: HTMLElement | null,
   { hideAfter = 24, showAfter = 8, topSafe = 48 }: { hideAfter?: number; showAfter?: number; topSafe?: number } = {},
-): HideOnScrollResult<T> {
-  const [el, setEl] = useState<T | null>(null)
+): HideOnScrollResult {
   const [hidden, setHidden] = useState(false)
-  const ref = useCallback((node: T | null) => setEl(node), [])
+  const show = useCallback(() => setHidden(false), [])
 
   useEffect(() => {
-    if (!el || !scroller) return
+    if (!scroller) return
 
     let raf = 0
     let lastTop = scroller.scrollTop
@@ -74,7 +72,7 @@ export function useHideOnScroll<T extends HTMLElement = HTMLDivElement>(
       scroller.removeEventListener('scroll', onScroll)
       if (raf) cancelAnimationFrame(raf)
     }
-  }, [el, scroller, hideAfter, showAfter, topSafe])
+  }, [scroller, hideAfter, showAfter, topSafe])
 
-  return { hidden, ref }
+  return { hidden, show }
 }

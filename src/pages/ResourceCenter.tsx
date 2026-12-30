@@ -34,7 +34,7 @@ import { Popover } from '../components/ui'
 import { Tooltip } from '../components/ui'
 import { useMessageBox } from '../components/ui'
 import { Skeleton } from '../components/ui'
-import { useAnimatedList } from '../hooks/useGsapAnimations.ts'
+import { useAnimatedList, useExpandAnimation } from '../hooks/useGsapAnimations.ts'
 import { useDelayedFlag } from '../hooks/useDelayedFlag.ts'
 import { ContentTransition } from '../components/ContentTransition.tsx'
 import { useFavoritesStore, useFavoriteKeys, useFolderMap, favoriteKey } from '../stores/favoritesStore.ts'
@@ -464,7 +464,7 @@ function ResourceCard({
             {item.categories.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {item.categories.slice(0, 6).map((tag) => (
-                  <Badge key={tag} variant="outline" className="rounded-full px-2.5 py-0.5 text-[11px] font-medium">{translateCategory(tag, item.source, lang)}</Badge>
+                  <Badge key={tag} variant="outline" className="rounded-full px-2.5 py-0.5 text-2xs font-medium">{translateCategory(tag, item.source, lang)}</Badge>
                 ))}
               </div>
             )}
@@ -474,18 +474,18 @@ function ResourceCard({
                 {(folderNames ?? []).map((name) => (
                   <span
                     key={name}
-                    className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                    className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground"
                   >
                     <Folder className="h-3 w-3" />
                     {name}
                   </span>
                 ))}
                 {(itemTags ?? []).map((tag) => (
-                  <Badge key={tag} variant="secondary" className="rounded-full px-2 py-0.5 text-[11px] font-medium">{tag}</Badge>
+                  <Badge key={tag} variant="secondary" className="rounded-full px-2 py-0.5 text-2xs font-medium">{tag}</Badge>
                 ))}
                 {note && (
                   <Tooltip content={note}>
-                    <span className="max-w-full truncate rounded-md bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground">
+                    <span className="max-w-full truncate rounded-md bg-muted/60 px-2 py-0.5 text-2xs text-muted-foreground">
                       {t('resource.favorites.note.label')}：{note}
                     </span>
                   </Tooltip>
@@ -505,7 +505,7 @@ function ResourceCard({
               鼠标移到该处仍由卡片承载 :hover，徽章照常退场。 */}
           <Badge
             variant="secondary"
-            className="pointer-events-none mb-2 shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 transition-opacity duration-150 delay-[120ms] sm:absolute sm:left-1/2 sm:top-1/2 sm:mb-0 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:group-hover:opacity-0 sm:group-hover:delay-0 sm:group-focus-within:opacity-0 sm:group-focus-within:delay-0 touch:static touch:mb-2 touch:translate-x-0 touch:translate-y-0 touch:opacity-100"
+            className="pointer-events-none mb-2 shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 transition-opacity duration-150 delay-100 sm:absolute sm:left-1/2 sm:top-1/2 sm:mb-0 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:group-hover:opacity-0 sm:group-hover:delay-0 sm:group-focus-within:opacity-0 sm:group-focus-within:delay-0 touch:static touch:mb-2 touch:translate-x-0 touch:translate-y-0 touch:opacity-100"
           >
             {t(`resource.categories.${cardCategory}`)}
           </Badge>
@@ -515,7 +515,7 @@ function ResourceCard({
               变成带文字的「更换版本」，因为此时它不再是安装，而是替换现有版本。
               默认隐藏、hover 卡片时从右侧滑入；键盘可达由 group-focus-within 兜底
               （Tab 到任一按钮即整行显形，避免键盘用户聚焦到「看不见的按钮」）。 */}
-          <div className="flex flex-row items-center gap-2 transition-[opacity,transform] duration-150 sm:translate-x-3 sm:opacity-0 sm:group-hover:translate-x-0 sm:group-hover:opacity-100 sm:group-hover:delay-[120ms] sm:group-focus-within:translate-x-0 sm:group-focus-within:opacity-100 sm:group-focus-within:delay-[120ms] touch:translate-x-0 touch:opacity-100">
+          <div className="flex flex-row items-center gap-2 transition-[opacity,transform] duration-150 sm:translate-x-3 sm:opacity-0 sm:group-hover:translate-x-0 sm:group-hover:opacity-100 sm:group-hover:delay-100 sm:group-focus-within:translate-x-0 sm:group-focus-within:opacity-100 sm:group-focus-within:delay-100 touch:translate-x-0 touch:opacity-100">
             <Tooltip content={installed ? t('resource.changeVersion') : t('resource.install')}>
               <Button
                 variant="outline"
@@ -735,6 +735,16 @@ export default function ResourceCenter() {
   useEffect(() => {
     try { localStorage.setItem(FILTERS_COLLAPSED_KEY, String(filtersCollapsed)) } catch { /* 隐私模式禁用 localStorage，仅不持久化 */ }
   }, [filtersCollapsed])
+
+  const filterDetailsRef = useExpandAnimation(!filtersCollapsed)
+  useEffect(() => {
+    const el = filterDetailsRef.current
+    if (!el) return
+    el.inert = filtersCollapsed
+    if (filtersCollapsed && document.activeElement instanceof HTMLElement && el.contains(document.activeElement)) {
+      document.activeElement.blur()
+    }
+  }, [filtersCollapsed, filterDetailsRef])
 
   useEffect(() => { void loadFavorites() }, [loadFavorites])
 
@@ -1508,7 +1518,7 @@ export default function ResourceCenter() {
   // 指定实例标签：筛选区展开时跟在加载器后面（按入口顺序），收起时移到顶部工具行，
   // 保证「这批资源会装到哪里」在任何状态下都可见。
   const instanceChip = instanceId ? (
-    <span className="inline-flex h-9 max-w-[240px] items-center gap-1.5 rounded-md border border-primary/30 bg-primary/5 px-2.5 text-xs font-medium text-foreground">
+    <span className="inline-flex h-9 max-w-60 items-center gap-1.5 rounded-md border border-primary/30 bg-primary/5 px-2.5 text-xs font-medium text-foreground">
       <Box className="h-3.5 w-3.5 shrink-0 text-primary" />
       <span className="min-w-0 truncate">{instanceName || instanceId}</span>
       <button
@@ -1578,7 +1588,7 @@ export default function ResourceCenter() {
               <Popover
                 open={favFolderMenuOpen}
                 onOpenChange={setFavFolderMenuOpen}
-                className="min-w-[168px] max-w-[220px]"
+                className="min-w-44 max-w-56"
                 trigger={
                   <button
                     type="button"
@@ -1593,14 +1603,14 @@ export default function ResourceCenter() {
                     <span className="min-w-0 flex-1 truncate text-left">
                       {favRailItems.find((r) => r.key === favFolder)?.label ?? t('resource.favorites.folders.all')}
                     </span>
-                    <span className="shrink-0 text-[11px] tabular-nums opacity-60">
+                    <span className="shrink-0 text-2xs tabular-nums opacity-60">
                       {favRailItems.find((r) => r.key === favFolder)?.count ?? 0}
                     </span>
                     <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 transition-transform', favFolderMenuOpen && 'rotate-180')} />
                   </button>
                 }
               >
-                <p className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-[0.15em] text-muted-foreground/60">
+                <p className="px-3 pb-1 pt-2 text-2xs font-medium uppercase tracking-widest text-muted-foreground/60">
                   {t('resource.favorites.folders.railTitle')}
                 </p>
                 <div className="max-h-72 overflow-y-auto">
@@ -1624,7 +1634,7 @@ export default function ResourceCenter() {
                           <Folder className={cn('h-3.5 w-3.5 shrink-0', active ? 'opacity-100' : 'opacity-50')} />
                           <span className="truncate">{row.label}</span>
                         </button>
-                        <span className="shrink-0 text-[11px] tabular-nums opacity-60">{row.count}</span>
+                        <span className="shrink-0 text-2xs tabular-nums opacity-60">{row.count}</span>
                         {isRealFolder && (
                           // 用 opacity 而非 hidden：`display:none` 的元素不可聚焦，
                           // group-focus-within 永远触发不了（死结），纯键盘用户就无法
@@ -1662,14 +1672,14 @@ export default function ResourceCenter() {
                     type="button"
                     onClick={() => { void loadFolders(true) }}
                     title={foldersError}
-                    className="flex w-full items-center gap-1.5 px-3 pt-1 text-left text-[11px] text-destructive hover:underline"
+                    className="flex w-full items-center gap-1.5 px-3 pt-1 text-left text-2xs text-destructive hover:underline"
                   >
                     <RotateCw className="h-3 w-3 shrink-0" />
                     <span className="truncate">{foldersError}</span>
                     <span className="shrink-0">· {t('resource.retry')}</span>
                   </button>
                 ) : foldersLoaded === false && (
-                  <p className="px-3 pt-1 text-[11px] text-muted-foreground/60">{t('resource.favorites.folders.loading')}</p>
+                  <p className="px-3 pt-1 text-2xs text-muted-foreground/60">{t('resource.favorites.folders.loading')}</p>
                 )}
                 <div className="mt-1 border-t border-border/60 pt-1">
                   <button
@@ -1709,7 +1719,7 @@ export default function ResourceCenter() {
                 <Popover
                   open={favExportMenuOpen}
                   onOpenChange={setFavExportMenuOpen}
-                  className="min-w-[232px]"
+                  className="min-w-60"
                   trigger={
                     <Button
                       variant="outline"
@@ -1756,7 +1766,7 @@ export default function ResourceCenter() {
             )}
 
             {/* 搜索框：两模式共用同一位置。收藏模式本地过滤；搜索模式回车或点「搜索」检索。 */}
-            <div className="relative min-w-[200px] flex-1">
+            <div className="relative min-w-48 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               {view === 'favorites' ? (
                 <Input
@@ -1819,17 +1829,15 @@ export default function ResourceCenter() {
             {(filtersCollapsed || view !== 'search') && instanceChip}
           </div>
 
-          {/* 可折叠筛选区：默认收起，只留最顶的搜索行。收起时完全不渲染（而非 CSS
-              隐藏），这样隐藏的控件不会被 Tab 聚焦到。 */}
-          {!filtersCollapsed && (
-            <>
+          {/* 可折叠筛选区：默认收起，只留最顶的搜索行。 */}
+          <div ref={filterDetailsRef} data-testid="resource-filter-details" className="space-y-4">
           <div className="flex flex-wrap items-start gap-4 xl:items-center xl:justify-between">
             <div className="space-y-2">
-              <p className="text-xs font-medium uppercase tracking-[0.2em] text-muted-foreground/70">{t('resource.sourceLabel')}</p>
+              <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground/70">{t('resource.sourceLabel')}</p>
               <Tabs tabs={SOURCES.map(s => ({ id: s.key, label: s.key === 'all' ? t('resource.sources.all') : s.label }))} activeTab={source} onChange={handleSourceChange} />
             </div>
             <div className="space-y-2 xl:ml-auto">
-              <p className="text-xs font-medium uppercase tracking-[0.2em] text-muted-foreground/70">{t('resource.categoryLabel')}</p>
+              <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground/70">{t('resource.categoryLabel')}</p>
               <Tabs tabs={CATEGORIES.map(c => ({ id: c.key, label: t(`resource.categories.${c.key}`), disabled: (isModpackOnlySource(source) && c.key !== 'modpack') || (source !== 'curseforge' && source !== 'all' && c.key === 'save') }))} activeTab={category} onChange={handleCategoryChange} />
             </div>
           </div>
@@ -1840,8 +1848,8 @@ export default function ResourceCenter() {
               视觉上成为一组等价的筛选维度。类别筛选因标签数量多，仍独占下一行。 */}
           <div className="flex flex-wrap items-start gap-4">
             <div className="space-y-1">
-              <p className="text-[11px] font-medium text-muted-foreground">{t('resource.sortLabel')}</p>
-              <Select value={sort} onChange={setSort} className="h-9 min-w-[160px]">
+              <p className="text-2xs font-medium text-muted-foreground">{t('resource.sortLabel')}</p>
+              <Select value={sort} onChange={setSort} className="h-9 min-w-40">
                 {currentSortOptions.map((item) => (
                   <SelectOption key={item.key} value={item.key}>{t(`resource.sort.${item.key}`)}</SelectOption>
                 ))}
@@ -1851,9 +1859,9 @@ export default function ResourceCenter() {
                 后端无法过滤 → 不渲染，避免「选了等于没选」）。 */}
             {gameVersionSupported(source) && (
             <div className="space-y-1">
-              <p className="text-[11px] font-medium text-muted-foreground">{t('resource.gameVersionLabel')}</p>
+              <p className="text-2xs font-medium text-muted-foreground">{t('resource.gameVersionLabel')}</p>
               <div className="flex items-center gap-1">
-                <Combobox value={gameVersion} onChange={setGameVersion} options={GAME_VERSIONS.map((v) => ({ value: v, label: v }))} placeholder={t('resource.allVersions')} emptyText={t('common.noMatch')} className="w-[150px]" />
+                <Combobox value={gameVersion} onChange={setGameVersion} options={GAME_VERSIONS.map((v) => ({ value: v, label: v }))} placeholder={t('resource.allVersions')} emptyText={t('common.noMatch')} className="w-36" />
                 {gameVersion && (
                   <button onClick={clearVersion} className="flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
                     <X className="h-4 w-4" />
@@ -1864,9 +1872,9 @@ export default function ResourceCenter() {
             )}
             {loadersSupported(source, category) && (
               <div className="space-y-1">
-                <p className="text-[11px] font-medium text-muted-foreground">{t('resource.loaderLabel')}</p>
+                <p className="text-2xs font-medium text-muted-foreground">{t('resource.loaderLabel')}</p>
                 <div className="flex items-center gap-1">
-                  <Select value={loader} onChange={(v) => setLoader(v.toLowerCase())} className="h-9 min-w-[120px]" placeholder={t('resource.allLoaders')}>
+                  <Select value={loader} onChange={(v) => setLoader(v.toLowerCase())} className="h-9 min-w-32" placeholder={t('resource.allLoaders')}>
                     {(loaderOptions ?? []).map((l) => (
                       <SelectOption key={l.slug} value={l.slug}>{l.name}</SelectOption>
                     ))}
@@ -1881,13 +1889,13 @@ export default function ResourceCenter() {
             )}
             {instanceChip && (
               <div className="space-y-1">
-                <p className="text-[11px] font-medium text-muted-foreground">{t('resource.instanceLabel')}</p>
+                <p className="text-2xs font-medium text-muted-foreground">{t('resource.instanceLabel')}</p>
                 {instanceChip}
               </div>
             )}
             {tagsSupported(source, category) && (
               <div className="w-full space-y-1">
-                <p className="text-[11px] font-medium text-muted-foreground">
+                <p className="text-2xs font-medium text-muted-foreground">
                   {t('resource.categoryFilterLabel')}
                 </p>
                 <div
@@ -1903,7 +1911,7 @@ export default function ResourceCenter() {
                         type="button"
                         onClick={() => toggleTag(slug)}
                         className={cn(
-                          'rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                          'rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors',
                           active
                             ? 'border-primary/40 bg-primary/10 text-primary'
                             : 'border-border/60 bg-background text-muted-foreground hover:border-primary/30 hover:text-foreground',
@@ -1920,7 +1928,7 @@ export default function ResourceCenter() {
                       <button
                         type="button"
                         onClick={() => setTags([])}
-                        className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-background px-2.5 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                        className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-background px-2.5 py-1 text-2xs font-medium text-muted-foreground hover:text-foreground"
                       >
                         <X className="h-3 w-3" />
                         {t('resource.clearFilter')}
@@ -1930,7 +1938,7 @@ export default function ResourceCenter() {
                       <button
                         type="button"
                         onClick={() => setTagsExpanded((v) => !v)}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                        className="inline-flex items-center gap-1 text-2xs font-medium text-muted-foreground hover:text-foreground"
                       >
                         <ChevronDown className={cn('h-3 w-3 transition-transform', tagsExpanded && 'rotate-180')} />
                         {t(tagsExpanded ? 'resource.collapseTags' : 'resource.expandTags')}
@@ -1943,8 +1951,7 @@ export default function ResourceCenter() {
           </div>
             </>
           )}
-            </>
-          )}
+          </div>
         </div>
       </Card>
 
@@ -1956,7 +1963,7 @@ export default function ResourceCenter() {
           {view === 'favorites' && (favTagOptions.length > 0 || shownItems.length > 0 || favTags.length > 0) && (
             <div className="flex flex-wrap items-center gap-1.5">
               {favTagOptions.length > 0 && (
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <span className="text-2xs font-medium text-muted-foreground">
                   {t('resource.favorites.tags.filterLabel')}
                 </span>
               )}
@@ -1968,7 +1975,7 @@ export default function ResourceCenter() {
                     type="button"
                     onClick={() => toggleFavTag(label)}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                      'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors',
                       active
                         ? 'border-primary/40 bg-primary/10 text-primary'
                         : 'border-border/60 bg-background text-muted-foreground hover:border-primary/30 hover:text-foreground',
@@ -1983,7 +1990,7 @@ export default function ResourceCenter() {
                 <button
                   type="button"
                   onClick={() => setFavTags([])}
-                  className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-background px-2.5 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                  className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-background px-2.5 py-1 text-2xs font-medium text-muted-foreground hover:text-foreground"
                 >
                   <X className="h-3 w-3" />
                   {t('resource.clearFilter')}
@@ -2126,7 +2133,7 @@ export default function ResourceCenter() {
           {view === 'search' && !initialLoading && !isReplacing && !error && items.length > 0 && (
             /* 无限滚动页脚：哨兵常驻（条件渲染会让 IO 目标消失、自动加载断链），
                状态文案叠在它上面。追加失败时只在这里提示 + 重试，不动已加载列表。 */
-            <div ref={setSentinelEl} data-load-more-sentinel className="mt-5 flex min-h-[32px] flex-col items-center justify-center gap-2">
+            <div ref={setSentinelEl} data-load-more-sentinel className="mt-5 flex min-h-8 flex-col items-center justify-center gap-2">
               {loadMoreError ? (
                 <>
                   <p className="text-xs text-destructive">{loadMoreError}</p>

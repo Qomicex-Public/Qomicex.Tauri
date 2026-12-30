@@ -13,13 +13,16 @@ interface PopoverProps {
   onOpenChange?: (open: boolean) => void
   trigger: ReactNode
   children: ReactNode
-  align?: 'start' | 'end'
+  align?: 'start' | 'center' | 'end'
   side?: 'bottom' | 'top'
+  width?: number
+  arrow?: boolean
+  constrainHeight?: boolean
   className?: string
   contentClassName?: string
 }
 
-export function Popover({ open: controlledOpen, onOpenChange, trigger, children, align = 'start', side, className, contentClassName }: PopoverProps) {
+export function Popover({ open: controlledOpen, onOpenChange, trigger, children, align = 'start', side, width, arrow, constrainHeight, className, contentClassName }: PopoverProps) {
   const [internalOpen, setInternalOpen] = useState(false)
   const triggerRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -34,7 +37,11 @@ export function Popover({ open: controlledOpen, onOpenChange, trigger, children,
     onOpenChange?.(v)
   }, [controlledOpen, onOpenChange])
 
-  const floating = useFloatingPosition(triggerRef, { maxHeight: 300, side, align }, isOpen || isClosing)
+  const floating = useFloatingPosition(
+    triggerRef,
+    { maxHeight: constrainHeight ? 420 : 300, side, align, width },
+    isOpen || isClosing,
+  )
 
   // 挂载/卸载编排：open 翻 false → 先播退出动画再卸载（所有关闭路径统一）
   useEffect(() => {
@@ -97,16 +104,30 @@ export function Popover({ open: controlledOpen, onOpenChange, trigger, children,
     <div ref={triggerRef} className={cn('inline-flex', className)}>
       <div onClick={() => setOpen(!isOpen)}>{trigger}</div>
       {(isOpen || isClosing) && createPortal(
-        <div
-          ref={contentRef}
-          style={floating.style}
-          className={cn(
-            'rounded-lg border border-border/50 bg-popover p-1 shadow-xl',
-            contentClassName
+        <div style={floating.style} data-side={floating.resolvedSide}>
+          {arrow && (
+            <span
+              aria-hidden
+              className={cn(
+                'pointer-events-none absolute left-1/2 h-3 w-3 -translate-x-1/2 rotate-45 border border-border/50 bg-popover',
+                floating.resolvedSide === 'top'
+                  ? '-bottom-1.5 border-l-0 border-t-0'
+                  : '-top-1.5 border-b-0 border-r-0',
+              )}
+            />
           )}
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          {children}
+          <div
+            ref={contentRef}
+            style={constrainHeight ? { maxHeight: floating.availableHeight } : undefined}
+            className={cn(
+              'relative rounded-lg border border-border/50 bg-popover p-1 shadow-xl',
+              constrainHeight && 'overflow-y-auto',
+              contentClassName
+            )}
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            {children}
+          </div>
         </div>,
         document.body
       )}

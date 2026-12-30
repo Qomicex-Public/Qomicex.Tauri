@@ -19,6 +19,7 @@ import {
 import { useRunningStore } from '../stores/runningStore.ts'
 import { readMotion } from '../lib/motion.ts'
 import { Button, Switch, Tooltip } from './ui'
+import { SettingRow } from './settings/SettingRow.tsx'
 import { PageShell } from './PageShell.tsx'
 import { CopyActionIcon } from './CopyActionIcon.tsx'
 import { FirstWinter, milestones } from './FirstWinter.tsx'
@@ -37,16 +38,19 @@ export function AnniversarySetting() {
   const enabled = useAnniversary((s) => s.enabled)
   return (
     phase && (
-      <label className="flex items-center justify-between py-3 text-sm">
-        {t('theme')}
-        <Switch
-          checked={enabled}
-          onCheckedChange={(value) => {
-            useAnniversary.setState({ enabled: !!value })
-            savePreference('qmx-1st-off', value ? '0' : '1')
-          }}
-        />
-      </label>
+      <SettingRow
+        label={t('theme')}
+        control={
+          <Switch
+            aria-label={t('theme')}
+            checked={enabled}
+            onCheckedChange={(value) => {
+              useAnniversary.setState({ enabled: !!value })
+              savePreference('qmx-1st-off', value ? '0' : '1')
+            }}
+          />
+        }
+      />
     )
   )
 }

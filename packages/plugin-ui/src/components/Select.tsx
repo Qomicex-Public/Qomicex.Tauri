@@ -7,11 +7,13 @@ import { cn } from '../lib/cn.js'
 import gsap from 'gsap'
 import { readAnimConfig, EASE_IN, EASE_OUT, withGpu } from '../lib/anim.js'
 import { useFloatingPosition } from '../hooks/useFloatingPosition.js'
+import { isAndroidRuntime } from '../lib/platform.js'
 
 interface SelectOptionProps {
   value: string
   children: React.ReactNode
   disabled?: boolean
+  icon?: React.ReactNode
 }
 
 export function SelectOption({ children }: SelectOptionProps) {
@@ -42,8 +44,8 @@ export function Select({ value, onChange, children, className, placeholder, disa
   const closeAnimRef = useRef<gsap.core.Tween | null>(null)
   const floating = useFloatingPosition(triggerRef, { maxHeight: 288 }, open || isClosing)
 
-  const options: { value: string; label: string; disabled: boolean; isDivider: boolean }[] = []
-  let selectedLabel = placeholder || ''
+  const options: { value: string; label: string; disabled: boolean; isDivider: boolean; icon?: React.ReactNode }[] = []
+  let selectedLabel: React.ReactNode = placeholder || ''
 
   function collect(el: React.ReactNode) {
     React.Children.forEach(el, (child) => {
@@ -55,9 +57,9 @@ export function Select({ value, onChange, children, className, placeholder, disa
         options.push({ value: '', label: '', disabled: true, isDivider: true })
       } else if (child.type === SelectOption) {
         const label = React.Children.toArray(p.children as React.ReactNode).join('')
-        options.push({ value: String(p.value), label, disabled: !!p.disabled, isDivider: false })
+        options.push({ value: String(p.value), label, disabled: !!p.disabled, isDivider: false, icon: p.icon as React.ReactNode })
         if (String(p.value) === value && !p.disabled) {
-          selectedLabel = label
+          selectedLabel = <>{p.icon as React.ReactNode}<span className="truncate">{label}</span></>
         }
       }
     })
@@ -138,7 +140,8 @@ export function Select({ value, onChange, children, className, placeholder, disa
 
   function openPopup() {
     setOpen(true)
-    requestAnimationFrame(() => searchRef.current?.focus())
+    // 安卓打开下拉时不自动聚焦搜索框，避免未点击输入框就弹出软键盘。
+    if (!isAndroidRuntime()) requestAnimationFrame(() => searchRef.current?.focus())
   }
 
   const handleSelect = (optValue: string) => {
@@ -162,7 +165,7 @@ export function Select({ value, onChange, children, className, placeholder, disa
           !value && 'text-muted-foreground'
         )}
       >
-        <span className="truncate">{selectedLabel}</span>
+        <span className="flex min-w-0 items-center gap-2 truncate">{selectedLabel}</span>
         <svg className={cn('h-3 w-3 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 9l6 6 6-6"/></svg>
       </button>
 
@@ -203,7 +206,7 @@ export function Select({ value, onChange, children, className, placeholder, disa
                           disabled={opt.disabled}
                           onClick={() => !opt.disabled && handleSelect(opt.value)}
                           className={cn(
-                            'animate-zoom-fade-in flex w-full items-center rounded-md px-3 py-1.5 text-left text-sm transition-colors',
+                            'animate-zoom-fade-in flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors',
                             opt.disabled
                               ? 'cursor-not-allowed text-muted-foreground/50'
                               : opt.value === value
@@ -212,7 +215,8 @@ export function Select({ value, onChange, children, className, placeholder, disa
                           )}
                           style={{ animationDelay: `${Math.min(i * 12, 120)}ms`, animationFillMode: 'both' }}
                         >
-                          {opt.label}
+                          {opt.icon}
+                          <span className="min-w-0 truncate">{opt.label}</span>
                         </button>
                   )
                 )
