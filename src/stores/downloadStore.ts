@@ -56,11 +56,22 @@ function saveTasks() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks))
 }
 
-let completedInBatch = 0
+const roundMembers = new Set<string>()
+const roundCompleted = new Set<string>()
 let summary = { remaining: 0, progress: 0 }
 
 function isActive(task: DownloadTask) {
   return task.status === 'queued' || task.status === 'downloading' || task.status === 'paused'
+}
+
+function taskKey(task: DownloadTask): string {
+  return isInstallCard(task) && task.instanceId ? `install:${task.instanceId}` : `${task.type}:${task.id}`
+}
+
+function moveRoundKey(from: string, to: string) {
+  if (from === to) return
+  if (roundMembers.delete(from)) roundMembers.add(to)
+  if (roundCompleted.delete(from)) roundCompleted.add(to)
 }
 
 function refreshSummary() {
@@ -69,11 +80,16 @@ function refreshSummary() {
   for (const task of tasks) {
     if (!isActive(task)) continue
     remaining++
+    roundMembers.add(taskKey(task))
     if (Number.isFinite(task.progress)) total += Math.max(0, Math.min(100, task.progress))
   }
   // 清理历史卡片不应让进度倒退；只有队列空了才结束本轮。
-  if (!remaining) completedInBatch = 0
-  const progress = remaining ? Math.floor((total + completedInBatch * 100) / (remaining + completedInBatch)) : 0
+  if (!remaining) {
+    roundMembers.clear()
+    roundCompleted.clear()
+  }
+  const completed = roundCompleted.size
+  const progress = remaining ? Math.floor((total + completed * 100) / (remaining + completed)) : 0
   if (remaining !== summary.remaining || progress !== summary.progress) summary = { remaining, progress }
 }
 
@@ -111,9 +127,13 @@ export function addTask(task: DownloadTask) {
   )
   if (index < 0) {
     tasks = [task, ...tasks]
+    if (isActive(task)) roundMembers.add(taskKey(task))
   } else {
     const prev = tasks[index]
-    if (isActive(prev) && task.status === 'completed') completedInBatch++
+    const prevKey = taskKey(prev)
+    const incomingKey = taskKey(task)
+    if (isActive(prev)) roundMembers.add(prevKey)
+    if (isActive(task)) roundMembers.add(incomingKey)
     const merged: DownloadTask = { ...prev, ...task }
     // retry 描述符按卡片语义取：整合包**更新**没有描述符，必须清掉安装卡的旧
     // 描述符，否则更新失败后点重试会按旧描述符重新安装旧版本。
@@ -124,6 +144,16 @@ export function addTask(task: DownloadTask) {
       merged.name = prev.name
       merged.type = prev.type
     }
+    const mergedKey = taskKey(merged)
+    moveRoundKey(prevKey, mergedKey)
+    moveRoundKey(incomingKey, mergedKey)
+    if (roundCompleted.has(mergedKey) && merged.status !== 'completed') {
+      merged.status = 'completed'
+      merged.progress = 100
+      merged.completedAt = prev.completedAt ?? task.completedAt ?? new Date().toISOString()
+      merged.blockedFiles = undefined
+    }
+    if (merged.status === 'completed' && roundMembers.has(mergedKey)) roundCompleted.add(mergedKey)
     tasks = tasks.map((t, i) => (i === index ? merged : t))
   }
   saveTasks()
@@ -131,24 +161,60 @@ export function addTask(task: DownloadTask) {
 }
 
 export function updateTask(id: string, updates: Partial<DownloadTask>) {
-  // 重试会把卡片挂到新建的实例上：若 SSE 已给那个实例自动补过卡，这里必须收编，
-  // 否则同一实例两张卡（自动卡没有 retry，表现为「重试过一次就没有重试按钮」）。
-  // 只收编安装类卡片：batch/file 卡与本实例共存是合法的，不能一并删掉。
-  if (updates.instanceId) {
-    if (!tasks.some((t) => t.id === id)) return
-    const instanceId = updates.instanceId
-    tasks = tasks.filter((t) => t.id === id || t.instanceId !== instanceId || !isInstallCard(t))
+  const prev = tasks.find((t) => t.id === id)
+  if (updates.instanceId && !prev) return
+  let nextUpdates = updates
+  if (prev) {
+    const prevKey = taskKey(prev)
+    if (isActive(prev)) roundMembers.add(prevKey)
+    const newKey = taskKey({ ...prev, ...nextUpdates })
+    // 重试会把卡片挂到新建的实例上：若 SSE 已给那个实例自动补过卡，这里必须收编，
+    // 否则同一实例两张卡（自动卡没有 retry，表现为「重试过一次就没有重试按钮」）。
+    // 只收编安装类卡片：batch/file 卡与本实例共存是合法的，不能一并删掉。
+    if (updates.instanceId) {
+      const instanceId = updates.instanceId
+      const absorbed = tasks.filter((t) => t.id !== id && t.instanceId === instanceId && isInstallCard(t))
+      let absorbedCompleted: DownloadTask | undefined
+      for (const t of absorbed) {
+        const key = taskKey(t)
+        if (isActive(t)) roundMembers.add(key)
+        if (roundCompleted.has(key) && !absorbedCompleted) absorbedCompleted = t
+        moveRoundKey(key, newKey)
+      }
+      tasks = tasks.filter((t) => t.id === id || t.instanceId !== instanceId || !isInstallCard(t))
+      if (absorbedCompleted) {
+        roundCompleted.add(newKey)
+        if (nextUpdates.status !== 'completed') {
+          nextUpdates = {
+            ...nextUpdates,
+            status: 'completed',
+            progress: 100,
+            completedAt: absorbedCompleted.completedAt ?? prev.completedAt ?? new Date().toISOString(),
+            blockedFiles: undefined,
+          }
+        }
+      }
+    }
+    moveRoundKey(prevKey, newKey)
+    if (roundCompleted.has(newKey) && nextUpdates.status !== 'completed') {
+      nextUpdates = {
+        ...nextUpdates,
+        status: 'completed',
+        progress: 100,
+        completedAt: prev.completedAt ?? nextUpdates.completedAt ?? new Date().toISOString(),
+        blockedFiles: undefined,
+      }
+    }
+    const nextTask = { ...prev, ...nextUpdates }
+    if (isActive(nextTask)) roundMembers.add(newKey)
+    if (nextTask.status === 'completed' && roundMembers.has(newKey)) roundCompleted.add(newKey)
   }
-  tasks = tasks.map((t) => {
-    if (t.id !== id) return t
-    if (isActive(t) && updates.status === 'completed') completedInBatch++
-    return { ...t, ...updates }
-  })
+  tasks = tasks.map((t) => (t.id === id ? { ...t, ...nextUpdates } : t))
   // Debounce persistence: progress updates are high-frequency (~3/s from SSE),
   // but structural mutations (add/remove/clear) should persist immediately.
   // `retry` 决定重启后能否重试，必须立即落盘；进度更新仍走防抖。
   if (saveTimer) clearTimeout(saveTimer)
-  if ('retry' in updates) saveTasks()
+  if ('retry' in nextUpdates) saveTasks()
   else saveTimer = setTimeout(saveTasks, SAVE_DEBOUNCE_MS)
   emitChange()
 }
@@ -159,6 +225,8 @@ export function isInstallTask(task: DownloadTask): boolean {
 }
 
 export function removeTask(id: string) {
+  const removed = tasks.find((t) => t.id === id)
+  if (removed && removed.status !== 'completed') roundMembers.delete(taskKey(removed))
   tasks = tasks.filter((t) => t.id !== id)
   saveTasks()
   emitChange()
@@ -166,6 +234,8 @@ export function removeTask(id: string) {
 
 export function clearAllTasks() {
   tasks = []
+  roundMembers.clear()
+  roundCompleted.clear()
   saveTasks()
   emitChange()
 }
