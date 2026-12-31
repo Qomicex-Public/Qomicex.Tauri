@@ -114,6 +114,109 @@ try {
     await page.waitForTimeout(250)
   }
 
+  const sidebarContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const sidebarPage = await sidebarContext.newPage()
+  await sidebarPage.addInitScript(TAURI_MOCK)
+  await routeApiToStub(sidebarPage)
+  await mockJava(sidebarPage)
+  sidebarPage.on('pageerror', (err) => errors.push(err?.stack ?? err?.message ?? String(err)))
+  await sidebarPage.goto(VITE_URL + '/settings', { waitUntil: 'domcontentloaded' })
+  await sidebarPage.waitForSelector('main [data-reveal]', { timeout: 90000 })
+  await sidebarPage.waitForTimeout(900)
+  for (let i = 0; i < 5; i++) {
+    if (!(await sidebarPage.$('div.fixed.inset-0.z-50'))) break
+    await sidebarPage.keyboard.press('Escape')
+    await sidebarPage.waitForTimeout(250)
+  }
+
+  const downloadsLink = sidebarPage.locator('#sidebar-nav a[href="/downloads"]')
+  const runningLink = sidebarPage.locator('nav a[href="/running"]')
+  const ring = downloadsLink.locator('circle[stroke-dashoffset]')
+  const badge = (link) => link.locator('[aria-hidden="true"] .tabular-nums')
+  const badgeCentered = (link, expected) => badge(link).evaluate((el, value) => {
+    const text = el.firstElementChild
+    if (!text || text.textContent !== value) return false
+    const box = el.getBoundingClientRect()
+    const digits = text.getBoundingClientRect()
+    const dx = digits.left + digits.width / 2 - (box.left + box.width / 2)
+    const dy = digits.top + digits.height / 2 - (box.top + box.height / 2)
+    return Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5 &&
+      digits.width > 0 && digits.width <= box.width && digits.height > 0 && digits.height <= box.height &&
+      (!CSS.supports('text-box', 'trim-both cap alphabetic') || getComputedStyle(text).getPropertyValue('text-box-trim') === 'trim-both')
+  }, expected)
+  check('侧栏：空闲不显示进度和角标', !(await ring.count()) && !(await badge(downloadsLink).count()) && !(await badge(runningLink).count()))
+  await sidebarPage.evaluate(async () => {
+    const { addTask } = await import('/src/stores/downloadStore.ts')
+    const { useRunningStore } = await import('/src/stores/runningStore.ts')
+    for (const [id, progress] of [['sidebar-a', 80], ['sidebar-b', 20]]) {
+      addTask({ id, name: id, type: 'batch', status: 'downloading', progress, gameVersion: '', createdAt: new Date().toISOString() })
+      useRunningStore.getState().upsert({ instanceId: id, name: id, startedAt: Date.now(), stage: 'running' })
+    }
+  })
+  check('胶囊：两个任务均值 50%', await ring.getAttribute('stroke-dashoffset') === '50' && await badge(downloadsLink).textContent() === '2')
+  check('胶囊：两个游戏显示静态数字', await badge(runningLink).textContent() === '2' && !(await runningLink.locator('.animate-ping').count()))
+  if (await sidebarPage.locator('.first-intro').count()) {
+    await sidebarPage.keyboard.press('Escape')
+    await sidebarPage.locator('.first-intro').waitFor({ state: 'detached', timeout: 5000 })
+  }
+  await downloadsLink.focus()
+  await sidebarPage.evaluate(async () => {
+    const { updateTask } = await import('/src/stores/downloadStore.ts')
+    const { useRunningStore } = await import('/src/stores/runningStore.ts')
+    updateTask('sidebar-a', { status: 'completed', progress: 100 })
+    useRunningStore.getState().remove('sidebar-a')
+  })
+  check('胶囊：完成一项后保留本轮进度和焦点', await ring.getAttribute('stroke-dashoffset') === '40' &&
+    await badge(downloadsLink).textContent() === '1' && await downloadsLink.evaluate((el) => el === document.activeElement && el.getAttribute('aria-description')?.includes('60%')))
+  check('胶囊：下载和运行角标的个位数居中', await badgeCentered(downloadsLink, '1') && await badgeCentered(runningLink, '1'))
+  const originalViewport = sidebarPage.viewportSize()
+  await sidebarPage.setViewportSize({ width: 900, height: 500 })
+  const setSidebarStyle = (sidebarStyle) => sidebarPage.evaluate(async (style) => {
+    const { getSettings, saveSettings } = await import('/src/api/settings.ts')
+    await saveSettings({ ...getSettings(), sidebarStyle: style, theme: style === 'classic' ? 'light' : 'dark' })
+  }, sidebarStyle)
+  await setSidebarStyle('classic')
+  await sidebarPage.waitForSelector('.classic-sidebar')
+  check('经典收起：切换保留进度与运行数', await ring.getAttribute('stroke-dashoffset') === '40' && await badge(runningLink).textContent() === '1')
+  await sidebarPage.locator('button[aria-controls="sidebar-nav"]').click()
+  check('经典展开：角标保留', await badge(downloadsLink).textContent() === '1' && await badge(runningLink).textContent() === '1')
+  await sidebarPage.evaluate(async () => {
+    const { removeTask } = await import('/src/stores/downloadStore.ts')
+    const { useRunningStore } = await import('/src/stores/runningStore.ts')
+    removeTask('sidebar-a')
+    removeTask('sidebar-b')
+    useRunningStore.getState().remove('sidebar-b')
+  })
+  await ring.waitFor({ state: 'detached' })
+  check('经典：最后一项退出后恢复原图标', !(await badge(downloadsLink).count()) && !(await badge(runningLink).count()))
+  const addRunningGames = (start, end) => sidebarPage.evaluate(async ([from, to]) => {
+    const { useRunningStore } = await import('/src/stores/runningStore.ts')
+    for (let i = from; i < to; i++) {
+      useRunningStore.getState().upsert({ instanceId: `game-${i}`, name: `game-${i}`, startedAt: Date.now(), stage: 'running' })
+    }
+  }, [start, end])
+  await addRunningGames(0, 10)
+  check('经典短屏：两位数居中', await badgeCentered(runningLink, '10'))
+  await addRunningGames(10, 100)
+  check('经典短屏：99+ 居中', await badgeCentered(runningLink, '99+'))
+  check('经典短屏：角标 99+ 完整可见，辅助描述保留真实数量', await badge(runningLink).evaluate((el) => {
+    const link = el.closest('a')
+    const row = link.getBoundingClientRect()
+    const box = el.getBoundingClientRect()
+    return el.textContent === '99+' && link.getAttribute('aria-description')?.includes('100') &&
+      box.width > 0 && box.top >= row.top && box.bottom <= row.bottom && box.left >= row.left && box.right <= row.right
+  }))
+  await sidebarPage.evaluate(async () => {
+    const { useRunningStore } = await import('/src/stores/runningStore.ts')
+    for (let i = 0; i < 100; i++) useRunningStore.getState().remove(`game-${i}`)
+  })
+  await sidebarPage.locator('button[aria-controls="sidebar-nav"]').click()
+  await sidebarPage.setViewportSize(originalViewport)
+  await setSidebarStyle('capsule')
+  await sidebarPage.waitForSelector('.capsule-sidebar')
+  await sidebarContext.close()
+  await page.bringToFront()
+
   // 给上一页的区块打标，用于在页面内区分「新路由的 DOM」。
   await page.evaluate(() => {
     for (const n of document.querySelectorAll('main [data-reveal]')) n.dataset.qmxOld = '1'

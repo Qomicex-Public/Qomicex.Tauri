@@ -97,7 +97,8 @@ Layout
 - **导航项**：11px 左侧高亮条 + 11x11 图标容器
   - 激活态：`bg-primary/10 text-primary`
   - 悬停态：`hover:bg-accent hover:text-foreground`
-- **底部**：运行中（带脉冲绿点）+ 设置入口
+- **下载**：图标外圈显示整批总进度，右上角标显示剩余任务数
+- **底部**：运行中（静态数字角标显示游戏数）+ 设置入口
 - **插件槽位**：`PluginSidebarItems` 动态注入
 
 ### 4.3 页面容器
@@ -442,7 +443,6 @@ const { alert, confirm, prompt, notify } = useMessageBox()
 
 - **旋转图标**：`faRotate` + `animate-spin`
 - **骨架屏**：`animate-pulse` + 灰色块
-- **脉冲点**：`animate-ping`（运行中指示）
 
 ### 9.3 错误处理
 
@@ -642,7 +642,6 @@ maxFrameRate: number        // 最大 FPS (0 = 无限制)
 - **页面进入**：`animate-in fade-in slide-up`
 - **按钮反馈**：`active:scale-95`
 - **加载旋转**：`animate-spin`
-- **脉冲提示**：`animate-ping`（运行中绿点）
 - **列表动画**：`anim-stagger`（逐项延迟）
 
 ---

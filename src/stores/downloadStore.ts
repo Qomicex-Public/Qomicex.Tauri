@@ -56,7 +56,33 @@ function saveTasks() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks))
 }
 
+let completedInBatch = 0
+let summary = { remaining: 0, progress: 0 }
+
+function isActive(task: DownloadTask) {
+  return task.status === 'queued' || task.status === 'downloading' || task.status === 'paused'
+}
+
+function refreshSummary() {
+  let remaining = 0
+  let total = 0
+  for (const task of tasks) {
+    if (!isActive(task)) continue
+    remaining++
+    if (Number.isFinite(task.progress)) total += Math.max(0, Math.min(100, task.progress))
+  }
+  // 清理历史卡片不应让进度倒退；只有队列空了才结束本轮。
+  if (!remaining) completedInBatch = 0
+  const progress = remaining ? Math.floor((total + completedInBatch * 100) / (remaining + completedInBatch)) : 0
+  if (remaining !== summary.remaining || progress !== summary.progress) summary = { remaining, progress }
+}
+
+export function getDownloadSummary() {
+  return summary
+}
+
 function emitChange() {
+  refreshSummary()
   listeners.forEach((fn) => fn())
 }
 
@@ -87,6 +113,7 @@ export function addTask(task: DownloadTask) {
     tasks = [task, ...tasks]
   } else {
     const prev = tasks[index]
+    if (isActive(prev) && task.status === 'completed') completedInBatch++
     const merged: DownloadTask = { ...prev, ...task }
     // retry 描述符按卡片语义取：整合包**更新**没有描述符，必须清掉安装卡的旧
     // 描述符，否则更新失败后点重试会按旧描述符重新安装旧版本。
@@ -108,10 +135,15 @@ export function updateTask(id: string, updates: Partial<DownloadTask>) {
   // 否则同一实例两张卡（自动卡没有 retry，表现为「重试过一次就没有重试按钮」）。
   // 只收编安装类卡片：batch/file 卡与本实例共存是合法的，不能一并删掉。
   if (updates.instanceId) {
+    if (!tasks.some((t) => t.id === id)) return
     const instanceId = updates.instanceId
     tasks = tasks.filter((t) => t.id === id || t.instanceId !== instanceId || !isInstallCard(t))
   }
-  tasks = tasks.map((t) => (t.id === id ? { ...t, ...updates } : t))
+  tasks = tasks.map((t) => {
+    if (t.id !== id) return t
+    if (isActive(t) && updates.status === 'completed') completedInBatch++
+    return { ...t, ...updates }
+  })
   // Debounce persistence: progress updates are high-frequency (~3/s from SSE),
   // but structural mutations (add/remove/clear) should persist immediately.
   // `retry` 决定重启后能否重试，必须立即落盘；进度更新仍走防抖。
@@ -152,3 +184,4 @@ export function subscribe(fn: Listener) {
 }
 
 tasks = loadTasks()
+refreshSummary()

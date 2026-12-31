@@ -14,7 +14,7 @@ import { getResourceVersions } from '../api/resource.ts'
 import { loadSettings } from '../api/settings.ts'
 import type { ResourceVersion } from '../types/index.ts'
 import { useNavigate } from 'react-router-dom'
-import { addTask, updateTask, removeTask } from '../stores/downloadStore.ts'
+import { addTask, updateTask } from '../stores/downloadStore.ts'
 import { useI18n } from '../i18n/index.tsx'
 import { collectInstallModes, invokeInstallMode } from '../plugins/install-modes.ts'
 import type { PluginInstallMode } from '../plugins/install-modes.ts'
@@ -160,18 +160,7 @@ export default function ModpackQuickInstallDialog({
           gameDir,
           versionIsolation,
         })
-        removeTask(taskId)
-        addTask({
-          id: instanceId,
-          name: instanceName,
-          type: 'modpack',
-          gameVersion: '',
-          status: 'downloading',
-          progress: 0,
-          icon: iconUrl,
-          createdAt: new Date().toISOString(),
-          instanceId,
-        })
+        updateTask(taskId, { id: instanceId, instanceId, status: 'downloading', retry: undefined })
         onClose()
         navigate('/downloads')
         return
@@ -198,19 +187,13 @@ export default function ModpackQuickInstallDialog({
         origin: 'resource-center',
         versionPublishedAt: selectedVersion!.datePublished || null,
       })
-      removeTask(taskId)
-      addTask({
+      updateTask(taskId, {
         id: instanceId,
-        name: instanceName,
-        type: 'modpack',
+        instanceId,
         gameVersion: selectedVersion!.gameVersions[0] || resolved.gameVersion,
         loader: resolved.loader || undefined,
         loaderVersion: resolved.loaderVersion || undefined,
         status: 'downloading',
-        progress: 0,
-        icon: iconUrl,
-        createdAt: new Date().toISOString(),
-        instanceId,
         retry: {
           kind: 'modpack',
           name: instanceName,
