@@ -91,9 +91,8 @@ try {
   const require = createRequire(import.meta.url)
   // tsc 按公共源目录推导 rootDir：downloadStore.ts 带了 '../types/index.ts' 的
   // 类型导入，输出落在 stores/ 子目录。
-  const { getTasks, addTask, updateTask, clearAllTasks } = require(
-    join(outDir, 'stores', 'downloadStore.js'),
-  )
+  const { getTasks, getDownloadSummary, addTask, updateTask, removeTask, clearAllTasks, clearCompleted } =
+    require(join(outDir, 'stores', 'downloadStore.js'))
 
   // 1) SSE 先自动补卡（无 retry、名字回退为 instanceId），对话框随后建正式卡。
   clearAllTasks()
@@ -187,7 +186,87 @@ try {
   // 后续断言仍用原模块实例（其内存状态没有被重新加载污染）。
   storage.delete('qomicex-download-tasks')
 
-  console.log(`downloadStore 去重契约全部通过（${checks} 项断言）`)
+  clearAllTasks()
+  const expectSummary = (name, remaining, progress) => check(name, getDownloadSummary(), { remaining, progress })
+  addTask(installCard({ id: 'batch', type: 'batch', batchTaskIds: ['a', 'b'], progress: 80 }))
+  addTask(installCard({ id: 'pending', instanceId: undefined, status: 'queued' }))
+  expectSummary('批量卡与排队卡各占一份', 2, 40)
+  updateTask('batch', { status: 'completed' })
+  updateTask('pending', { id: 'real', instanceId: 'real', status: 'downloading', progress: 20, retry: RETRY })
+  expectSummary('临时卡换绑不清空本轮，已完成项按 100% 计算', 1, 60)
+  const before = getDownloadSummary()
+  updateTask('batch', { status: 'completed' })
+  clearCompleted()
+  updateTask('real', { status: 'paused', speed: 0 })
+  check('重复完成、清理和暂停不改变快照引用', getDownloadSummary() === before, true)
+  for (const status of ['failed', 'cancelled', 'awaiting-files']) {
+    updateTask('real', { status: 'downloading', progress: 20 })
+    addTask(installCard({ id: 'other', status: 'queued' }))
+    updateTask('other', { status })
+    expectSummary(`${status} 不计入剩余和总进度`, 1, 60)
+  }
+  updateTask('other', { status: 'queued', progress: 0 })
+  expectSummary('重试重新计入本轮', 2, 40)
+  removeTask('other')
+  expectSummary('移除未完成项不算完成', 1, 60)
+  updateTask('real', { status: 'completed' })
+  expectSummary('最后一项完成即重置', 0, 0)
+  addTask(installCard({ id: 'next', progress: 27 }))
+  expectSummary('新一轮不带入历史记录', 1, 27)
+  delete require.cache[require.resolve(storePath)]
+  check('重启不计入历史完成卡', require(storePath).getDownloadSummary(), { remaining: 1, progress: 27 })
+  for (const [progress, expected] of [[NaN, 0], [-10, 0], [110, 100]]) {
+    updateTask('next', { progress })
+    expectSummary(`异常进度 ${progress}`, 1, expected)
+  }
+  addTask(installCard({ id: 'pending', instanceId: undefined, status: 'queued' }))
+  addTask(installCard({ id: 'next', status: 'completed' }))
+  expectSummary('合并卡片时的完成也只计一次', 1, 50)
+  addTask(installCard({ id: 'auto', instanceId: 'inst-2' }))
+  updateTask('pending', { id: 'inst-2', instanceId: 'inst-2', status: 'downloading' })
+  expectSummary('换绑收编已存在的自动卡，不重复计数', 1, 50)
+  updateTask('pending', { instanceId: 'inst-2' })
+  expectSummary('过期换绑不会删除已经收编的卡片', 1, 50)
+
+  clearAllTasks()
+  addTask(installCard({ id: 'b', instanceId: 'inst-b', progress: 0 }))
+  addTask(installCard({ id: 'placeholder', instanceId: undefined, status: 'queued' }))
+  addTask(installCard({ id: 'auto', instanceId: 'inst-a', progress: 0 }))
+  updateTask('auto', { status: 'completed', progress: 100 })
+  updateTask('placeholder', { id: 'inst-a', instanceId: 'inst-a', status: 'downloading', progress: 0, retry: RETRY })
+  expectSummary('换绑收编已完成自动卡只计一次完成', 1, 50)
+  updateTask('inst-a', { status: 'completed', progress: 100 })
+  expectSummary('换绑后的第二次完成回查不重复计数', 1, 50)
+
+  clearAllTasks()
+  addTask(installCard({ id: 'a', instanceId: 'inst-a', progress: 0 }))
+  addTask(installCard({ id: 'b', instanceId: 'inst-b', progress: 0 }))
+  updateTask('a', { status: 'awaiting-files', blockedFiles: 1 })
+  expectSummary('待补全退出剩余但不结束本轮', 1, 0)
+  updateTask('a', { status: 'completed', progress: 100, blockedFiles: undefined })
+  expectSummary('待补全补全后按完成计入本轮', 1, 50)
+
+  clearAllTasks()
+  addTask(installCard({ id: 'a', instanceId: 'inst-a', progress: 0 }))
+  addTask(installCard({ id: 'b', instanceId: 'inst-b', progress: 0 }))
+  updateTask('a', { status: 'awaiting-files' })
+  addTask(installCard({ id: 'a', instanceId: 'inst-a', status: 'completed', progress: 100 }))
+  expectSummary('合并待补全卡为完成时计入本轮', 1, 50)
+
+  clearAllTasks()
+  addTask(installCard({ id: 'a', instanceId: 'inst-a', progress: 0 }))
+  addTask(installCard({ id: 'b', instanceId: 'inst-b', progress: 0 }))
+  updateTask('a', { status: 'awaiting-files' })
+  updateTask('b', { status: 'completed', progress: 100 })
+  expectSummary('队列清空重置本轮', 0, 0)
+  addTask(installCard({ id: 'c', instanceId: 'inst-c', progress: 20 }))
+  updateTask('a', { status: 'completed', progress: 100 })
+  expectSummary('上一轮遗留待补全完成不计入新一轮', 1, 20)
+
+  clearAllTasks()
+  expectSummary('清空下载中心重置进度', 0, 0)
+
+  console.log(`downloadStore 去重与整批进度全部通过（${checks} 项断言）`)
 } finally {
   rmSync(outDir, { recursive: true, force: true })
 }

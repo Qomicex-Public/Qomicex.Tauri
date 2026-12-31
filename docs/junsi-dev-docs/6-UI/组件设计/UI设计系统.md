@@ -246,7 +246,8 @@ transition-all duration-200
 | Nav icon (hover) | `hover:bg-accent hover:text-foreground` |
 | Indicator bar | `absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-r-full bg-primary transition-all duration-200` |
 | Bottom icons | `h-9 w-9 text-base` |
-| Ping dot | `absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-green-500 animate-ping` |
+| Download progress | Clockwise ring around the download icon, with the current batch percentage in the tooltip |
+| Count badge | Remaining downloads or running games; hidden at zero, capped at `99+` visually; `rounded-full bg-primary text-primary-foreground tabular-nums ring-1 ring-card` |
 
 ### 2.11 PageShell / PageHeader
 

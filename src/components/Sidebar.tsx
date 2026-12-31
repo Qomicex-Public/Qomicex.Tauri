@@ -5,13 +5,13 @@ import { NavLink, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { Box, Compass, Download, FileText, Gamepad2, House, Network, RefreshCw, Settings, User, type LucideIcon } from 'lucide-react'
+import { Box, Compass, Download, FileText, Gamepad2, House, Network, RefreshCw, Settings, User } from 'lucide-react'
 import { Button, Tooltip } from './ui'
 import { ClassicNavItem, ClassicSidebar } from './ClassicSidebar.tsx'
 import { useSidebarStyle } from '../hooks/useSidebarStyle.ts'
 import { queueGlassRepaint } from '../hooks/useGlassRepaint.ts'
 import { loadSettings } from '../api/settings.ts'
-import { useHasRunningInstances } from '../stores/runningStore.ts'
+import { DownloadNavItem, RunningNavItem, type SidebarItemProps } from './SidebarStatus.tsx'
 import { useI18n } from '../i18n/index.tsx'
 import { cn } from '../lib/utils.ts'
 import { gpuVars, readMotion, sec } from '../lib/motion.ts'
@@ -73,69 +73,32 @@ export function NavItem({
   return <CapsuleNavItem to={to} label={label} icon={icon} end={end} active={active} />
 }
 
-function CapsuleNavItem({
-  to,
-  label,
-  icon,
-  end,
-  active = true,
-}: {
-  to: string
-  label: string
-  icon: React.ReactNode
-  end?: boolean
-  active?: boolean
-}) {
+function CapsuleNavItem({ to, label, description, icon, end, active = true, bottom }: SidebarItemProps) {
+  const Container = bottom ? 'div' : 'li'
   return (
-    <li className="flex w-full justify-center">
-      <Tooltip content={label} side="right" delay={150} className={TOOLTIP_CLASS}>
+    <Container className="flex w-full justify-center">
+      <Tooltip content={description ? `${label} · ${description}` : label} side="right" delay={150} className={TOOLTIP_CLASS}>
         <NavLink
           to={to}
           end={end}
           aria-label={label}
+          aria-description={description}
           className={({ isActive }) =>
             cn(
               TILE,
+              isActive && active && bottom && 'bg-primary',
               isActive && active
                 ? 'text-primary-foreground'
-                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                : description
+                  ? 'text-primary hover:bg-accent'
+                  : 'text-muted-foreground hover:bg-accent hover:text-foreground'
             )
           }
         >
           {icon}
         </NavLink>
       </Tooltip>
-    </li>
-  )
-}
-
-function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string; label: string; icon: LucideIcon; showPingDot?: boolean }) {
-  return (
-    <div className="flex w-full justify-center">
-      <Tooltip content={label} side="right" delay={150} className={TOOLTIP_CLASS}>
-        <NavLink
-          to={to}
-          aria-label={label}
-          className={({ isActive }) =>
-            cn(
-              TILE,
-              isActive
-                ? 'bg-primary text-primary-foreground'
-                : showPingDot
-                  ? 'text-green-500 hover:bg-green-500/10'
-                  : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-            )
-          }
-        >
-          <span className="relative flex items-center justify-center">
-            <IconComp className="h-5 w-5" />
-            {showPingDot && (
-              <span className="absolute -right-1.5 -top-1.5 h-2 w-2 rounded-full bg-green-500 animate-ping" />
-            )}
-          </span>
-        </NavLink>
-      </Tooltip>
-    </div>
+    </Container>
   )
 }
 
@@ -158,7 +121,6 @@ export default function Sidebar() {
 }
 
 function CapsuleSidebar() {
-  const hasRunning = useHasRunningInstances()
   const { t } = useI18n()
   const location = useLocation()
   const links = NAV_LINKS.map(l => ({ ...l, label: t(`layout.sidebar.${l.key}`) }))
@@ -227,7 +189,9 @@ function CapsuleSidebar() {
     [
       ...links.map((link) => ({
         id: link.key,
-        node: <CapsuleNavItem to={link.to} label={link.label} icon={link.icon} end={link.end} />,
+        node: link.key === 'downloads'
+          ? <DownloadNavItem item={CapsuleNavItem} to={link.to} label={link.label} icon={link.icon} />
+          : <CapsuleNavItem to={link.to} label={link.label} icon={link.icon} end={link.end} />,
       })),
       ...pluginRegistrations.map((registration, index) => ({
         id: pluginIds[index],
@@ -290,8 +254,8 @@ function CapsuleSidebar() {
 
       <div className="flex w-full shrink-0 flex-col items-center gap-1 px-2 pt-1">
         <span aria-hidden className="mb-1 h-px w-6 bg-border" />
-        <BottomNavItem to="/running" label={t('layout.sidebar.running')} icon={Gamepad2} showPingDot={hasRunning} />
-        <BottomNavItem to="/settings" label={t('layout.sidebar.settings')} icon={Settings} />
+        <RunningNavItem item={CapsuleNavItem} icon={<Gamepad2 className="h-5 w-5" />} />
+        <CapsuleNavItem bottom to="/settings" label={t('layout.sidebar.settings')} icon={<Settings className="h-5 w-5" />} />
       </div>
     </nav>
   )

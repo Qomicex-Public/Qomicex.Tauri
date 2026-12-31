@@ -49,9 +49,8 @@ export function useRunningInstances(): RunningInstance[] {
   return useRunningStore((s) => s.instances)
 }
 
-/** 侧边栏等只关心「有没有在跑」的消费者：布尔值不变就不重渲染。 */
-export function useHasRunningInstances(): boolean {
-  return useRunningStore((s) => s.instances.length > 0)
+export function useRunningInstanceCount(): number {
+  return useRunningStore((s) => s.instances.length)
 }
 
 export function useInstanceResourceUsage(instanceId: string): ProcessResourceUsage | null {

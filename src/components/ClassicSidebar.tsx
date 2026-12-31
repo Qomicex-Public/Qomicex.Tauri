@@ -5,9 +5,9 @@ import { NavLink, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { Box, Compass, Download, FileText, Gamepad2, House, Menu, Network, Settings, User, type LucideIcon } from 'lucide-react'
+import { Box, Compass, Download, FileText, Gamepad2, House, Menu, Network, Settings, User } from 'lucide-react'
 import { Button, Tooltip } from './ui'
-import { useHasRunningInstances } from '../stores/runningStore.ts'
+import { DownloadNavItem, RunningNavItem, type SidebarItemProps } from './SidebarStatus.tsx'
 import { useI18n } from '../i18n/index.tsx'
 import { cn } from '../lib/utils.ts'
 import { gpuVars, readMotion, sec } from '../lib/motion.ts'
@@ -30,41 +30,34 @@ const NAV_LIST_ID = 'sidebar-nav'
 /** 行内图标槽宽度：与收起态行宽一致，保证两种状态下图标 x 不变。
  *  短屏（< 560px 高，Android 横屏）行高 32px、图标 18px、点击热区靠宽度撑到 48px（issue #552）。 */
 const ICON_SLOT = 'flex h-11 w-11 shrink-0 items-center justify-center [@media(max-height:560px)]:h-8 [@media(max-height:560px)]:w-12 [@media(max-height:560px)]:[&>svg]:h-5 [@media(max-height:560px)]:[&>svg]:w-5'
+const BOTTOM_ICON_SLOT = 'flex h-full w-11 shrink-0 items-center justify-center [@media(max-height:560px)]:w-12 [@media(max-height:560px)]:[&_svg]:h-3.5 [@media(max-height:560px)]:[&_svg]:w-3.5'
 const ROW_LABEL = 'min-w-0 flex-1 truncate whitespace-nowrap text-sm transition-opacity duration-200 anim-transition'
 const ROW_INDICATOR = 'anim-indicator absolute left-0 top-1/2 w-0.5 -translate-y-1/2 rounded-r-full bg-primary'
 
-export function ClassicNavItem({
-  to,
-  label,
-  icon,
-  end,
-  active = true,
-}: {
-  to: string
-  label: string
-  icon: React.ReactNode
-  end?: boolean
-  active?: boolean
-}) {
+export function ClassicNavItem({ to, label, description, icon, end, active = true, bottom }: SidebarItemProps) {
   const { expanded } = useSidebarExpanded()
+  const Container = bottom ? 'div' : 'li'
+  const tooltip = description ? `${label} · ${description}` : label
 
   const link = (
     <NavLink
       to={to}
       end={end}
       aria-label={label}
+      aria-description={description}
       className={({ isActive }) =>
         cn(
-          'relative flex h-11 items-center overflow-hidden rounded-lg transition-colors duration-200 anim-transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(max-height:560px)]:h-8',
+          'relative flex items-center overflow-hidden rounded-lg transition-colors duration-200 anim-transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(max-height:560px)]:h-8',
+          bottom ? 'h-9' : 'h-11',
           expanded ? 'w-full' : 'w-11 [@media(max-height:560px)]:w-12',
-          isActive && active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+          isActive && active ? 'bg-primary/10 text-primary' : description ? 'text-primary hover:bg-accent' : 'text-muted-foreground hover:bg-accent hover:text-foreground'
         )
       }
     >
       {({ isActive }) => (
         <>
-          <span className={cn(ROW_INDICATOR, 'h-5', isActive && active ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
-          <span className={ICON_SLOT}>{icon}</span>
+          <span className={cn(ROW_INDICATOR, bottom ? 'h-4' : 'h-5', isActive && active ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
+          <span className={bottom ? BOTTOM_ICON_SLOT : ICON_SLOT}>{icon}</span>
           <span aria-hidden className={cn(ROW_LABEL, expanded ? 'opacity-100' : 'opacity-0')}>
             {label}
           </span>
@@ -74,59 +67,13 @@ export function ClassicNavItem({
   )
 
   return (
-    <li className="relative flex w-full justify-center">
-      {expanded ? link : <Tooltip content={label} side="right">{link}</Tooltip>}
-    </li>
-  )
-}
-
-function BottomNavItem({ to, label, icon: IconComp, showPingDot }: { to: string; label: string; icon: LucideIcon; showPingDot?: boolean }) {
-  const { expanded } = useSidebarExpanded()
-
-  const link = (
-    <NavLink
-      to={to}
-      aria-label={label}
-      className={({ isActive }) =>
-        cn(
-          'relative flex h-9 items-center overflow-hidden rounded-lg transition-colors duration-200 anim-transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(max-height:560px)]:h-8',
-          expanded ? 'w-full' : 'w-11 [@media(max-height:560px)]:w-12',
-          isActive
-            ? 'bg-primary/10 text-primary'
-            : showPingDot
-              ? 'text-green-500 hover:bg-green-500/10'
-              : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-        )
-      }
-    >
-      {({ isActive }) => (
-        <>
-          <span className={cn(ROW_INDICATOR, 'h-4', isActive ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0')} />
-          <span className="flex h-9 w-11 shrink-0 items-center justify-center [@media(max-height:560px)]:h-8 [@media(max-height:560px)]:w-12 [@media(max-height:560px)]:[&>span_svg]:h-3.5 [@media(max-height:560px)]:[&>span_svg]:w-3.5">
-            <span className="relative flex items-center justify-center">
-              <IconComp className="h-4 w-4" />
-              {showPingDot && (
-                <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-green-500 animate-ping" />
-              )}
-            </span>
-          </span>
-          <span aria-hidden className={cn(ROW_LABEL, expanded ? 'opacity-100' : 'opacity-0')}>
-            {label}
-          </span>
-        </>
-      )}
-    </NavLink>
-  )
-
-  return (
-    <div className="relative flex w-full justify-center">
-      {expanded ? link : <Tooltip content={label} side="right">{link}</Tooltip>}
-    </div>
+    <Container className={cn('relative flex w-full justify-center', expanded && '[&>div]:w-full')}>
+      {expanded && to !== '/downloads' && to !== '/running' ? link : <Tooltip content={tooltip} side="right">{link}</Tooltip>}
+    </Container>
   )
 }
 
 export function ClassicSidebar() {
-  const hasRunning = useHasRunningInstances()
   const { t } = useI18n()
   const location = useLocation()
   const [expanded, setExpanded] = useState(() => loadSidebarExpanded())
@@ -181,7 +128,9 @@ export function ClassicSidebar() {
     [
       ...links.map((link) => ({
         id: link.key,
-        node: <ClassicNavItem to={link.to} label={link.label} icon={link.icon} end={link.end} />,
+        node: link.key === 'downloads'
+          ? <DownloadNavItem item={ClassicNavItem} to={link.to} label={link.label} icon={link.icon} />
+          : <ClassicNavItem to={link.to} label={link.label} icon={link.icon} end={link.end} />,
       })),
       ...pluginRegistrations.map((registration, index) => ({
         id: pluginIds[index],
@@ -233,8 +182,8 @@ export function ClassicSidebar() {
         </ul>
 
         <div className="flex w-full shrink-0 flex-col items-center gap-1 border-t border-border px-2.5 py-2 pb-4 [@media(max-height:560px)]:gap-0 [@media(max-height:560px)]:px-1 [@media(max-height:560px)]:py-0.5 [@media(max-height:560px)]:pb-safe-b">
-          <BottomNavItem to="/running" label={t('layout.sidebar.running')} icon={Gamepad2} showPingDot={hasRunning} />
-          <BottomNavItem to="/settings" label={t('layout.sidebar.settings')} icon={Settings} />
+          <RunningNavItem item={ClassicNavItem} icon={<Gamepad2 className="h-4 w-4" />} />
+          <ClassicNavItem bottom to="/settings" label={t('layout.sidebar.settings')} icon={<Settings className="h-4 w-4" />} />
         </div>
       </SidebarExpansionContext.Provider>
     </nav>
