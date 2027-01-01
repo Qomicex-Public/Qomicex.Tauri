@@ -2954,15 +2954,26 @@ function useInstanceGameSettings(instanceId: string | undefined, active: boolean
   const [saving, setSaving] = useState<Set<string>>(new Set())
 
   const request = useRef<symbol | null>(null)
+  const writes = useRef(new Set<Promise<void>>())
+  const revision = useRef(0)
   const load = useCallback(async () => {
     if (!instanceId) return
     const seq = Symbol()
     request.current = seq
     setLoading(true)
     try {
-      const data = await getGameSettings(instanceId)
-      if (seq !== request.current) return
-      setSettings(data)
+      while (seq === request.current) {
+        if (writes.current.size) {
+          await Promise.allSettled(writes.current)
+          continue
+        }
+        const before = revision.current
+        const data = await getGameSettings(instanceId)
+        if (seq !== request.current) return
+        if (before !== revision.current) continue
+        setSettings(data)
+        break
+      }
     }
     catch (e) {
       if (seq !== request.current) return
@@ -2971,7 +2982,7 @@ function useInstanceGameSettings(instanceId: string | undefined, active: boolean
       // 用户会以为这个页面坏了；这里必须把失败原因说出来。
       notify(e instanceof ApiError ? e.displayMessage : String(e), 'error')
     }
-    setLoading(false)
+    if (seq === request.current) setLoading(false)
   }, [instanceId, notify])
 
   useEffect(() => {
@@ -2984,7 +2995,10 @@ function useInstanceGameSettings(instanceId: string | undefined, active: boolean
     const pending = request.current
     setSettings(prev => prev.map(s => s.name === name ? { ...s, currentValue: value } : s))
     setSaving(prev => new Set(prev).add(name))
-    try { await setGameSetting(instanceId, name, value) }
+    revision.current++
+    const write = setGameSetting(instanceId, name, value)
+    writes.current.add(write)
+    try { await write }
     catch (e) {
       // 写失败的代价最大：上面那行已把新值渲染到界面上。只提示而不回滚的话，
       // 界面会一直显示一个并未保存的值，与已保存的状态无法区分。
@@ -2992,6 +3006,9 @@ function useInstanceGameSettings(instanceId: string | undefined, active: boolean
       // 不 await：保存已经结束（失败），saving 标记应立即清除，重新加载异步进行。
       notify(e instanceof ApiError ? e.displayMessage : String(e), 'error')
       if (pending === request.current) void load()
+    }
+    finally {
+      writes.current.delete(write)
     }
     setSaving(prev => {
       const next = new Set(prev)
