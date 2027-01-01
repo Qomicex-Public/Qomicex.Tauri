@@ -478,14 +478,21 @@ const containedElements = new WeakSet<Element>()
 export function applyScrollContainment(): void {
   if (!ENABLE_SCROLL_CONTAINMENT) return
   if (typeof document === 'undefined') return
-  // 只遍历当前 DOM 树里的元素；已处理过的记入 WeakSet，避免重复计算 computed style
-  for (const el of document.querySelectorAll<HTMLElement>('*')) {
-    if (containedElements.has(el)) continue
+  containScrollers(document.querySelectorAll<HTMLElement>('*'))
+}
+
+function containScrollers(elements: Iterable<Element>): void {
+  const scrollers: HTMLElement[] = []
+  for (const el of elements) {
+    if (!(el instanceof HTMLElement) || containedElements.has(el)) continue
     containedElements.add(el)
     const style = getComputedStyle(el)
     if (!overflowIsScrollable(style, 'overflowY') && !overflowIsScrollable(style, 'overflowX')) {
       continue
     }
+    scrollers.push(el)
+  }
+  for (const el of scrollers) {
     el.style.overscrollBehavior = 'contain'
     el.setAttribute(CONTAINMENT_ATTR, '')
   }
@@ -494,14 +501,27 @@ export function applyScrollContainment(): void {
 
 
 let containmentTimer: ReturnType<typeof setTimeout> | null = null
+const pendingRoots = new Set<Element>()
 
 /** 防抖重扫：覆盖后挂载的 Dialog / 菜单 / 列表 / 异步内容。 */
-function scheduleContainmentRescan(): void {
+function scheduleContainmentRescan(records: MutationRecord[]): void {
   if (!ENABLE_SCROLL_CONTAINMENT) return
-  if (containmentTimer) clearTimeout(containmentTimer)
+  for (const record of records) {
+    for (const node of record.addedNodes) {
+      if (node instanceof HTMLElement && !node.hasAttribute('data-anim-clone')) pendingRoots.add(node)
+    }
+  }
+  if (containmentTimer || !pendingRoots.size) return
   containmentTimer = setTimeout(() => {
     containmentTimer = null
-    applyScrollContainment()
+    const elements = new Set<Element>()
+    for (const root of pendingRoots) {
+      if (!root.isConnected || elements.has(root)) continue
+      elements.add(root)
+      for (const child of root.querySelectorAll('*')) elements.add(child)
+    }
+    pendingRoots.clear()
+    containScrollers(elements)
   }, CONTAINMENT_RESCAN_DEBOUNCE_MS)
 }
 

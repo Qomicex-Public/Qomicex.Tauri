@@ -12,6 +12,8 @@ const MAX_ANIMATE_ITEMS = 35
 const SCROLL_QUIET_MS = 150
 
 interface AnimatedListOptions {
+  /** 仅用于没有自身 transform 的实例菜单外层。 */
+  batchWrapperMoves?: boolean
   x?: number
   y?: number
   scale?: number
@@ -83,14 +85,17 @@ export function useAnimatedList<T extends HTMLElement>(
   const snapshotRef = useRef<Map<string, SnapshotEntry>>(new Map())
   const targetRef = useRef<HTMLElement | null>(null)
   const observerRef = useRef<MutationObserver | null>(null)
-  const animatedRef = useRef<Set<HTMLElement>>(new Set())
-  const clonesRef = useRef<Set<HTMLElement>>(new Set())
+  const tweensRef = useRef(new Map<gsap.core.Tween, HTMLElement>())
+  const clonesRef = useRef(new Map<string, HTMLElement>())
   const lastScrollAtRef = useRef(0)
   const scrollTopRef = useRef(0)
   const scrollerRef = useRef<HTMLElement | null>(null)
   const detachRef = useRef<() => void>(() => {})
+  const stopMoves = useRef<(() => void) | null>(null)
 
   const animate = useCallback((el: HTMLElement) => {
+    const interrupted = !!stopMoves.current
+    stopMoves.current?.()
     const motion = readMotion()
     const opts = optionsRef.current ?? {}
 
@@ -102,6 +107,28 @@ export function useAnimatedList<T extends HTMLElement>(
 
     const prevSnapshot = snapshotRef.current
     snapshotRef.current = next
+
+    const tweens = tweensRef.current
+    const clones = clonesRef.current
+    for (const [key, clone] of clones) {
+      if (!next.has(key)) continue
+      clone.remove()
+      clones.delete(key)
+    }
+    for (const [tween, owner] of tweens) {
+      if (owner.parentElement === el || owner.isConnected) continue
+      tween.kill()
+      tweens.delete(tween)
+    }
+    const track = (owner: HTMLElement, tween: gsap.core.Tween) => {
+      const complete = tween.eventCallback('onComplete')
+      tweens.set(tween, owner)
+      tween.eventCallback('onInterrupt', () => { tweens.delete(tween) })
+      tween.eventCallback('onComplete', () => {
+        tweens.delete(tween)
+        complete?.()
+      })
+    }
 
     // 关闭动画 / reduced-motion：不写任何内联样式，直接落终态
     if (!motion.enabled) return
@@ -137,9 +164,8 @@ export function useAnimatedList<T extends HTMLElement>(
       const targets = [...next.values()].filter(inViewport).slice(0, MAX_ANIMATE_ITEMS)
       targets.forEach((entry) => {
         const node = entry.el
-        animatedRef.current.add(node)
         gsap.killTweensOf(node)
-        gsap.fromTo(node,
+        track(node, gsap.fromTo(node,
           { opacity: 0 },
           {
             opacity: 1,
@@ -148,10 +174,9 @@ export function useAnimatedList<T extends HTMLElement>(
             overwrite: 'auto',
             onComplete: () => {
               gsap.set(node, { clearProps: 'opacity' })
-              animatedRef.current.delete(node)
               queueGlassRepaint()
             },
-          })
+          }))
       })
       return
     }
@@ -162,12 +187,14 @@ export function useAnimatedList<T extends HTMLElement>(
     const animatedExitLimit = Math.max(3, Math.round(prevSnapshot.size * 0.3))
     const exitTargets = !scrolling && diff.exit.length <= animatedExitLimit
       ? diff.exit
-        .map((key) => prevSnapshot.get(key))
-        .filter((entry): entry is SnapshotEntry => !!entry && inViewport(entry))
+        .flatMap((key) => {
+          const entry = prevSnapshot.get(key)
+          return entry && inViewport(entry) ? [{ key, entry }] : []
+        })
         .slice(0, MAX_ANIMATE_ITEMS)
       : []
 
-    for (const entry of exitTargets) {
+    for (const { key, entry } of exitTargets) {
       const clone = entry.el.cloneNode(true) as HTMLElement
       clone.removeAttribute('id')
       // 克隆体不应进入键盘焦点顺序（行内有 tabIndex/按钮）
@@ -184,9 +211,9 @@ export function useAnimatedList<T extends HTMLElement>(
       clone.style.pointerEvents = 'none'
       clone.style.zIndex = '9999'
       clone.dataset.animClone = ''
-      clonesRef.current.add(clone)
+      clones.set(key, clone)
       document.body.appendChild(clone)
-      gsap.to(clone, {
+      track(clone, gsap.to(clone, {
         opacity: 0,
         y: -8,
         scale: 0.96,
@@ -195,10 +222,10 @@ export function useAnimatedList<T extends HTMLElement>(
         force3D: motion.gpu,
         onComplete: () => {
           clone.remove()
-          clonesRef.current.delete(clone)
+          clones.delete(key)
           queueGlassRepaint()
         },
-      })
+      }))
     }
 
     // ---- 逐项入场：新增 key，按 DOM 顺序错位 ----
@@ -217,20 +244,18 @@ export function useAnimatedList<T extends HTMLElement>(
       const glass = containsGlass(node)
       const delay = Math.min(staggerBase, 0.5 / Math.max(enterKeys.length, 1)) * index * motion.multiplier
 
-      animatedRef.current.add(node)
-      gsap.killTweensOf(node)
 
       const from: gsap.TweenVars = { opacity: 0 }
+      const opacityOnly = glass && opts.batchWrapperMoves
       const to: gsap.TweenVars = {
         opacity: 1,
         duration: enterDuration,
         delay,
         ease: 'power3.out',
         overwrite: 'auto',
-        ...gpuVars(motion),
+        ...(opacityOnly ? {} : gpuVars(motion)),
         onComplete: () => {
-          gsap.set(node, { clearProps: 'transform,opacity' })
-          animatedRef.current.delete(node)
+          gsap.set(node, { clearProps: opacityOnly ? 'opacity' : 'transform,opacity' })
           queueGlassRepaint()
         },
       }
@@ -246,7 +271,7 @@ export function useAnimatedList<T extends HTMLElement>(
             (child): child is HTMLElement => child instanceof HTMLElement,
           ).slice(0, 6)
           if (content.length > 0) {
-            gsap.fromTo(content,
+            track(node, gsap.fromTo(content,
               { y: opts.y ?? 10 },
               {
                 y: 0,
@@ -257,7 +282,7 @@ export function useAnimatedList<T extends HTMLElement>(
                 overwrite: 'auto',
                 ...gpuVars(motion),
                 onComplete: () => gsap.set(content, { clearProps: 'transform' }),
-              })
+              }))
           }
         }
       } else {
@@ -265,18 +290,64 @@ export function useAnimatedList<T extends HTMLElement>(
         if (opts.y !== undefined) { from.y = opts.y; to.y = 0 }
         if (opts.scale !== undefined) { from.scale = opts.scale; to.scale = 1 }
       }
-      gsap.fromTo(node, from, to)
+      track(node, gsap.fromTo(node, from, to))
     })
 
     // ---- FLIP：位置变化的旧条目补间到新位置 ----
+    if (opts.batchWrapperMoves) {
+      if (scrolling || (isAppend && !interrupted)) return
+      const moves: { entry: SnapshotEntry; dx: number; dy: number }[] = []
+      for (const move of diff.move) {
+        const entry = next.get(move.key)
+        if (!entry || !inViewport(entry)) continue
+        moves.push({ ...move, entry })
+        if (moves.length === MAX_ANIMATE_ITEMS) break
+      }
+      if (!moves.length) return
+
+      const state = { remaining: 1 }
+      const render = () => {
+        for (const { entry, dx, dy } of moves) {
+          const x = dx * state.remaining
+          const y = dy * state.remaining
+          entry.el.style.transform = motion.gpu
+            ? `translate3d(${x}px,${y}px,0)`
+            : `translate(${x}px,${y}px)`
+        }
+      }
+      const clear = () => {
+        for (const { entry } of moves) entry.el.style.transform = ''
+        stopMoves.current = null
+      }
+      render()
+      const tween = gsap.to(state, {
+        remaining: 0,
+        duration: moveDuration,
+        ease: 'power3.out',
+        onUpdate: render,
+        onComplete: () => {
+          clear()
+          queueGlassRepaint()
+        },
+      })
+      stopMoves.current = () => {
+        tween.kill()
+        // 连续筛选时从当前屏幕位置接续，清除旧位移后再测新布局。
+        for (const { entry, dx, dy } of moves) {
+          entry.left += dx * state.remaining
+          entry.top += dy * state.remaining
+        }
+        clear()
+      }
+      return
+    }
     if (!isAppend && !scrolling) for (const move of diff.move) {
       const entry = next.get(move.key)
       if (!entry || !inViewport(entry)) continue
       const node = entry.el
-      animatedRef.current.add(node)
       // 只停位移补间：保留可能还在跑的入场 opacity（否则该行会停在半透明）
       gsap.killTweensOf(node, 'x,y')
-      gsap.fromTo(node,
+      track(node, gsap.fromTo(node,
         { x: move.dx, y: move.dy },
         {
           x: 0,
@@ -287,10 +358,9 @@ export function useAnimatedList<T extends HTMLElement>(
           ...gpuVars(motion),
           onComplete: () => {
             gsap.set(node, { clearProps: 'transform' })
-            animatedRef.current.delete(node)
             queueGlassRepaint()
           },
-        })
+        }))
     }
   }, [])
 
@@ -313,12 +383,13 @@ export function useAnimatedList<T extends HTMLElement>(
     observerRef.current = observer
 
     detachRef.current = () => {
+      stopMoves.current?.()
       observer.disconnect()
       observerRef.current = null
       scroller?.removeEventListener('scroll', onScroll)
-      for (const node of animatedRef.current) gsap.killTweensOf(node)
-      animatedRef.current.clear()
-      for (const clone of clonesRef.current) clone.remove()
+      for (const tween of tweensRef.current.keys()) tween.kill()
+      tweensRef.current.clear()
+      for (const clone of clonesRef.current.values()) clone.remove()
       clonesRef.current.clear()
       targetRef.current = null
       snapshotRef.current = new Map()

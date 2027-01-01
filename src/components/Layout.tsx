@@ -19,7 +19,6 @@ import GlobalDropInstaller from './GlobalDropInstaller.tsx'
 import { FolderBrowserDialog } from './FolderBrowserDialog.tsx'
 import { useI18n } from '../i18n/index.tsx'
 import { setThemeBackground } from '../lib/themeColor.ts'
-import { applyScrollContainment } from '@qomicex/plugin-ui'
 import { useGlassRepaint } from '../hooks/useGlassRepaint.ts'
 import { logWarn } from '../lib/frontendLog.ts'
 import { MEDIA_PLAYBACK_SUPPORTED } from '../lib/mediaSupport.ts'
@@ -176,12 +175,6 @@ export default function Layout({ celebrationReady = true }: { celebrationReady?:
       }
     })
   }, [])
-
-  // 换页后重扫滚动容器（ADR-087：双指滑动 = 滚轮滚动，内层滚动不外溢）。
-  // 页面入场动画由 PageShell 独占（见 components/PageShell.tsx），此处不再动 main。
-  useEffect(() => {
-    applyScrollContainment()
-  }, [location.pathname])
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {

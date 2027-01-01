@@ -1057,14 +1057,31 @@ export default function Instances() {
     { key: 'broken', icon: Bug },
   ]
 
+  const getInstanceForVersion = useMemo(() => {
+    const byDirectory = new Map<string, GameInstance>()
+    for (const instance of backedInstances) {
+      if (instance.gameDir === currentDir && !byDirectory.has(instance.name)) {
+        byDirectory.set(instance.name, instance)
+      }
+    }
+    return (v: ScannedVersion) => byDirectory.get(v.dirName ?? v.name)
+  }, [backedInstances, currentDir])
+
   const filtered = useMemo(() => {
+    const seen = new Set<string>()
+    const query = search.toLowerCase()
     let list = scannedLocal
       // 按目录名去重：v.name 是版本 JSON 的 id，两个目录的 JSON id 相同时会塌成
       // 一张卡片，被隐藏目录的实例/设置无法访问（issue #244 评审）。
       // 按唯一键去重：dirName 缺失时不回退 JSON id，否则两个目录会塌成一张卡片。
       // 用元素自身下标参与比较（缺失 dirName 时键即下标，天然互不相同）。
-      .filter((v, i, arr) => arr.findIndex((x, xi) => listKeyOf(x, xi) === listKeyOf(v, i)) === i)
-      .filter((v) => !search || matchKeyOf(v).toLowerCase().includes(search.toLowerCase()))
+      .filter((v, i) => {
+        const key = listKeyOf(v, i)
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      .filter((v) => !query || matchKeyOf(v).toLowerCase().includes(query))
       .filter((v) => filterType === 'all' || getVersionType(v) === filterType)
     if (groupFilter) {
       list = list.filter((v) => {
@@ -1076,10 +1093,10 @@ export default function Instances() {
   }, [scannedLocal, search, filterType, groupFilter, getVersionType, getInstanceForVersion])
 
   // 卡片列表 GSAP stagger 动画（DOM 变更驱动 + FLIP）
-  const gridAnimRef = useAnimatedList<HTMLDivElement>([filtered.length, viewMode, loading, scanning], { y: 12, scale: 0.95 })
+  const gridAnimRef = useAnimatedList<HTMLDivElement>([filtered.length, viewMode, loading, scanning], { y: 12, scale: 0.95, batchWrapperMoves: true })
 
   // 列表视图 GSAP stagger 动画
-  const listAnimRef = useAnimatedList<HTMLDivElement>([filtered.length, viewMode, loading, scanning], { x: -12, duration: 0.25 })
+  const listAnimRef = useAnimatedList<HTMLDivElement>([filtered.length, viewMode, loading, scanning], { x: -12, duration: 0.25, batchWrapperMoves: true })
 
   // 骨架延迟显示 + 最短停留：400ms 内返回不闪骨架，出现则至少保留 300ms
   const showSkeleton = useDelayedFlag(loading || scanning)
@@ -1469,12 +1486,6 @@ export default function Instances() {
         </Card>
       </PageShell>
     )
-  }
-
-  function getInstanceForVersion(v: ScannedVersion): GameInstance | undefined {
-    // 实例记录的 name 是版本目录名；v.name 是版本 JSON 的 id，二者可不同（issue #244）。
-    const dir = v.dirName ?? v.name
-    return backedInstances.find((i) => i.gameDir === currentDir && i.name === dir)
   }
 
   /** 删除实例：二次确认后调用后端（后端会删除版本隔离目录，破坏性操作）。 */
