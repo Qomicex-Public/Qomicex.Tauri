@@ -2946,33 +2946,52 @@ function GameListSettingEditor({ name, value, onChange, t }: {
   )
 }
 
-function useInstanceGameSettings(instanceId: string | undefined, active: boolean, refreshKey: number) {
+function useInstanceGameSettings(instanceId: string | undefined, target: string, active: boolean, refreshKey: number) {
   const { notify } = useMessageBox()
   const { t } = useI18n()
   const [settings, setSettings] = useState<GameSettingDto[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState<Set<string>>(new Set())
-
   const request = useRef<symbol | null>(null)
+  const queues = useRef(new Map<string, { writes: Map<string, Promise<void>>; revision: number }>())
+  const getQueue = useCallback(() => {
+    let queue = queues.current.get(target)
+    if (!queue) {
+      queue = { writes: new Map(), revision: 0 }
+      queues.current.set(target, queue)
+    }
+    return queue
+  }, [target])
+
   const load = useCallback(async () => {
-    if (!instanceId) return
+    if (!instanceId || !target) return
     const seq = Symbol()
     request.current = seq
     setLoading(true)
-    try {
-      const data = await getGameSettings(instanceId)
-      if (seq !== request.current) return
-      setSettings(data)
+    const queue = getQueue()
+    while (seq === request.current) {
+      if (queue.writes.size) {
+        await Promise.allSettled(queue.writes.values())
+        continue
+      }
+      const before = queue.revision
+      try {
+        const data = await getGameSettings(instanceId)
+        if (seq !== request.current) return
+        if (before !== queue.revision) continue
+        setSettings(data)
+      }
+      catch (e) {
+        if (seq !== request.current) return
+        if (before !== queue.revision) continue
+        setSettings([])
+        notify(e instanceof ApiError ? e.displayMessage : String(e), 'error')
+      }
+      setSaving(new Set())
+      setLoading(false)
+      break
     }
-    catch (e) {
-      if (seq !== request.current) return
-      setSettings([])
-      // 读取失败会被静默显示成「暂无游戏设置」，与实例本就没有设置项无法区分，
-      // 用户会以为这个页面坏了；这里必须把失败原因说出来。
-      notify(e instanceof ApiError ? e.displayMessage : String(e), 'error')
-    }
-    setLoading(false)
-  }, [instanceId, notify])
+  }, [instanceId, target, getQueue, notify])
 
   useEffect(() => {
     if (active) void load()
@@ -2980,25 +2999,30 @@ function useInstanceGameSettings(instanceId: string | undefined, active: boolean
   }, [load, active, refreshKey])
 
   const handleChange = useCallback(async (name: string, value: string) => {
-    if (!instanceId) return
+    if (!instanceId || !target) return
     const pending = request.current
+    const queue = getQueue()
     setSettings(prev => prev.map(s => s.name === name ? { ...s, currentValue: value } : s))
     setSaving(prev => new Set(prev).add(name))
-    try { await setGameSetting(instanceId, name, value) }
+    queue.revision++
+    const previous = queue.writes.get(name)
+    const save = () => setGameSetting(instanceId, name, value)
+    const write = previous ? previous.then(save, save) : save()
+    queue.writes.set(name, write)
+    try { await write }
     catch (e) {
-      // 写失败的代价最大：上面那行已把新值渲染到界面上。只提示而不回滚的话，
-      // 界面会一直显示一个并未保存的值，与已保存的状态无法区分。
-      // 重新拉取一次，让界面回到服务器上的真实值（load 自带 loading 态）。
-      // 不 await：保存已经结束（失败），saving 标记应立即清除，重新加载异步进行。
-      notify(e instanceof ApiError ? e.displayMessage : String(e), 'error')
-      if (pending === request.current) void load()
+      if (queue.writes.get(name) === write && pending === request.current) {
+        notify(e instanceof ApiError ? e.displayMessage : String(e), 'error')
+        void load()
+      }
     }
-    setSaving(prev => {
-      const next = new Set(prev)
-      next.delete(name)
-      return next
-    })
-  }, [instanceId, notify, load])
+    finally {
+      if (queue.writes.get(name) === write) {
+        queue.writes.delete(name)
+        if (pending === request.current) setSaving(new Set(queue.writes.keys()))
+      }
+    }
+  }, [instanceId, target, getQueue, notify, load])
 
   const backendLabel = t('instanceDetail.gamesettings.graphicsBackend')
   const backendOptions: Record<string, string> = {
@@ -3368,7 +3392,8 @@ export default function InstanceDetailPage() {
   const [schematicsRefresh, setSchematicsRefresh] = useState(0)
   const [serversRefresh, setServersRefresh] = useState(0)
   const [gameSettingsRefresh, setGameSettingsRefresh] = useState(0)
-  const gameSettings = useInstanceGameSettings(id, tab === 'settings' || tab === 'gamesettings', gameSettingsRefresh)
+  const settingsTarget = instance?.id === id ? gameDir.replace(/\\/g, '/') : ''
+  const gameSettings = useInstanceGameSettings(id, settingsTarget, tab === 'settings' || tab === 'gamesettings', gameSettingsRefresh)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
   const [selectedAccountUuid, setSelectedAccountUuid] = useState<string | null>(null)
   const [groups, setGroups] = useState<InstanceGroup[]>([])

@@ -911,7 +911,7 @@ async fn delete_instance(
 ) -> ApiResult<Json<MessageResponse>> {
     reject_foreign_origin(&headers)?;
     // try_delete：目录被占用时透传错误给用户（原静默失败 → 幽灵实例复活）。
-    match state.instance.try_delete(&id) {
+    match state.instance.try_delete(&id).await {
         Ok(Some(_)) => Ok(Json(MessageResponse {
             message: format!("Instance {id} deleted"),
         })),
@@ -2299,22 +2299,8 @@ async fn install_instance(
         .await;
         if result.is_err() {
             // 回滚：安装失败/取消 → 删除实例记录 + 版本隔离目录，不残留不可用空实例。
-            // 刚取消时文件常被下载线程/杀软短暂占用，删除重试数轮再放弃（issue #224）。
-            let mut last_err: Option<String> = None;
-            let mut removed = false;
-            for _ in 0..3 {
-                match inst_svc.try_delete(&inst_id_inner) {
-                    Ok(_) => {
-                        removed = true;
-                        break;
-                    }
-                    Err(e) => last_err = Some(e),
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-            }
-            if !removed {
+            if let Err(delete_err) = inst_svc.rollback_install(&inst_id_inner).await {
                 let result_err = result.as_ref().err().map(String::as_str).unwrap_or("");
-                let delete_err = last_err.unwrap_or_default();
                 return Err(format!(
                     "{result_err}；另：{delete_err}，实例记录已保留，请手动删除或重试"
                 ));
