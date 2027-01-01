@@ -784,9 +784,25 @@ impl InstanceService {
         self: &std::sync::Arc<Self>,
         id: &str,
     ) -> Result<Option<GameInstance>, String> {
+        self.delete_with_retries(id, 10).await
+    }
+
+    pub async fn rollback_install(
+        self: &std::sync::Arc<Self>,
+        id: &str,
+    ) -> Result<Option<GameInstance>, String> {
+        // 取消安装后下载线程可能仍占用文件，保留原先三轮回滚约 10.5 秒的窗口。
+        self.delete_with_retries(id, 35).await
+    }
+
+    async fn delete_with_retries(
+        self: &std::sync::Arc<Self>,
+        id: &str,
+        retries: usize,
+    ) -> Result<Option<GameInstance>, String> {
         let service = self.clone();
         let id = id.to_owned();
-        tokio::task::spawn_blocking(move || service.delete_blocking(&id))
+        tokio::task::spawn_blocking(move || service.delete_blocking(&id, retries))
             .await
             .map_err(|e| format!("实例删除任务失败: {e}"))?
     }
@@ -796,7 +812,11 @@ impl InstanceService {
     /// 顺序：先删记录（防删除期间被扫描/启动引用），再删目录；目录删除失败时
     /// **恢复记录**并返回 Err——否则残留目录会被 sync_from_disk 反推成幽灵实例
     /// （新 id 复活）。Windows 下目录被占用（游戏进程/杀软扫描）多为瞬态，先短重试。
-    fn delete_blocking(&self, id: &str) -> Result<Option<GameInstance>, String> {
+    fn delete_blocking(
+        &self,
+        id: &str,
+        mut retries: usize,
+    ) -> Result<Option<GameInstance>, String> {
         let mut default_guard = self.default_id.lock().unwrap_or_else(|p| p.into_inner());
         if default_guard.as_deref() == Some(id) {
             *default_guard = None;
@@ -822,8 +842,6 @@ impl InstanceService {
         let version_dir = std::path::Path::new(&instance.game_dir)
             .join("versions")
             .join(&instance.name);
-        // Windows 取消安装后下载线程可能仍占用文件，给它约 3 秒释放句柄。
-        let mut retries = 10;
         loop {
             match std::fs::remove_dir_all(&version_dir) {
                 Ok(()) => break,
@@ -3477,7 +3495,7 @@ mod tests {
             .unwrap();
 
         // 正常删除：目录可删 → Ok(Some)，记录与目录均消失
-        let removed = service.delete_blocking(&inst.id);
+        let removed = service.delete_blocking(&inst.id, 10);
         assert!(removed.is_ok(), "正常删除应成功: {removed:?}");
         assert!(!version_dir.is_dir(), "版本目录应被删除");
 
@@ -3495,7 +3513,7 @@ mod tests {
                 Some(true),
             ))
             .unwrap();
-        let result = service.delete_blocking(&inst2.id);
+        let result = service.delete_blocking(&inst2.id, 10);
         let record_restored = service.get_by_id(&inst2.id).is_some();
 
         if cfg!(windows) {

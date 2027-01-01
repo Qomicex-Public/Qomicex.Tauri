@@ -2299,7 +2299,7 @@ async fn install_instance(
         .await;
         if result.is_err() {
             // 回滚：安装失败/取消 → 删除实例记录 + 版本隔离目录，不残留不可用空实例。
-            if let Err(delete_err) = inst_svc.try_delete(&inst_id_inner).await {
+            if let Err(delete_err) = inst_svc.rollback_install(&inst_id_inner).await {
                 let result_err = result.as_ref().err().map(String::as_str).unwrap_or("");
                 return Err(format!(
                     "{result_err}；另：{delete_err}，实例记录已保留，请手动删除或重试"
