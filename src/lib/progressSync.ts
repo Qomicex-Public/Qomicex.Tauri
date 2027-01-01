@@ -140,10 +140,9 @@ function pruneDismissed(liveIds: Set<string>) {
   if (changed) persistDismissed()
 }
 
-const prevInstallIds = new Set<string>()
 const prevJavaIds = new Set<string>()
 const checkedStaleJavaIds = new Set<string>()
-const checkedStaleInstallIds = new Set<string>()
+const checkedStaleInstallIds = new Map<string, symbol>()
 const staleFileChecks = new Map<string, { attempts: number; lastAt: number; inFlight?: boolean }>()
 
 /**
@@ -216,6 +215,19 @@ function applyIfActive(taskId: string, patch: Partial<DownloadTask>) {
   if (!cur) return
   if (cur.status !== 'queued' && cur.status !== 'downloading' && cur.status !== 'paused' && cur.status !== 'awaiting-files') return
   updateTask(taskId, patch)
+}
+
+async function verifyInstall(instanceId: string, stillMissing: () => boolean) {
+  for (const delay of [500, 1500]) {
+    try {
+      return await getInstallProgress(instanceId)
+    }
+    catch {
+      await new Promise(resolve => setTimeout(resolve, delay))
+      if (!stillMissing()) return
+    }
+  }
+  return getInstallProgress(instanceId)
 }
 
 function applySnapshot(payload: ProgressPayload, t: Translate) {
@@ -384,14 +396,19 @@ function applySnapshot(payload: ProgressPayload, t: Translate) {
           completedAt: newStatus === 'completed' ? new Date().toISOString() : undefined,
         })
       } else if (!checkedStaleInstallIds.has(task.instanceId)) {
-        checkedStaleInstallIds.add(task.instanceId)
+        const check = Symbol()
+        checkedStaleInstallIds.set(task.instanceId, check)
         // 等待补全的任务不依赖 tracker（重启后后端没有这条记录）：以磁盘清单为准，
         // 否则 not-started 会把「等用户补文件」误判成任务过期。
         if (task.status === 'awaiting-files') {
           reconcileBlockedTask(task.id, task.instanceId, t)
           continue
         }
-        getInstallProgress(task.instanceId).then(p => {
+        const instanceId = task.instanceId
+        const stillMissing = () => checkedStaleInstallIds.get(instanceId) === check &&
+          getTasks().some(item => item.id === task.id && item.instanceId === instanceId && !item.retryPending)
+        verifyInstall(instanceId, stillMissing).then(p => {
+          if (!stillMissing()) return
           if (!p || p.status === 'not-started') {
             const taskId = task.id
             const instId = task.instanceId!
@@ -457,29 +474,12 @@ function applySnapshot(payload: ProgressPayload, t: Translate) {
             applyIfActive(task.id, { status: p.status, error: p.error || undefined })
           }
         }).catch(() => {
+          if (!stillMissing()) return
           applyIfActive(task.id, { status: 'failed', error: t('downloads.errors.cannotVerify') })
         })
       }
     }
   }
-
-  const currentIds = new Set(payload.installs.map(i => i.instanceId))
-  for (const prevId of prevInstallIds) {
-    if (!currentIds.has(prevId)) {
-      // 只认安装卡：同实例的资源批次卡不走安装 tracker 的结论
-      const lost = getTasks().find(tk => isInstallTask(tk) && tk.instanceId === prevId && (tk.status === 'downloading' || tk.status === 'paused'))
-      if (lost) {
-        const lostId = lost.id
-        getInstallProgress(prevId).then(p => {
-          if (p.status === 'completed') applyIfActive(lostId, { status: 'completed', progress: 100, completedAt: new Date().toISOString() })
-          // not-started 交给磁盘恢复路径处理：这里判成 cancelled 会把待补全卡片直接关掉。
-          else if (p.status === 'failed' || p.status === 'cancelled') applyIfActive(lostId, { status: p.status })
-        }).catch(() => {})
-      }
-    }
-  }
-  prevInstallIds.clear()
-  for (const id of currentIds) prevInstallIds.add(id)
 
   const currentJavaIds = new Set(payload.javaDownloads.map(j => j.taskId))
   for (const prevId of prevJavaIds) {
