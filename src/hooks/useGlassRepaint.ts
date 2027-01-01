@@ -5,6 +5,10 @@ import { useEffect } from 'react'
 
 const REPAINT_CLASS = 'glass-repaint'
 
+function needsRepaint(): boolean {
+  return (document.documentElement.dataset.material ?? 'default') !== 'default'
+}
+
 /**
  * 强制玻璃表面重新采样背景（WebView2/Chromium 的 backdrop-filter 首帧问题）。
  *
@@ -15,7 +19,7 @@ const REPAINT_CLASS = 'glass-repaint'
 function repaintGlass(): void {
   const root = document.documentElement
   // 默认材质本来就没有 blur，跳过。
-  if ((root.dataset.material ?? 'default') === 'default') return
+  if (!needsRepaint()) return
   root.classList.add(REPAINT_CLASS)
   // 读取布局强制样式重算；add/remove 在同一任务内完成，不会实际画出一帧无 blur 的状态。
   void document.body.offsetHeight
@@ -32,7 +36,7 @@ let repaintScheduled = 0
  * 调用本函数，模糊恢复时机才准确，不再依赖鼠标移入。
  */
 export function queueGlassRepaint(): void {
-  if (repaintScheduled) return
+  if (repaintScheduled || !needsRepaint()) return
   repaintScheduled = window.requestAnimationFrame(() => {
     repaintScheduled = 0
     repaintGlass()
@@ -46,8 +50,8 @@ export function queueGlassRepaint(): void {
 export function useGlassRepaint(routeKey: string): void {
   // 路由切换：入场动画期间（约 150-300ms）合成层在变，动画结束后再补一次。
   useEffect(() => {
-    const first = window.setTimeout(repaintGlass, 0)
-    const settled = window.setTimeout(repaintGlass, 450)
+    const first = window.setTimeout(queueGlassRepaint, 0)
+    const settled = window.setTimeout(queueGlassRepaint, 450)
     return () => {
       clearTimeout(first)
       clearTimeout(settled)
@@ -55,49 +59,51 @@ export function useGlassRepaint(routeKey: string): void {
   }, [routeKey])
 
   useEffect(() => {
-    let scheduled = 0
-    const schedule = () => {
-      if (scheduled) return
-      scheduled = window.requestAnimationFrame(() => {
-        scheduled = 0
-        repaintGlass()
-      })
-    }
-
-    // 背景图/视频异步加载完成后，已绘制的玻璃表面需要重新采样。
     const onMediaLoad = (e: Event) => {
-      if (e.target instanceof HTMLImageElement || e.target instanceof HTMLVideoElement) schedule()
+      if (e.target instanceof HTMLImageElement || e.target instanceof HTMLVideoElement) queueGlassRepaint()
     }
-    document.addEventListener('load', onMediaLoad, true)
 
-    // 动态插入的卡片（搜索/加载更多/对话框）与材质切换。
-    const observer = new MutationObserver((mutations) => {
+    const cards = new MutationObserver((mutations) => {
+      if (repaintScheduled) return
       for (const mutation of mutations) {
-        if (mutation.type === 'attributes') {
-          schedule()
-          return
-        }
-        for (const node of Array.from(mutation.addedNodes)) {
+        for (const node of mutation.addedNodes) {
           if (
             node instanceof Element &&
             (node.matches('.glass-surface') || node.querySelector('.glass-surface'))
           ) {
-            schedule()
+            queueGlassRepaint()
             return
           }
         }
       }
     })
-    observer.observe(document.body, { childList: true, subtree: true })
-    observer.observe(document.documentElement, {
+
+    const stopWatching = () => {
+      cards.disconnect()
+      document.removeEventListener('load', onMediaLoad, true)
+    }
+    const watchMaterial = () => {
+      if (!needsRepaint()) {
+        stopWatching()
+        return
+      }
+      cards.observe(document.body, { childList: true, subtree: true })
+      document.addEventListener('load', onMediaLoad, true)
+    }
+
+    const material = new MutationObserver(() => {
+      watchMaterial()
+      queueGlassRepaint()
+    })
+    material.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['data-material'],
     })
+    watchMaterial()
 
     return () => {
-      document.removeEventListener('load', onMediaLoad, true)
-      observer.disconnect()
-      if (scheduled) cancelAnimationFrame(scheduled)
+      material.disconnect()
+      stopWatching()
     }
   }, [])
 }
