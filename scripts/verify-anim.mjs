@@ -37,8 +37,16 @@ function check(name, ok, detail = '') {
 const FRAME_RECORDER = () => {
   window.__qmxFrames = []
   window.__qmxSkeletonFrames = []
+  window.__qmxSettingsNav = []
   const start = performance.now()
   const tick = () => {
+    if (location.pathname === '/settings' && window.__qmxSettingsNav.length < 120) {
+      const nav = document.querySelector('main .flex-col > .anim-indicator')?.parentElement
+      const buttons = nav?.querySelectorAll(':scope > button')
+      if (buttons?.length) {
+        window.__qmxSettingsNav.push(Array.from(buttons, (button) => Number(getComputedStyle(button).opacity)))
+      }
+    }
     const skeleton = document.querySelector('main [data-skeleton]')
     if (skeleton) {
       window.__qmxSkeletonFrames.push({
@@ -107,6 +115,13 @@ try {
   // 30s 只够热缓存，CI 与新机器必挂。
   await page.waitForSelector('main [data-reveal]', { timeout: 90000 })
   await page.waitForTimeout(900)
+  const navFrames = await page.evaluate(() => window.__qmxSettingsNav)
+  check('设置二级导航：首帧隐藏，逐项入场期间无回闪',
+    navFrames.length > 1 &&
+    navFrames[0].every((opacity) => opacity === 0) &&
+    navFrames.every((frame, i) => !i || frame.every((opacity, j) => opacity >= (navFrames[i - 1][j] ?? 0))) &&
+    navFrames.at(-1).every((opacity) => opacity === 1),
+    `首帧 ${navFrames[0]} / 末帧 ${navFrames.at(-1)}`)
   // 首次启动可能有 EULA/引导弹窗挡住点击：连续 Esc 关掉
   for (let i = 0; i < 5; i++) {
     if (!(await page.$('div.fixed.inset-0.z-50'))) break

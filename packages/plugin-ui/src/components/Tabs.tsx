@@ -129,7 +129,7 @@ export function Tabs({ tabs, activeTab, onChange, className, orientation = 'hori
               ref={(el) => { if (el) tabsRef.current.set(tab.id, el) }}
               onClick={() => onChange(tab.id)}
               className={cn(
-                'flex items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-left text-sm transition-all duration-200 relative z-10',
+                'flex items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-left text-sm transition-colors duration-200 relative z-10',
                 // 只有横排标签不换行；竖排（设置页二级导航、插件名）保持可换行
                 vertical ? '' : 'whitespace-nowrap',
                 isActive
