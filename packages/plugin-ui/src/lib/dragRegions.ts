@@ -464,7 +464,7 @@ function onGestureEnd(): void {
 
 const CONTAINMENT_ATTR = 'data-qomicex-scroll-contained'
 
-/** 已处理元素集合（用于幂等跳过，避免重复计算 computed style）。 */
+/** 只缓存已设置限制的容器，普通节点后续仍可能变为可滚动。 */
 const containedElements = new WeakSet<Element>()
 
 /**
@@ -485,11 +485,11 @@ function containScrollers(elements: Iterable<Element>): void {
   const scrollers: HTMLElement[] = []
   for (const el of elements) {
     if (!(el instanceof HTMLElement) || containedElements.has(el)) continue
-    containedElements.add(el)
     const style = getComputedStyle(el)
     if (!overflowIsScrollable(style, 'overflowY') && !overflowIsScrollable(style, 'overflowX')) {
       continue
     }
+    containedElements.add(el)
     scrollers.push(el)
   }
   for (const el of scrollers) {
@@ -502,16 +502,30 @@ function containScrollers(elements: Iterable<Element>): void {
 
 let containmentTimer: ReturnType<typeof setTimeout> | null = null
 const pendingRoots = new Set<Element>()
+const changedElements = new Set<HTMLElement>()
+const inlineOverflow = new WeakMap<HTMLElement, string>()
 
 /** 防抖重扫：覆盖后挂载的 Dialog / 菜单 / 列表 / 异步内容。 */
 function scheduleContainmentRescan(records: MutationRecord[]): void {
   if (!ENABLE_SCROLL_CONTAINMENT) return
   for (const record of records) {
+    if (record.type === 'attributes') {
+      const el = record.target
+      if (!(el instanceof HTMLElement) || containedElements.has(el) || el.hasAttribute('data-anim-clone')) continue
+      if (record.attributeName === 'style') {
+        // GSAP 每帧写 transform 和 opacity，不应触发滚动检测。
+        const overflow = el.style.overflowX + '/' + el.style.overflowY
+        if (overflow === (inlineOverflow.get(el) ?? '/')) continue
+        inlineOverflow.set(el, overflow)
+      }
+      changedElements.add(el)
+      continue
+    }
     for (const node of record.addedNodes) {
       if (node instanceof HTMLElement && !node.hasAttribute('data-anim-clone')) pendingRoots.add(node)
     }
   }
-  if (containmentTimer || !pendingRoots.size) return
+  if (containmentTimer || (!pendingRoots.size && !changedElements.size)) return
   containmentTimer = setTimeout(() => {
     containmentTimer = null
     const elements = new Set<Element>()
@@ -521,6 +535,10 @@ function scheduleContainmentRescan(records: MutationRecord[]): void {
       for (const child of root.querySelectorAll('*')) elements.add(child)
     }
     pendingRoots.clear()
+    for (const el of changedElements) {
+      if (el.isConnected) elements.add(el)
+    }
+    changedElements.clear()
     containScrollers(elements)
   }, CONTAINMENT_RESCAN_DEBOUNCE_MS)
 }
@@ -576,9 +594,13 @@ export function installDragRegions(): void {
   document.addEventListener('mouseup', onGestureEnd)
 
   // C1：滚动抑制 + 后挂载内容重扫
+  if (!ENABLE_SCROLL_CONTAINMENT) return
+  document.documentElement.setAttribute('data-scroll-containment', '')
   applyScrollContainment()
   if (typeof MutationObserver !== 'undefined') {
     const observer = new MutationObserver(scheduleContainmentRescan)
-    observer.observe(document.body, { childList: true, subtree: true })
+    observer.observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'],
+    })
   }
 }

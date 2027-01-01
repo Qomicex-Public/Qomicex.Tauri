@@ -169,7 +169,7 @@
     overscroll-behavior: none;
   }
 
-  :where(.overflow-auto, .overflow-x-auto, .overflow-y-auto, .overflow-scroll, .overflow-x-scroll, .overflow-y-scroll) {
+  :where(html[data-scroll-containment]) :where(.overflow-auto, .overflow-x-auto, .overflow-y-auto, .overflow-scroll, .overflow-x-scroll, .overflow-y-scroll) {
     overscroll-behavior: contain;
   }
 
