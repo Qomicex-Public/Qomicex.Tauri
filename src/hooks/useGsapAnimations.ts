@@ -86,7 +86,7 @@ export function useAnimatedList<T extends HTMLElement>(
   const targetRef = useRef<HTMLElement | null>(null)
   const observerRef = useRef<MutationObserver | null>(null)
   const tweensRef = useRef(new Map<gsap.core.Tween, HTMLElement>())
-  const clonesRef = useRef(new Map<string, HTMLElement>())
+  const clonesRef = useRef(new Map<string, { clone: HTMLElement; tween: gsap.core.Tween }>())
   const lastScrollAtRef = useRef(0)
   const scrollTopRef = useRef(0)
   const scrollerRef = useRef<HTMLElement | null>(null)
@@ -110,8 +110,9 @@ export function useAnimatedList<T extends HTMLElement>(
 
     const tweens = tweensRef.current
     const clones = clonesRef.current
-    for (const [key, clone] of clones) {
+    for (const [key, { clone, tween }] of clones) {
       if (!next.has(key)) continue
+      tween.kill()
       clone.remove()
       clones.delete(key)
     }
@@ -121,6 +122,8 @@ export function useAnimatedList<T extends HTMLElement>(
       tweens.delete(tween)
     }
     const track = (owner: HTMLElement, tween: gsap.core.Tween) => {
+      // 无延迟的零时长补间在构造时已经同步执行了 onComplete。
+      if (tween.totalDuration() === 0 && tween.delay() === 0) return
       const complete = tween.eventCallback('onComplete')
       tweens.set(tween, owner)
       tween.eventCallback('onInterrupt', () => { tweens.delete(tween) })
@@ -211,9 +214,8 @@ export function useAnimatedList<T extends HTMLElement>(
       clone.style.pointerEvents = 'none'
       clone.style.zIndex = '9999'
       clone.dataset.animClone = ''
-      clones.set(key, clone)
       document.body.appendChild(clone)
-      track(clone, gsap.to(clone, {
+      const tween = gsap.to(clone, {
         opacity: 0,
         y: -8,
         scale: 0.96,
@@ -222,10 +224,11 @@ export function useAnimatedList<T extends HTMLElement>(
         force3D: motion.gpu,
         onComplete: () => {
           clone.remove()
-          clones.delete(key)
+          if (clones.get(key)?.clone === clone) clones.delete(key)
           queueGlassRepaint()
         },
-      }))
+      })
+      if (clone.isConnected) clones.set(key, { clone, tween })
     }
 
     // ---- 逐项入场：新增 key，按 DOM 顺序错位 ----
@@ -296,27 +299,41 @@ export function useAnimatedList<T extends HTMLElement>(
     // ---- FLIP：位置变化的旧条目补间到新位置 ----
     if (opts.batchWrapperMoves) {
       if (scrolling || (isAppend && !interrupted)) return
-      const moves: { entry: SnapshotEntry; dx: number; dy: number }[] = []
+      const moves: { entry: SnapshotEntry; dx: number; dy: number; content?: HTMLElement[] }[] = []
+      const blur = (document.documentElement.dataset.material ?? 'default') !== 'default'
       for (const move of diff.move) {
         const entry = next.get(move.key)
         if (!entry || !inViewport(entry)) continue
-        moves.push({ ...move, entry })
+        const glass = blur && entry.el.querySelector<HTMLElement>('.glass-surface')
+        const content = glass
+          ? Array.from(glass.children).filter((child): child is HTMLElement =>
+            child instanceof HTMLElement && !containsGlass(child))
+          : undefined
+        moves.push({ ...move, entry, content })
         if (moves.length === MAX_ANIMATE_ITEMS) break
       }
       if (!moves.length) return
 
       const state = { remaining: 1 }
       const render = () => {
-        for (const { entry, dx, dy } of moves) {
+        for (const { entry, dx, dy, content } of moves) {
           const x = dx * state.remaining
           const y = dy * state.remaining
+          if (content) {
+            for (const child of content) child.style.translate = `${x}px ${y}px`
+            continue
+          }
           entry.el.style.transform = motion.gpu
             ? `translate3d(${x}px,${y}px,0)`
             : `translate(${x}px,${y}px)`
         }
       }
       const clear = () => {
-        for (const { entry } of moves) entry.el.style.transform = ''
+        for (const { entry, content } of moves) {
+          if (content) {
+            for (const child of content) child.style.translate = ''
+          } else entry.el.style.transform = ''
+        }
         stopMoves.current = null
       }
       render()
@@ -389,7 +406,10 @@ export function useAnimatedList<T extends HTMLElement>(
       scroller?.removeEventListener('scroll', onScroll)
       for (const tween of tweensRef.current.keys()) tween.kill()
       tweensRef.current.clear()
-      for (const clone of clonesRef.current.values()) clone.remove()
+      for (const { clone, tween } of clonesRef.current.values()) {
+        tween.kill()
+        clone.remove()
+      }
       clonesRef.current.clear()
       targetRef.current = null
       snapshotRef.current = new Map()
