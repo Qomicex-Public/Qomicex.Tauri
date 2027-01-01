@@ -11,7 +11,8 @@
 //! ⚠️ Server compatibility: machine-code construction and the AES-GCM envelope
 //! follow the C# CryptHelper exactly. End-to-end parity against the real
 //! license server must still be verified with a genuine license.
-#![allow(dead_code)]
+
+#![cfg_attr(not(feature = "license-required"), allow(dead_code))]
 
 #[cfg(feature = "license-required")]
 use crate::services::license::license_file_path;
