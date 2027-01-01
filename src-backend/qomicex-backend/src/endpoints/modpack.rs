@@ -802,7 +802,7 @@ async fn multimc_import_impl(
         if result.is_err() {
             // 回滚：删除实例记录 + 版本隔离目录。
             // 目录删除失败 → 保留记录防幽灵实例复活，错误并入任务失败信息。
-            if let Err(e) = inst_svc.try_delete(&inst_id_inner) {
+            if let Err(e) = inst_svc.try_delete(&inst_id_inner).await {
                 let msg = format!(
                     "{}；另：{e}，实例记录已保留，请手动删除或重试",
                     result.as_ref().err().map(String::as_str).unwrap_or("")
@@ -1247,7 +1247,7 @@ async fn technic_import_impl(
         if result.is_err() {
             // 回滚：删除实例记录 + 版本隔离目录（同 MultiMC：删除失败保留记录
             // 防幽灵实例，错误并入任务失败信息）。
-            if let Err(e) = inst_svc.try_delete(&inst_id_inner) {
+            if let Err(e) = inst_svc.try_delete(&inst_id_inner).await {
                 let msg = format!(
                     "{}；另：{e}，实例记录已保留，请手动删除或重试",
                     result.as_ref().err().map(String::as_str).unwrap_or("")
@@ -1783,7 +1783,7 @@ pub(crate) async fn solder_import_impl(
         if result.is_err() {
             // 回滚实例记录 + 版本隔离目录（同 technic_import_impl；删除失败保留
             // 记录防幽灵实例，错误并入任务失败信息）。
-            if let Err(e) = inst_svc.try_delete(&inst_id_inner) {
+            if let Err(e) = inst_svc.try_delete(&inst_id_inner).await {
                 let msg = format!(
                     "{}；另：{e}，实例记录已保留，请手动删除或重试",
                     result.as_ref().err().map(String::as_str).unwrap_or("")
@@ -3959,7 +3959,7 @@ impl ModpackServiceData {
                 // 删除实例记录 + 版本隔离目录（已暂存时目录不存在，只剩记录）。
                 // 共享目录（libraries/assets/非隔离 mods）不清理，避免误删。
                 // 目录删除失败 → 保留记录防幽灵实例复活，错误并入任务失败信息。
-                if let Err(e) = inst_svc.try_delete(&inst_id_inner) {
+                if let Err(e) = inst_svc.try_delete(&inst_id_inner).await {
                     let msg = format!(
                         "{}；另：{e}，实例记录已保留，请手动删除或重试",
                         result.as_ref().err().map(String::as_str).unwrap_or("")

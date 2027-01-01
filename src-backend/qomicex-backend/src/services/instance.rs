@@ -780,10 +780,15 @@ impl InstanceService {
         Ok(())
     }
 
-    pub fn delete(&self, id: &str) -> Option<GameInstance> {
-        // 旧语义保留（调用方只关心记录是否存在）；目录删除失败静默的缺口由
-        // try_delete 承接（安装回滚/手动删除端点应改用 try_delete）。
-        self.try_delete(id).ok().flatten()
+    pub async fn try_delete(
+        self: &std::sync::Arc<Self>,
+        id: &str,
+    ) -> Result<Option<GameInstance>, String> {
+        let service = self.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || service.delete_blocking(&id))
+            .await
+            .map_err(|e| format!("实例删除任务失败: {e}"))?
     }
 
     /// 删除实例记录 + 版本隔离目录（目录删除失败 → Err，记录已回滚保留）。
@@ -791,7 +796,7 @@ impl InstanceService {
     /// 顺序：先删记录（防删除期间被扫描/启动引用），再删目录；目录删除失败时
     /// **恢复记录**并返回 Err——否则残留目录会被 sync_from_disk 反推成幽灵实例
     /// （新 id 复活）。Windows 下目录被占用（游戏进程/杀软扫描）多为瞬态，先短重试。
-    pub fn try_delete(&self, id: &str) -> Result<Option<GameInstance>, String> {
+    fn delete_blocking(&self, id: &str) -> Result<Option<GameInstance>, String> {
         let mut default_guard = self.default_id.lock().unwrap_or_else(|p| p.into_inner());
         if default_guard.as_deref() == Some(id) {
             *default_guard = None;
@@ -813,21 +818,23 @@ impl InstanceService {
             instance
         };
 
-        // 删除版本隔离目录 {gameDir}/versions/{name}（重试 3 次，间隔 200ms）
+        // 删除版本隔离目录 {gameDir}/versions/{name}
         let version_dir = std::path::Path::new(&instance.game_dir)
             .join("versions")
             .join(&instance.name);
-        let mut removed = !version_dir.is_dir();
-        // Windows 上刚取消/刚下载完的目录常被下载线程、杀软或索引服务短暂占用；
-        // 600ms 的重试窗口不够（issue #224 的「取消后残留 jar 实例」），放宽到约 3s。
-        for _ in 0..10 {
-            if std::fs::remove_dir_all(&version_dir).is_ok() {
-                removed = true;
-                break;
+        // Windows 取消安装后下载线程可能仍占用文件，给它约 3 秒释放句柄。
+        let mut retries = 10;
+        loop {
+            match std::fs::remove_dir_all(&version_dir) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) if retries > 0 => {
+                    retries -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    continue;
+                }
+                Err(_) => {}
             }
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        }
-        if !removed {
             // 目录删不掉 → 恢复记录，避免残留目录被扫描反推成幽灵实例
             if let Err(e) = self.create(instance.clone()) {
                 tracing::error!(error = %e, "恢复实例记录失败");
@@ -3423,6 +3430,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[tokio::test]
+    async fn delete_missing_directory_skips_retries() {
+        let root = std::env::temp_dir().join(format!("qomicex-delete-{}", uuid::Uuid::new_v4()));
+        let service = std::sync::Arc::new(InstanceService::new_for_test(&root));
+        let inst = service
+            .create(make_instance("Missing", root.to_str().unwrap(), Some(true)))
+            .unwrap();
+        let dir = root.join("versions").join("Missing");
+        if dir.exists() {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            service.try_delete(&inst.id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.unwrap().id, inst.id);
+        assert!(service.get_by_id(&inst.id).is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn try_delete_recovers_record_when_dir_undeletable() {
         let _guard = ENV_LOCK.lock().unwrap();
@@ -3447,7 +3477,7 @@ mod tests {
             .unwrap();
 
         // 正常删除：目录可删 → Ok(Some)，记录与目录均消失
-        let removed = service.try_delete(&inst.id);
+        let removed = service.delete_blocking(&inst.id);
         assert!(removed.is_ok(), "正常删除应成功: {removed:?}");
         assert!(!version_dir.is_dir(), "版本目录应被删除");
 
@@ -3465,7 +3495,7 @@ mod tests {
                 Some(true),
             ))
             .unwrap();
-        let result = service.try_delete(&inst2.id);
+        let result = service.delete_blocking(&inst2.id);
         let record_restored = service.get_by_id(&inst2.id).is_some();
 
         if cfg!(windows) {
