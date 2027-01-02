@@ -13,6 +13,8 @@ mod ipc;
 mod middleware;
 mod models;
 mod services;
+#[cfg(target_os = "android")]
+pub use services::plugin::EmbeddedPluginRuntime;
 mod settings;
 mod state;
 #[cfg(test)]

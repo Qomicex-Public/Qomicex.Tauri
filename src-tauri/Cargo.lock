@@ -6358,6 +6358,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tokio",
  "uuid",
  "wasmtime",

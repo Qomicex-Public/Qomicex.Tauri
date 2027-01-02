@@ -487,6 +487,10 @@ const res = await __PLUGIN_API__.callWasm('dev.example.wasmplugin', 'on_load')
 const ids = await __PLUGIN_API__.listWasmPlugins()
 ```
 
+- Android ARM64 与 x86_64 使用带 token 的进程内后端。安装、回滚、卸载、状态更新或重新扫描后，下一次 WASM 请求会刷新运行时。
+- 每次 invoke 都是独立调用。请求超时或连接断开时，已开始的调用仍可能完成。客户端不得自动重试有副作用的导出，应先核对操作结果。
+- Android 上模块实例化和每次导出各有 1000 万 Wasmtime fuel，单个模块最多使用一块 64 MiB 线性内存。日志、数据库键和值分别限制为 4 KiB、256 B、64 KiB。
+- Android 插件按 ID 独立存储数据，每个数据库最多 4096 个键，JSON 文件上限为 1 MiB。调用成功时原子替换文件，调用失败时丢弃该次待写入的数据。
 - 后端代理端点：`GET /api/plugins/wasm`、`GET /api/plugins/wasm/{id}`、`POST /api/plugins/wasm/{id}/invoke`
 - 权限：`wasm:execute`
 - WASM 插件要求：manifest `layers` 含 `l3` + 包内含 `plugin.wasm`（wasmtime 核心模块）

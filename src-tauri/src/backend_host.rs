@@ -111,6 +111,15 @@ async fn start(app: &tauri::AppHandle) -> Result<RunningBackend, String> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     qomicex_backend::init_embedded_logging();
     let (state, router) = qomicex_backend::embedded_router_with_token(token.clone());
+    #[cfg(all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    match tokio::task::spawn_blocking(crate::plugin_gateway::loader::PluginRuntime::new).await {
+        Ok(Ok(runtime)) => state.plugin_gateway.attach(runtime),
+        Ok(Err(error)) => log::warn!("[gateway] initialization failed: {error:#}"),
+        Err(error) => log::warn!("[gateway] initialization task failed: {error}"),
+    }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .map_err(|e| format!("绑定回环端口失败: {e}"))?;

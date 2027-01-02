@@ -300,6 +300,9 @@ impl AppState {
         let plugin_permissions = Arc::new(PluginPermissionStore::new());
         let plugin_auth = Arc::new(FileAuthService::new());
         let plugin_processes = Arc::new(PluginProcessService::new());
+        #[cfg(target_os = "android")]
+        let plugin_gateway = Arc::new(PluginGatewayClient::new(plugin_store.clone()));
+        #[cfg(not(target_os = "android"))]
         let plugin_gateway = Arc::new(PluginGatewayClient::new(http_client.clone()));
         let settings = Arc::new(RwLock::new(settings_now.clone()));
         let curseforge_fetch = CurseForgeVersionFetchService::new_with_config(
