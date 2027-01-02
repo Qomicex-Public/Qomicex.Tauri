@@ -722,20 +722,22 @@ fn loader_provided_ids(
     }
     if loader == "quilt" {
         const PROPERTY: &str = "loader.disable_builtin_mixin_extras";
-        let last_value = jvm_args
+        let last_is_true = jvm_args
             .map(split_command_line)
             .into_iter()
             .flatten()
             .rev()
             .find_map(|arg| {
                 let suffix = arg.strip_prefix("-D")?.strip_prefix(PROPERTY)?;
-                if suffix.is_empty() {
-                    Some("")
+                Some(if suffix.is_empty() {
+                    false
                 } else {
-                    suffix.strip_prefix('=')
-                }
+                    suffix
+                        .strip_prefix('=')
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                })
             });
-        if last_value.is_some_and(|value| value.eq_ignore_ascii_case("true")) {
+        if last_is_true == Some(true) {
             return Vec::new();
         }
     }
