@@ -140,6 +140,7 @@ impl WorldViewService {
             return legacy_starts(&dir, kind);
         }
         let mut results = Vec::new();
+        let single = points.len() == 1;
         for &[x, z] in points {
             match lookup(&dir, kind, x, z) {
                 Ok(Some(point)) => {
@@ -148,6 +149,7 @@ impl WorldViewService {
                     }
                 }
                 Ok(None) => {}
+                Err(error) if single => return Err(error),
                 Err(error) => tracing::warn!(%error, x, z, kind, "批量结构核对跳过无法读取的候选"),
             }
         }
@@ -413,6 +415,7 @@ mod tests {
         svc.open("w".into(), &dir, crate::test_support::saves())
             .unwrap();
         assert!(svc.structure_start("w", "village", 8, 8).is_err());
+        assert!(svc.structure_batch("w", "village", &[[8, 8]]).is_err());
         assert_eq!(
             svc.structure_batch("w", "village", &[[8, 8], [520, 8]])
                 .unwrap(),

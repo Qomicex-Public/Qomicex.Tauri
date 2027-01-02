@@ -898,11 +898,136 @@ pub(super) fn load_level_preview(level_dat: &Path) -> Option<LevelPreview> {
     let decompressed = decompress_gzip(&bytes).ok()?;
     let (_, root) = super::nbt::parse(&decompressed).ok()?;
     let data = root.get("Data")?;
+    let (structures, seed_map) = level_predictions(data, level_dat);
     Some(LevelPreview {
         player: data.get("Player").and_then(parse_player),
-        structures: super::structures::generation(data),
-        seed_map: super::seed_map::SeedMap::from_data(data),
+        structures,
+        seed_map,
     })
+}
+
+fn level_predictions(
+    data: &super::nbt::Tag,
+    level_dat: &Path,
+) -> (
+    Option<super::structures::Generation>,
+    Option<super::seed_map::SeedMap>,
+) {
+    if enabled_datapacks_override_worldgen(data, level_dat) {
+        return (None, None);
+    }
+    (
+        super::structures::generation(data),
+        super::seed_map::SeedMap::from_data(data),
+    )
+}
+
+fn enabled_datapacks_override_worldgen(data: &super::nbt::Tag, level_dat: &Path) -> bool {
+    let Some(enabled) = data
+        .get("DataPacks")
+        .and_then(|packs| packs.get("Enabled"))
+        .and_then(super::nbt::Tag::as_list)
+    else {
+        return false;
+    };
+    let Some(root) = level_dat.parent().map(|dir| dir.join("datapacks")) else {
+        return false;
+    };
+    enabled
+        .iter()
+        .filter_map(super::nbt::Tag::as_str)
+        .filter_map(|id| id.strip_prefix("file/"))
+        .filter(|name| valid_datapack_name(name))
+        .any(|name| {
+            let direct = root.join(name);
+            if direct.is_dir() {
+                return datapack_dir_overrides_worldgen(&direct);
+            }
+            if direct.is_file() {
+                return direct
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                    && datapack_zip_overrides_worldgen(&direct);
+            }
+            let zipped = root.join(format!("{name}.zip"));
+            zipped.is_file() && datapack_zip_overrides_worldgen(&zipped)
+        })
+}
+
+fn valid_datapack_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
+fn datapack_dir_overrides_worldgen(root: &Path) -> bool {
+    let Ok(namespaces) = std::fs::read_dir(root.join("data")) else {
+        return false;
+    };
+    namespaces.flatten().any(|entry| {
+        let Ok(file_type) = entry.file_type() else {
+            return false;
+        };
+        if !file_type.is_dir() {
+            return false;
+        }
+        let namespace = entry.file_name();
+        let Some(namespace) = namespace.to_str() else {
+            return false;
+        };
+        directory_has_file(&entry.path().join("worldgen"))
+            || (namespace == "minecraft" && directory_has_file(&entry.path().join("dimension")))
+    })
+}
+
+fn directory_has_file(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Ok(file_type) = entry.file_type() else {
+            return false;
+        };
+        file_type.is_file() || (file_type.is_dir() && directory_has_file(&entry.path()))
+    })
+}
+
+fn datapack_zip_overrides_worldgen(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    let overridden = archive
+        .file_names()
+        .flatten()
+        .any(|name| worldgen_resource(&name));
+    overridden
+}
+
+fn worldgen_resource(name: &str) -> bool {
+    if name.ends_with('/') {
+        return false;
+    }
+    let Some(rest) = name.strip_prefix("data/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let Some(namespace) = parts.next().filter(|part| !part.is_empty()) else {
+        return false;
+    };
+    let Some(kind) = parts.next().filter(|part| !part.is_empty()) else {
+        return false;
+    };
+    let Some(_) = parts.next().filter(|part| !part.is_empty()) else {
+        return false;
+    };
+    kind == "worldgen" || (namespace == "minecraft" && kind == "dimension")
 }
 
 fn parse_player(player: &super::nbt::Tag) -> Option<PlayerInfo> {
@@ -1000,4 +1125,142 @@ pub fn dimension_name(dim: i32, config_dir: &Path) -> Option<String> {
 
 pub fn find_level_dat(save_dir: &Path) -> PathBuf {
     save_dir.join("level.dat")
+}
+
+#[cfg(test)]
+mod datapack_prediction_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn compound(
+        entries: impl IntoIterator<Item = (&'static str, super::super::nbt::Tag)>,
+    ) -> super::super::nbt::Tag {
+        super::super::nbt::Tag::Compound(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+        )
+    }
+
+    fn level_data(enabled: &[&str], disabled: &[&str]) -> super::super::nbt::Tag {
+        use super::super::nbt::Tag;
+
+        let string = |value: &str| Tag::String(value.into());
+        let source = compound([
+            ("type", string("minecraft:multi_noise")),
+            ("preset", string("minecraft:overworld")),
+        ]);
+        let generator = compound([
+            ("type", string("minecraft:noise")),
+            ("settings", string("minecraft:overworld")),
+            ("biome_source", source),
+        ]);
+        let overworld = compound([("generator", generator)]);
+        let dimensions = compound([("minecraft:overworld", overworld)]);
+        let settings = compound([
+            ("generate_features", Tag::Byte(1)),
+            ("dimensions", dimensions),
+        ]);
+        let version = compound([("Name", string("1.20.1"))]);
+        let packs = compound([
+            (
+                "Enabled",
+                Tag::List(enabled.iter().map(|value| string(value)).collect()),
+            ),
+            (
+                "Disabled",
+                Tag::List(disabled.iter().map(|value| string(value)).collect()),
+            ),
+        ]);
+        compound([
+            ("Version", version),
+            ("WorldGenSettings", settings),
+            ("DataPacks", packs),
+        ])
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("qmx-datapack-{name}-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn assert_predictions(data: &super::super::nbt::Tag, dir: &Path, expected: bool) {
+        let (structures, seed_map) = level_predictions(data, &dir.join("level.dat"));
+        assert_eq!(structures.is_some(), expected);
+        assert_eq!(seed_map.is_some(), expected);
+    }
+
+    #[test]
+    fn enabled_folder_with_worldgen_disables_both_predictions() {
+        let dir = temp_dir("folder");
+        let resource = dir
+            .join("datapacks")
+            .join("override")
+            .join("data")
+            .join("example")
+            .join("worldgen")
+            .join("biome")
+            .join("test.json");
+        std::fs::create_dir_all(resource.parent().unwrap()).unwrap();
+        std::fs::write(&resource, b"{}").unwrap();
+
+        assert_predictions(&level_data(&["file/override"], &[]), &dir, false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn enabled_folder_without_worldgen_keeps_predictions() {
+        let dir = temp_dir("recipe");
+        let resource = dir
+            .join("datapacks")
+            .join("override")
+            .join("data")
+            .join("example")
+            .join("recipe")
+            .join("test.json");
+        std::fs::create_dir_all(resource.parent().unwrap()).unwrap();
+        std::fs::write(&resource, b"{}").unwrap();
+
+        assert_predictions(&level_data(&["file/override"], &[]), &dir, true);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn disabled_worldgen_pack_keeps_predictions() {
+        let dir = temp_dir("disabled");
+        let resource = dir
+            .join("datapacks")
+            .join("override")
+            .join("data")
+            .join("example")
+            .join("worldgen")
+            .join("biome")
+            .join("test.json");
+        std::fs::create_dir_all(resource.parent().unwrap()).unwrap();
+        std::fs::write(&resource, b"{}").unwrap();
+
+        assert_predictions(&level_data(&[], &["file/override"]), &dir, true);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn enabled_zip_with_dimension_override_disables_both_predictions() {
+        let dir = temp_dir("zip");
+        let datapacks = dir.join("datapacks");
+        std::fs::create_dir_all(&datapacks).unwrap();
+        let path = datapacks.join("override.zip");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        archive
+            .start_file(
+                "data/minecraft/dimension/overworld.json",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        archive.write_all(b"{}").unwrap();
+        archive.finish().unwrap();
+
+        assert_predictions(&level_data(&["file/override.zip"], &[]), &dir, false);
+        assert_predictions(&level_data(&["file/override"], &[]), &dir, false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
