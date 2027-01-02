@@ -25,6 +25,8 @@ use qomicex_core::api::options::OptionsProvider;
 use qomicex_core::models::expansion::curseforge::mod_loader_type;
 use qomicex_core::models::expansion::local::LevelDatSettings;
 use qomicex_core::models::local::OptionViewItem;
+use qomicex_core::util::command_line::split_command_line;
+use qomicex_core::util::version::compare_versions;
 
 use crate::error::{ApiError, ApiResult};
 use crate::services::instance::InstanceService;
@@ -677,6 +679,46 @@ async fn refresh_mods_cache(
     Ok(result)
 }
 
+fn loader_provided_ids(
+    loader: Option<&str>,
+    version: Option<&str>,
+    jvm_args: Option<&str>,
+) -> Vec<&'static str> {
+    let loader = loader.unwrap_or_default().trim().to_ascii_lowercase();
+    let (minimum, alias) = match loader.as_str() {
+        "fabric" => ("0.15.0", true),
+        "quilt" => ("0.23.0", true),
+        "neoforge" => ("20.2.84", false),
+        _ => return Vec::new(),
+    };
+    if !version.is_some_and(|version| {
+        compare_versions(version, minimum).is_some_and(|ordering| ordering.is_ge())
+    }) {
+        return Vec::new();
+    }
+    if loader == "quilt" {
+        let prefix = "-Dloader.disable_builtin_mixin_extras=";
+        let disabled = jvm_args
+            .map(split_command_line)
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|arg| arg.starts_with(prefix))
+            .is_some_and(|arg| {
+                arg.strip_prefix(prefix)
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+            });
+        if disabled {
+            return Vec::new();
+        }
+    }
+    if alias {
+        vec!["mixinextras", "com_github_llamalad7_mixinextras"]
+    } else {
+        vec!["mixinextras"]
+    }
+}
+
 // =====================================================================
 // Router (C# MapGroup prefix is "/api/instance/{id}/files")
 // =====================================================================
@@ -689,6 +731,10 @@ pub fn router() -> Router<SharedState> {
         .route("/instance/{id}/files/mods/progress", get(mods_progress))
         .route("/instance/{id}/files/installed-names", get(installed_names))
         .route("/instance/{id}/files/mods/metadata", get(mods_metadata))
+        .route(
+            "/instance/{id}/files/mods/loader-provided-ids",
+            get(mods_loader_provided_ids),
+        )
         .route("/instance/{id}/files/mods/enrich", post(mods_enrich))
         .route("/instance/{id}/files/mods/enable", post(enable_mod))
         .route("/instance/{id}/files/mods/disable", post(disable_mod))
@@ -1177,6 +1223,21 @@ async fn mods_metadata(
     // No cache / 目录已变动: 同步全量扫描 + write cache（一次返回正确数据）。
     let entries = refresh_mods_cache(&state, &id).await?;
     Ok(Json(entries).into_response())
+}
+
+async fn mods_loader_provided_ids(
+    AxumPath(id): AxumPath<String>,
+    State(state): State<SharedState>,
+) -> ApiResult<Json<Vec<&'static str>>> {
+    let instance = state
+        .instance
+        .get_by_id(&id)
+        .ok_or_else(|| instance_not_found(&id))?;
+    Ok(Json(loader_provided_ids(
+        instance.loader.as_deref(),
+        instance.loader_version.as_deref(),
+        instance.jvm_args.as_deref(),
+    )))
 }
 
 /// ModInfo → ModMetadataDto 映射（mods_metadata 与 mods_enrich 共用）。
@@ -3726,6 +3787,73 @@ mod tests {
         let cache: UpdateCacheEntry = serde_json::from_str(json).unwrap();
         assert_eq!(cache.loader, None);
         assert!(!update_cache_usable(&cache, Some("forge")));
+    }
+
+    #[test]
+    fn loader_provided_ids_follow_version_thresholds_and_aliases() {
+        assert_eq!(
+            loader_provided_ids(Some("Fabric"), Some("0.15.0"), None),
+            ["mixinextras", "com_github_llamalad7_mixinextras"]
+        );
+        assert!(loader_provided_ids(Some("fabric"), Some("0.14.25"), None).is_empty());
+        assert!(loader_provided_ids(Some("fabric"), None, None).is_empty());
+        assert!(loader_provided_ids(Some("fabric"), Some("0.15.x"), None).is_empty());
+        assert!(loader_provided_ids(Some("forge"), Some("47.1.0"), None).is_empty());
+        assert_eq!(
+            loader_provided_ids(Some("Quilt"), Some("0.23.0"), None),
+            ["mixinextras", "com_github_llamalad7_mixinextras"]
+        );
+        assert!(loader_provided_ids(Some("quilt"), Some("0.23.0-beta.1"), None).is_empty());
+        assert_eq!(
+            loader_provided_ids(Some("quilt"), Some("0.26.2-beta.1"), None),
+            ["mixinextras", "com_github_llamalad7_mixinextras"]
+        );
+        assert_eq!(
+            loader_provided_ids(Some("neoforge"), Some("20.2.84"), None),
+            ["mixinextras"]
+        );
+        assert!(loader_provided_ids(Some("neoforge"), Some("20.2.83"), None).is_empty());
+        assert!(loader_provided_ids(Some("neoforge"), Some("20.2.84-beta.1"), None).is_empty());
+        assert_eq!(
+            loader_provided_ids(Some("neoforge"), Some("21.1.233"), None),
+            ["mixinextras"]
+        );
+    }
+
+    #[test]
+    fn quilt_disable_flag_uses_last_command_line_value() {
+        let disabled = "-Dloader.disable_builtin_mixin_extras=true";
+        assert!(loader_provided_ids(Some("quilt"), Some("0.23.0"), Some(disabled)).is_empty());
+        assert!(loader_provided_ids(
+            Some("quilt"),
+            Some("0.23.0"),
+            Some(r#"-Xmx2G "-Dloader.disable_builtin_mixin_extras=true""#)
+        )
+        .is_empty());
+        assert_eq!(
+            loader_provided_ids(
+                Some("quilt"),
+                Some("0.23.0"),
+                Some(
+                    "-Dloader.disable_builtin_mixin_extras=true -Dloader.disable_builtin_mixin_extras=false"
+                )
+            )
+            .len(),
+            2
+        );
+        assert_eq!(
+            loader_provided_ids(Some("fabric"), Some("0.15.0"), Some(disabled)).len(),
+            2
+        );
+        assert_eq!(
+            loader_provided_ids(
+                Some("quilt"),
+                Some("0.23.0"),
+                Some("-Dloader.disable_builtin_mixin_extras=TRUE")
+            )
+            .len(),
+            0
+        );
     }
 
     #[test]
