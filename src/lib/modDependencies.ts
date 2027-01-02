@@ -85,39 +85,6 @@ const PLATFORM_PROVIDED_IDS: ReadonlySet<string> = new Set([
   'mcp',
 ])
 
-// 加载器内嵌的 MixinExtras 不在 mods 目录，Quilt 还允许通过 JVM 参数关闭。
-// https://fabricmc.net/2023/11/30/1203.html
-// https://quiltmc.org/en/changelog/quilt-loader/0.23.0/
-// https://github.com/LlamaLad7/MixinExtras#setup
-const MIXIN_EXTRAS_LOADERS: ReadonlyMap<string, readonly [number, number, number]> = new Map([
-  ['fabric', [0, 15, 0]],
-  ['quilt', [0, 23, 0]],
-  ['neoforge', [20, 2, 84]],
-])
-
-function loaderBundlesMixinExtras(loader: string, version?: string, jvmArgs?: string): boolean {
-  const minimum = MIXIN_EXTRAS_LOADERS.get(loader)
-  if (!minimum) return false
-  const match = /^(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?$/.exec(version?.trim() ?? '')
-  if (!match) return false
-  const [, major, minor, patch, prerelease] = match
-  const current = [Number(major), Number(minor), Number(patch)] as const
-  for (let index = 0; index < minimum.length; index += 1) {
-    if (current[index] < minimum[index]) return false
-    if (current[index] > minimum[index]) break
-    if (index === minimum.length - 1 && prerelease) return false
-  }
-  if (loader === 'quilt' && jvmArgs) {
-    const flag = '-Dloader.disable_builtin_mixin_extras='
-    const args = jvmArgs.match(/(?:[^\s"]|"[^"]*")+/g) ?? []
-    for (const arg of args.reverse()) {
-      const value = arg.replace(/"/g, '')
-      if (value.startsWith(flag)) return value.slice(flag.length).toLowerCase() !== 'true'
-    }
-  }
-  return true
-}
-
 /**
  * 历史模组的「依赖 id → 实际提供方 mod id」别名。
  *
@@ -256,8 +223,7 @@ export interface ModDependencyStatus {
 export function computeMissingDependencies(
   mods: ModMetadata[],
   loader?: string,
-  loaderVersion?: string,
-  jvmArgs?: string,
+  loaderProvidedIds: readonly string[] = [],
 ): Map<string, ModDependency[]> {
   const loaderKey = loader?.trim().toLowerCase() ?? ''
   const connectorLoader = loaderKey === 'forge' || loaderKey === 'neoforge' || loaderKey === 'cleanroom'
@@ -266,11 +232,9 @@ export function computeMissingDependencies(
 
   /** 加载器和已启用模组提供的 id，含嵌套 Jar-in-Jar 子模块。 */
   const providedIds = new Set<string>()
-  if (loaderBundlesMixinExtras(loaderKey, loaderVersion, jvmArgs)) {
-    providedIds.add('mixinextras')
-    if (loaderKey === 'fabric' || loaderKey === 'quilt') {
-      providedIds.add('com_github_llamalad7_mixinextras')
-    }
+  for (const value of loaderProvidedIds) {
+    const id = value?.trim().toLowerCase()
+    if (id) providedIds.add(id)
   }
   for (const m of enabled) {
     const id = m.modId?.trim().toLowerCase()

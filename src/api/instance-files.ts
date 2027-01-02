@@ -102,6 +102,10 @@ export function getModsMetadata(instanceId: string): Promise<ModMetadata[]> {
   return get<ModMetadata[]>(`/instance/${instanceId}/files/mods/metadata`)
 }
 
+export function getModsLoaderProvidedIds(instanceId: string): Promise<string[]> {
+  return get<string[]>(`/instance/${instanceId}/files/mods/loader-provided-ids`)
+}
+
 /** 两段式第二步：批量反查远程 id（Modrinth project/version id、CurseForge mod/file id）。
  * 反查可达 10-30s，用 90s 信号绕过全局 15s 超时（失败由调用方静默处理）。 */
 export function enrichMods(instanceId: string): Promise<ModEnrichEntry[]> {

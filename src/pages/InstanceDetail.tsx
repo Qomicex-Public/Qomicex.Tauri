@@ -41,7 +41,7 @@ import { getSystemInfo } from '../api/system.ts'
 import { listRenderers, rendererLabel } from '../api/renderers.ts'
 import { resolveIsAndroid } from '../lib/platform.ts'
 import type { GameInstance, CreateInstanceRequest, Account, SystemInfo, ServerEntry, ServerState, LanGameEntry, GameSettingDto, FileEntry, GcOption } from '../types/index.ts'
-import { getServers, addServer, deleteServer, pingServer, getLanGames, getModsMetadata, enrichMods, getModsCount, getModsProgress, batchEnableMods, batchDisableMods, batchDeleteMods, getResourcePacksMetadata, getShadersMetadata, getSavesMetadata, getScreenshotsMetadata, getDataPacksMetadata, getModUpdatesCache, checkModUpdates, getSchematics, deleteSchematic, renameSchematic, importSchematic } from '../api/instance-files.ts'
+import { getServers, addServer, deleteServer, pingServer, getLanGames, getModsMetadata, getModsLoaderProvidedIds, enrichMods, getModsCount, getModsProgress, batchEnableMods, batchDisableMods, batchDeleteMods, getResourcePacksMetadata, getShadersMetadata, getSavesMetadata, getScreenshotsMetadata, getDataPacksMetadata, getModUpdatesCache, checkModUpdates, getSchematics, deleteSchematic, renameSchematic, importSchematic } from '../api/instance-files.ts'
 import { searchResources, resolveResourceSlug } from '../api/resource.ts'
 import { lookupChineseEntry } from '../api/mcmod.ts'
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu.tsx'
@@ -627,6 +627,7 @@ function ModsTab({ instanceId, gameVersion, loader, loaderVersion, jvmArgs, game
   const { t, lang } = useI18n()
   const [search, setSearch] = useState('')
   const [mods, setMods] = useState<ModMetadata[]>([])
+  const [loaderProvidedIds, setLoaderProvidedIds] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loadProgress, setLoadProgress] = useState<{ current: number; total: number } | null>(null)
@@ -641,11 +642,11 @@ function ModsTab({ instanceId, gameVersion, loader, loaderVersion, jvmArgs, game
   /**
    * 缺失强制依赖（issue #165）：key = fileName。
    * 判定需要全列表视角（依赖是否被别的 mod 提供），故在父级统一计算后下传卡片。
-   * 内嵌依赖随加载器版本变化，即使模组列表没变也需重新判定。
+   * 加载器内嵌依赖由后端按版本和 JVM 参数计算。
    */
   const missingDepsMap = useMemo(
-    () => computeMissingDependencies(mods, loader, loaderVersion, jvmArgs),
-    [mods, loader, loaderVersion, jvmArgs],
+    () => computeMissingDependencies(mods, loader, loaderProvidedIds),
+    [mods, loader, loaderProvidedIds],
   )
 
   const [filterType, setFilterType] = useState('all')
@@ -809,6 +810,16 @@ function ModsTab({ instanceId, gameVersion, loader, loaderVersion, jvmArgs, game
       if (!isStale()) setLoading(false)
     }
   }, [instanceId, gameDir])
+
+  useEffect(() => {
+    let active = true
+    setLoaderProvidedIds([])
+    void getModsLoaderProvidedIds(instanceId).then(
+      ids => { if (active) setLoaderProvidedIds(ids) },
+      () => { /* 判定失败时保持保守，不推断加载器提供依赖 */ },
+    )
+    return () => { active = false }
+  }, [instanceId, loader, loaderVersion, jvmArgs])
 
   /**
    * 统一的「失效后重载」：单卡片删除与批量操作共用同一条刷新路径。
