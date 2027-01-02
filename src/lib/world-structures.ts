@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { LegacyRandom, NormalNoise, StructurePlacement, XoroshiroRandom } from 'deepslate/worldgen'
+import { LegacyRandom, NormalNoise, XoroshiroRandom } from 'deepslate/worldgen'
 import type { WorldInfo } from '../types/index.ts'
 import { validColumn } from './world-points.ts'
 
@@ -9,10 +9,50 @@ export type StructureKind = 'stronghold' | 'village' | 'monument' | 'mansion'
 type Generation = NonNullable<WorldInfo['structureGeneration']>
 type Point = { x: number; z: number }
 
-const placements = {
+type Placement = { spacing: number; separation: number; salt: number; triangular?: boolean }
+
+const placements: Record<'village' | 'monument' | 'mansion', Placement> = {
   village: { spacing: 34, separation: 8, salt: 10387312 },
-  monument: { spacing: 32, separation: 5, salt: 10387313, spread_type: 'triangular' },
-  mansion: { spacing: 80, separation: 20, salt: 10387319, spread_type: 'triangular' },
+  monument: { spacing: 32, separation: 5, salt: 10387313, triangular: true },
+  mansion: { spacing: 80, separation: 20, salt: 10387319, triangular: true },
+}
+
+class JavaRandom extends LegacyRandom {
+  // deepslate 0.28 的拒绝条件没有按 Java 有符号 32 位整数回绕。
+  nextInt(max?: number) {
+    if (max === undefined) return super.nextInt()
+    if ((max & (max - 1)) === 0) {
+      return Number((BigInt(max) * BigInt(this.next(31))) >> 31n)
+    }
+    let bits: number
+    let value: number
+    do {
+      bits = this.next(31)
+      value = bits % max
+    } while (((bits - value + max - 1) | 0) < 0)
+    return value
+  }
+}
+
+function randomSpread(seed: bigint, placement: Placement, minX: number, minZ: number, maxX: number, maxZ: number) {
+  const { spacing, separation, salt, triangular } = placement
+  const maxOffset = spacing - separation
+  const chunks: [number, number][] = []
+  for (let x = Math.floor(minX / spacing) * spacing; x <= maxX; x += spacing) {
+    for (let z = Math.floor(minZ / spacing) * spacing; z <= maxZ; z += spacing) {
+      const partitionX = Math.floor(x / spacing)
+      const partitionZ = Math.floor(z / spacing)
+      const random = new JavaRandom(
+        BigInt(partitionX) * 341873128712n + BigInt(partitionZ) * 132897987541n + seed + BigInt(salt),
+      )
+      const spread = () => {
+        const first = random.nextInt(maxOffset)
+        return triangular ? Math.floor((first + random.nextInt(maxOffset)) / 2) : first
+      }
+      chunks.push([partitionX * spacing + spread(), partitionZ * spacing + spread()])
+    }
+  }
+  return chunks
 }
 
 function strongholds(seed: bigint, era: Generation['era']) {
@@ -24,7 +64,7 @@ function strongholds(seed: bigint, era: Generation['era']) {
   let ring = 0
   let inRing = 0
   const chunks: [number, number][] = []
-  // 1.19 前的群系搜索消耗同一个随机流，不能跳过搜索继续外推后续要塞。
+  // 1.19.3 前无法用固定消耗模拟群系搜索对主随机流的影响，只返回首个候选。
   const count = era === 'modern' ? 128 : 1
   for (let i = 0; i < count; i++) {
     const distance = 128 + 192 * ring + (next() - 0.5) * 80
@@ -56,10 +96,17 @@ export function structurePlacements(kind: StructureKind, worldSeed: string, x: n
   const cz = Math.floor(z / 16)
   // 府邸分区更大，按四个分区扩展搜索半径，核对上限仍是 9 × 9。
   const radius = kind === 'mansion' ? 320 : 128
-  const chunks = kind === 'stronghold' ? strongholds(seed, era) : StructurePlacement.fromJson({
-    type: 'random_spread', ...placements[kind],
-    spacing: kind === 'village' && era === 'classic' ? 32 : placements[kind].spacing,
-  }).getPotentialStructureChunks(seed, cx - radius, cz - radius, cx + radius, cz + radius)
+  let chunks: [number, number][]
+  if (kind === 'stronghold') {
+    chunks = strongholds(seed, era)
+  } else {
+    const placement = placements[kind]
+    chunks = randomSpread(
+      seed,
+      { ...placement, spacing: kind === 'village' && era === 'classic' ? 32 : placement.spacing },
+      cx - radius, cz - radius, cx + radius, cz + radius,
+    )
+  }
   return chunks
     .filter(([i, j]) => kind === 'stronghold' || (Math.abs(i - cx) <= radius && Math.abs(j - cz) <= radius))
     .map(([i, j]) => ({ x: i * 16 + 8, z: j * 16 + 8 }))

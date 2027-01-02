@@ -32,6 +32,7 @@ const MIN_ZOOM = 0
 const SEED_MIN_ZOOM = -4
 const MAX_ZOOM = 4
 const WIDE = '(min-width: 768px)'
+const worldSessionOwners = new Map<string, symbol>()
 
 interface Props {
   open: boolean
@@ -49,7 +50,6 @@ export default function WorldPreviewDialog({ open, instanceId, saveName, savePat
   const [error, setError] = useState<string | null>(null)
   const [retry, setRetry] = useState(0)
   const [expanded, setExpanded] = useState(false)
-  const activeKey = useRef<string | null>(null)
   const panelId = useId()
   const panelLabel = expanded ? t('layout.sidebar.collapse') : t('layout.sidebar.expand')
 
@@ -68,7 +68,9 @@ export default function WorldPreviewDialog({ open, instanceId, saveName, savePat
     setError(null)
     setWorld(null)
     const key = worldKeyOf(savePath)
-    activeKey.current = key
+    const ownerKey = `${instanceId}\0${key}`
+    const owner = Symbol(ownerKey)
+    worldSessionOwners.set(ownerKey, owner)
     const pending = openWorld(instanceId, saveName, key)
     pending.then(
       (result) => { if (!cancelled) setWorld(result) },
@@ -76,11 +78,17 @@ export default function WorldPreviewDialog({ open, instanceId, saveName, savePat
     )
     return () => {
       cancelled = true
-      activeKey.current = null
       // 解析结束后后端才创建会话；同一存档已重新打开时不能误关新会话。
-      pending.then(() => {
-        if (activeKey.current !== key) return closeWorld(instanceId, key)
-      }).catch(() => {})
+      pending.then(
+        () => {
+          if (worldSessionOwners.get(ownerKey) !== owner) return
+          worldSessionOwners.delete(ownerKey)
+          return closeWorld(instanceId, key)
+        },
+        () => {
+          if (worldSessionOwners.get(ownerKey) === owner) worldSessionOwners.delete(ownerKey)
+        },
+      ).catch(() => {})
     }
   }, [open, instanceId, saveName, savePath, retry])
 

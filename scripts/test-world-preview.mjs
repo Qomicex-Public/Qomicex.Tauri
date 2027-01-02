@@ -3,9 +3,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import assert from 'node:assert/strict'
-import { blockAt, parsePins, teleportCommand } from '../src/lib/world-points.ts'
-import { byDistance, predictStructures, structurePlacements } from '../src/lib/world-structures.ts'
-import { parseCoordinates, parseWorldSeed, slimeChunk, visibleBiomes } from '../src/lib/world-seed.ts'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const outDir = mkdtempSync(join(root, 'node_modules', '.qomicex-world-preview-'))
+const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc')
+const sources = ['world-points.ts', 'world-structures.ts', 'world-seed.ts']
+  .map((name) => join(root, 'src', 'lib', name))
+
+let pointsModule
+let structuresModule
+let seedModule
+try {
+  writeFileSync(join(outDir, 'package.json'), '{"type":"module"}\n')
+  execFileSync(process.execPath, [
+    tsc, ...sources, '--outDir', outDir, '--rootDir', join(root, 'src'),
+    '--module', 'esnext', '--moduleResolution', 'bundler',
+    '--target', 'es2022', '--allowImportingTsExtensions', '--rewriteRelativeImportExtensions',
+    '--skipLibCheck',
+  ], { stdio: 'inherit' })
+  ;[pointsModule, structuresModule, seedModule] = await Promise.all([
+    import(pathToFileURL(join(outDir, 'lib', 'world-points.js')).href),
+    import(pathToFileURL(join(outDir, 'lib', 'world-structures.js')).href),
+    import(pathToFileURL(join(outDir, 'lib', 'world-seed.js')).href),
+  ])
+} finally {
+  rmSync(outDir, { recursive: true, force: true })
+}
+
+const { blockAt, parsePins, teleportCommand } = pointsModule
+const { byDistance, predictStructures, structurePlacements } = structuresModule
+const { parseCoordinates, parseWorldSeed, slimeChunk, visibleBiomes } = seedModule
 
 for (const input of ['-17, +6', ' -17 6 ', '-17，6']) {
   assert.deepEqual(parseCoordinates(input), { x: -17, z: 6 })
@@ -56,6 +87,8 @@ assert.notDeepEqual(rings, placements('stronghold', '-9123456789012345677', 0, 0
 assert.ok(placements('stronghold', '0', 0, 0).some(({ x, z }) => x === -200 && z === -1688))
 // 第 (0,0) 分区的种子与盐相消，Java Random(0) 的前两次 nextInt(26) 都是 18。
 assert.ok(placements('village', '-10387312', 0, 0).some(({ x, z }) => x === 296 && z === 296))
+assert.ok(placements('village', '186643054218580', 0, 0).some(({ x, z }) => x === 120 && z === 216))
+assert.ok(placements('village', '186643054218581', 0, 0).some(({ x, z }) => x === 360 && z === 200))
 // (-1,-1) 分区抵消两轴偏移与村庄盐；三角分布每轴消耗两次 nextInt。
 assert.ok(placements('village', '474760728941', -1, -1).some(({ x, z }) => x === -248 && z === -248))
 assert.ok(placements('monument', '-10387313', 0, 0).some(({ x, z }) => x === 392 && z === 120))

@@ -155,7 +155,11 @@ fn tile_range(zoom: i32, col: i32, row: i32, height: i32) -> Option<Range> {
         (start < 30_000_000 && start > -30_000_000 - width).then(|| start / scale)
     };
     Some(Range {
-        y: height,
+        y: if scale == 1 {
+            height
+        } else {
+            height.div_euclid(4)
+        },
         sy: 1,
         ..Range::new(scale, origin(col)?, origin(row)?, side, side)
     })
@@ -209,6 +213,10 @@ mod tests {
         assert!(tile_range(5, 0, 0, 64).is_none());
         assert!(tile_range(0, i32::MIN, 0, 64).is_none());
         assert!(tile_range(4, 0, 1_875_000, 64).is_none());
+        assert_eq!(tile_range(-4, 0, 0, 64).unwrap().y, 16);
+        assert_eq!(tile_range(0, 0, 0, 64).unwrap().y, 16);
+        assert_eq!(tile_range(4, 0, 0, 64).unwrap().y, 64);
+        assert_eq!(tile_range(-1, 0, 0, -61).unwrap().y, -16);
     }
 
     #[test]
@@ -255,7 +263,7 @@ mod tests {
                         &generator,
                         r.scale,
                         r.x + 7,
-                        height,
+                        r.y,
                         r.z + 5,
                     );
                     assert_eq!(

@@ -71,10 +71,11 @@ export function WorldCopyButton({ value, label }: { value: string; label: string
 }
 
 export function WorldMapTools(props: Props) {
-  const { map, dim, worldKey, instanceId, selected, select, onNavigate } = props
+  const { map, dim, instanceId, selected, select, onNavigate } = props
   const { t } = useI18n()
   const { notify } = useMessageBox()
-  const storageKey = `qomicex:world-pins:${instanceId}:${worldKey}:${dim.id}`
+  const saveKey = encodeURIComponent(props.info.saveDir.replace(/\\/g, '/'))
+  const storageKey = `qomicex:world-pins:${instanceId}:${saveKey}:${dim.id}`
   const [pins, setPins] = useState<WorldPin[] | null>(() => {
     try { return parsePins(localStorage.getItem(storageKey)) } catch { return null }
   })

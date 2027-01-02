@@ -23,31 +23,35 @@ pub(super) struct Generation {
 }
 
 pub(super) fn generation(data: &Tag) -> Option<Generation> {
-    let minor = if let Some(version) = data.get("Version") {
+    let (minor, patch) = if let Some(version) = data.get("Version") {
         if version.get("Snapshot").and_then(Tag::as_i32) == Some(1) {
             return None;
         }
         let mut parts = version.get("Name")?.as_str()?.split('.');
         let major = parts.next()?;
         let minor = parts.next()?.parse::<u8>().ok()?;
-        if parts.next().is_some_and(|p| p.parse::<u8>().is_err()) || parts.next().is_some() {
+        let patch = match parts.next() {
+            Some(value) => value.parse::<u8>().ok()?,
+            None => 0,
+        };
+        if parts.next().is_some() {
             return None;
         }
         match (major, minor) {
-            ("1", 6..=21) => minor,
-            ("26", 1..=3) => 26,
+            ("1", 6..=21) => (minor, patch),
+            ("26", 1..=3) => (26, 0),
             _ => return None,
         }
     } else if data.get("DataVersion").is_none() && data.get("RandomSeed").is_some() {
         // 1.9 之前没有 Version，结构起点保存在独立的 data/*.dat 中。
-        8
+        (8, 0)
     } else {
         return None;
     };
-    let era = match minor {
-        ..=12 => Era::Legacy,
-        13..=17 => Era::Classic,
-        18 => Era::Caves,
+    let era = match (minor, patch) {
+        (0..=12, _) => Era::Legacy,
+        (13..=17, _) => Era::Classic,
+        (18, _) | (19, 0..=2) => Era::Caves,
         _ => Era::Modern,
     };
     let features = if minor < 16 {
@@ -65,39 +69,44 @@ pub(super) fn generation(data: &Tag) -> Option<Generation> {
 }
 
 pub(super) fn large_biomes(data: &Tag, minor: u8) -> Option<bool> {
-    Some(if minor < 16 {
-        match data.get("generatorName")?.as_str()? {
+    if minor < 16 {
+        return Some(match data.get("generatorName")?.as_str()? {
             "default" | "amplified" => false,
             "largeBiomes" => true,
             _ => return None,
+        });
+    }
+    let settings = data.get("WorldGenSettings")?;
+    let Some(dims) = settings.get("dimensions") else {
+        return Some(false);
+    };
+    let generator = dims.get("minecraft:overworld")?.get("generator")?;
+    if generator.get("type")?.as_str()? != "minecraft:noise" {
+        return None;
+    }
+    let mut source_large = None;
+    if let Some(source) = generator.get("biome_source") {
+        match source.get("type")?.as_str()? {
+            "minecraft:vanilla_layered" if minor < 18 => {
+                source_large = Some(
+                    source
+                        .get("large_biomes")
+                        .and_then(Tag::as_i32)
+                        .unwrap_or(0)
+                        == 1,
+                );
+            }
+            "minecraft:multi_noise" if source.get("preset")?.as_str()? == "minecraft:overworld" => {
+            }
+            _ => return None,
         }
-    } else {
-        let settings = data.get("WorldGenSettings")?;
-        if let Some(dims) = settings.get("dimensions") {
-            let generator = dims.get("minecraft:overworld")?.get("generator")?;
-            if generator.get("type")?.as_str()? != "minecraft:noise" {
-                return None;
-            }
-            if let Some(source) = generator.get("biome_source") {
-                match source.get("type")?.as_str()? {
-                    "minecraft:vanilla_layered" if minor < 18 => (),
-                    "minecraft:multi_noise"
-                        if source.get("preset")?.as_str()? == "minecraft:overworld" =>
-                    {
-                        ()
-                    }
-                    _ => return None,
-                }
-            }
-            match generator.get("settings")?.as_str()? {
-                "minecraft:overworld" | "minecraft:amplified" => false,
-                "minecraft:large_biomes" => true,
-                _ => return None,
-            }
-        } else {
-            false
-        }
-    })
+    }
+    let settings_large = match generator.get("settings")?.as_str()? {
+        "minecraft:overworld" | "minecraft:amplified" => false,
+        "minecraft:large_biomes" => true,
+        _ => return None,
+    };
+    Some(source_large.unwrap_or(settings_large))
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -132,10 +141,14 @@ impl WorldViewService {
         }
         let mut results = Vec::new();
         for &[x, z] in points {
-            if let Some(point) = lookup(&dir, kind, x, z)? {
-                if point.confirmed || generation.era != Era::Classic || kind == "stronghold" {
-                    results.push(point);
+            match lookup(&dir, kind, x, z) {
+                Ok(Some(point)) => {
+                    if point.confirmed || generation.era != Era::Classic || kind == "stronghold" {
+                        results.push(point);
+                    }
                 }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, x, z, kind, "批量结构核对跳过无法读取的候选"),
             }
         }
         Ok(results)
@@ -298,6 +311,7 @@ mod tests {
     use super::*;
 
     const STRONGHOLD: &[u8] = b"\x0a\0\0\x0a\0\x0astructures\x0a\0\x06starts\x0a\0\x01s\x08\0\x02id\0\x14minecraft:stronghold\0\0\0\0";
+    const VILLAGE: &[u8] = b"\x0a\0\0\x0a\0\x0astructures\x0a\0\x06starts\x0a\0\x01v\x08\0\x02id\0\x18minecraft:village_plains\0\0\0\0";
 
     #[test]
     fn checks_across_negative_region_boundaries_within_seven_chunks() {
@@ -360,6 +374,59 @@ mod tests {
     }
 
     #[test]
+    fn batch_skips_corrupt_regions_and_keeps_valid_results() {
+        use qomicex_core::util::nbt_full::{write_gzip, NbtCompound, NbtValue};
+        use std::fs;
+
+        let dir =
+            std::env::temp_dir().join(format!("qmx-structure-batch-{}", uuid::Uuid::new_v4()));
+        let region_dir = dir.join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let mut version = NbtCompound::new();
+        version.insert("Name".into(), NbtValue::String("1.20.1".into()));
+        let mut settings = NbtCompound::new();
+        settings.insert("generate_features".into(), NbtValue::Byte(1));
+        let mut data = NbtCompound::new();
+        data.insert("Version".into(), NbtValue::Compound(version));
+        data.insert("WorldGenSettings".into(), NbtValue::Compound(settings));
+        let mut root = NbtCompound::new();
+        root.insert("Data".into(), NbtValue::Compound(data));
+        fs::write(dir.join("level.dat"), write_gzip(&root).unwrap()).unwrap();
+
+        let mut corrupt = vec![0u8; 8192];
+        corrupt[0..4].copy_from_slice(&[0, 0, 2, 1]);
+        corrupt.extend_from_slice(&2u32.to_be_bytes());
+        corrupt.push(5);
+        corrupt.push(0);
+        corrupt.resize(12288, 0);
+        fs::write(region_dir.join("r.0.0.mca"), corrupt).unwrap();
+
+        let mut valid = vec![0u8; 8192];
+        valid[0..4].copy_from_slice(&[0, 0, 2, 1]);
+        valid.extend_from_slice(&(VILLAGE.len() as u32 + 1).to_be_bytes());
+        valid.push(3);
+        valid.extend_from_slice(VILLAGE);
+        valid.resize(12288, 0);
+        fs::write(region_dir.join("r.1.0.mca"), valid).unwrap();
+
+        let svc = WorldViewService::new();
+        svc.open("w".into(), &dir, crate::test_support::saves())
+            .unwrap();
+        assert!(svc.structure_start("w", "village", 8, 8).is_err());
+        assert_eq!(
+            svc.structure_batch("w", "village", &[[8, 8], [520, 8]])
+                .unwrap(),
+            vec![StructurePoint {
+                x: 520,
+                z: 8,
+                confirmed: true,
+            }]
+        );
+        svc.close(Some("w"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn generation_checks_the_overworld_preset() {
         fn compound(entries: impl IntoIterator<Item = (&'static str, Tag)>) -> Tag {
             Tag::Compound(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
@@ -397,6 +464,53 @@ mod tests {
                 super::super::seed_map::SeedMap::from_data(&data).is_some(),
                 expected.is_some()
             );
+        }
+    }
+
+    #[test]
+    fn generation_reads_layered_large_biomes() {
+        fn compound(entries: impl IntoIterator<Item = (&'static str, Tag)>) -> Tag {
+            Tag::Compound(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
+        }
+        let string = |s: &str| Tag::String(s.into());
+        for (flag, settings, expected) in [
+            (None, "minecraft:overworld", false),
+            (None, "minecraft:large_biomes", false),
+            (Some(0), "minecraft:large_biomes", false),
+            (Some(1), "minecraft:overworld", true),
+        ] {
+            let mut source = vec![("type", string("minecraft:vanilla_layered"))];
+            if let Some(flag) = flag {
+                source.push(("large_biomes", Tag::Byte(flag)));
+            }
+            let generator = compound([
+                ("type", string("minecraft:noise")),
+                ("settings", string(settings)),
+                ("biome_source", compound(source)),
+            ]);
+            let dims = compound([("minecraft:overworld", compound([("generator", generator)]))]);
+            let settings = compound([("dimensions", dims), ("generate_features", Tag::Byte(1))]);
+            let data = compound([
+                ("Version", compound([("Name", string("1.17.1"))])),
+                ("WorldGenSettings", settings),
+            ]);
+            assert_eq!(generation(&data).map(|g| g.large_biomes), Some(expected));
+        }
+    }
+
+    #[test]
+    fn generation_keeps_1_19_patch_for_strongholds() {
+        fn compound(entries: impl IntoIterator<Item = (&'static str, Tag)>) -> Tag {
+            Tag::Compound(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
+        }
+        let string = |s: &str| Tag::String(s.into());
+        for (name, expected) in [("1.19.2", Era::Caves), ("1.19.3", Era::Modern)] {
+            let settings = compound([("generate_features", Tag::Byte(1))]);
+            let data = compound([
+                ("Version", compound([("Name", string(name))])),
+                ("WorldGenSettings", settings),
+            ]);
+            assert_eq!(generation(&data).unwrap().era, expected);
         }
     }
 
@@ -440,8 +554,7 @@ mod tests {
     fn reads_only_valid_structure_starts() {
         assert_eq!(start_state(STRONGHOLD, "stronghold"), Ok(Some(true)));
         assert_eq!(start_state(STRONGHOLD, "village"), Ok(Some(false)));
-        let village = b"\x0a\0\0\x0a\0\x0astructures\x0a\0\x06starts\x0a\0\x01v\x08\0\x02id\0\x18minecraft:village_plains\0\0\0\0";
-        assert_eq!(start_state(village, "village"), Ok(Some(true)));
+        assert_eq!(start_state(VILLAGE, "village"), Ok(Some(true)));
         let legacy = b"\x0a\0\0\x0a\0\x05Level\x0a\0\x0aStructures\x0a\0\x06Starts\x0a\0\x07Village\x08\0\x02id\0\x07Village\0\0\0\0\0";
         assert_eq!(start_state(legacy, "village"), Ok(Some(true)));
         assert_eq!(start_state(legacy, "mansion"), Ok(Some(false)));

@@ -1194,7 +1194,8 @@ try {
   await page.route(`${worldApi}/world/open`, (route) => saveGate.promise.then(() => route.fulfill({ json: {
     key: route.request().postDataJSON().key,
     info: {
-      levelName: 'Test', worldSeed: '-9123456789012345678', canPredictStructures: true, paletteMappedBlocks: 42,
+      saveDir: '.minecraft/saves/Test', levelName: 'Test', worldSeed: '-9123456789012345678',
+      canPredictStructures: true, paletteMappedBlocks: 42,
       seedMap: { version: '1.20.1', dimensions: [0], palette: {
         1: ['plains', [141, 179, 96]], 4: ['forest', [5, 102, 33]],
       } },
@@ -1241,11 +1242,14 @@ try {
       ? { y: null, name: null, id: null } : { y: 64, name: 'Stone', id: 'minecraft:stone' },
   }))
   let structureChecks = 0
+  const structureRequests = []
   await page.route(`${worldApi}/world/structure/**`, (route) => {
     structureChecks++
     const path = new URL(route.request().url()).pathname
+    const points = route.request().postDataJSON()
+    structureRequests.push({ kind: path.split('/').at(-1), points })
     if (path.endsWith('/mansion')) return route.fulfill({ json: [] })
-    const [[x, z]] = route.request().postDataJSON()
+    const [[x, z]] = points
     const sx = path.endsWith('/stronghold') ? x + 16 : x
     return route.fulfill({ json: [{ x: sx, z, confirmed: true }] })
   })
@@ -1385,11 +1389,22 @@ try {
     await structureMenu.getByRole('button', { name: from, exact: true }).click()
     await page.getByRole('button', { name: to, exact: true }).click()
   }
+  const villageResponse = page.waitForResponse((response) =>
+    response.request().method() === 'POST' && response.url().endsWith('/village'))
+  const checksBeforeVillage = structureChecks
   await switchStructure('末地要塞', '村庄')
+  await villageResponse
+  await structureMenu.getByRole('button', { name: /查看 \d+ 个候选位置/ }).waitFor()
+  const villageRequest = structureRequests.at(-1)
+  const checksAfterVillage = structureChecks
+  check('世界预览：村庄打开时批量核对多个候选',
+    villageRequest?.kind === 'village' && villageRequest.points.length > 1 &&
+    checksAfterVillage === checksBeforeVillage + 1)
   await candidates.click()
   await firstCandidate.click()
   await map.getByText('存档已确认 · 起始区块中心').waitFor()
-  check('世界预览：批量确认优先于气候筛选，点击后不重复请求', !!await mapCommand.innerText() && structureChecks === 2)
+  check('世界预览：批量确认优先于气候筛选，点击后不重复请求',
+    !!await mapCommand.innerText() && structureChecks === checksAfterVillage)
   await switchStructure('村庄', '林地府邸')
   await structureMenu.getByText('查看 0 个候选位置').waitFor()
   check('世界预览：没有候选时结束加载', await candidates.isDisabled() && structureChecks === 3)
