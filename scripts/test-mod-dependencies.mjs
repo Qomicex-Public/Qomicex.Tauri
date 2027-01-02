@@ -59,9 +59,9 @@ function mod(fileName, modId, dependencies = [], providesIds = [], active = true
 const dep = (modId) => ({ modId })
 
 /** Map<fileName, ModDependency[]> → { fileName: modId[] }，便于断言。 */
-function missingOf(mods, loader = 'forge') {
+function missingOf(mods, loader = 'forge', loaderVersion, jvmArgs) {
   const out = {}
-  for (const [file, deps] of computeMissingDependencies(mods, loader)) {
+  for (const [file, deps] of computeMissingDependencies(mods, loader, loaderVersion, jvmArgs)) {
     out[file] = deps.map((d) => d.modId)
   }
   return out
@@ -83,6 +83,82 @@ try {
       ? join(outDir, 'modDependencies.js')
       : join(outDir, 'lib', 'modDependencies.js'),
   ))
+
+  const dynamicFps = mod('dynamic-fps.jar', 'dynamic_fps', [
+    { modId: 'mixinextras', versionRange: '>=0.3.2' },
+    dep('fabric-resource-loader-v0'),
+    dep('fabric-lifecycle-events-v1'),
+  ])
+  const fabricApi = mod('fabric-api.jar', 'fabric-api', [], [
+    'fabric-resource-loader-v0',
+    'fabric-lifecycle-events-v1',
+  ])
+  check(
+    'Fabric Loader 0.15.11 与 Fabric API 满足 Dynamic FPS 的依赖',
+    missingOf([dynamicFps, fabricApi], 'Fabric', '0.15.11'),
+    {},
+  )
+  check('Loader 内嵌 MixinExtras 不能替代 Fabric API', missingOf([dynamicFps], 'fabric', '0.15.11'), {
+    'dynamic-fps.jar': ['fabric-resource-loader-v0', 'fabric-lifecycle-events-v1'],
+  })
+
+  const addon = mod('addon.jar', 'addon', [dep('mixinextras')])
+  const missingExtras = { 'addon.jar': ['mixinextras'] }
+  check('Fabric Loader 0.15.0 开始内嵌 MixinExtras', missingOf([addon], 'fabric', '0.15.0'), {})
+  check('旧版 Fabric 仍需提供方', missingOf([addon], 'fabric', '0.14.25'), missingExtras)
+  check('未知 Fabric 版本不推断已内嵌', missingOf([addon], 'fabric'), missingExtras)
+  check('无效 Fabric 版本不推断已内嵌', missingOf([addon], 'fabric', '0.15.x'), missingExtras)
+  check('Forge 不套用 Fabric 版本规则', missingOf([addon], 'forge', '47.1.0'), missingExtras)
+  check('Quilt 0.23.0 内嵌 MixinExtras', missingOf([addon], 'Quilt', '0.23.0'), {})
+  check('旧版 Quilt 仍需提供方', missingOf([addon], 'quilt', '0.22.1'), missingExtras)
+  check('未知 Quilt 版本不推断已内嵌', missingOf([addon], 'quilt'), missingExtras)
+  check('边界预发布版不推断已内嵌', missingOf([addon], 'quilt', '0.23.0-beta.1'), missingExtras)
+  check('新版 Quilt 预发布版仍内嵌', missingOf([addon], 'quilt', '0.26.2-beta.1'), {})
+  const alias = mod('alias.jar', 'alias', [dep('com_github_llamalad7_mixinextras')])
+  check('加载器提供 MixinExtras 声明的别名', missingOf([alias], 'fabric', '0.15.11'), {})
+  check('NeoForge 20.2.84 开始内嵌 MixinExtras', missingOf([addon], 'NeoForge', '20.2.84'), {})
+  check('旧版 NeoForge 仍需提供方', missingOf([addon], 'neoforge', '20.2.83'), missingExtras)
+  check('NeoForge 边界预发布版不推断已内嵌', missingOf([addon], 'neoforge', '20.2.84-beta.1'), missingExtras)
+  check(
+    'NeoForge 不提供 Fabric 侧声明的 MixinExtras 别名',
+    missingOf([alias], 'neoforge', '21.1.233'),
+    { 'alias.jar': ['com_github_llamalad7_mixinextras'] },
+  )
+  const disableExtras = '-Dloader.disable_builtin_mixin_extras=true'
+  check(
+    '关闭 Quilt 内嵌库时不提供别名',
+    missingOf([alias], 'quilt', '0.26.2', `"${disableExtras}"`),
+    { 'alias.jar': ['com_github_llamalad7_mixinextras'] },
+  )
+  check(
+    'Quilt 重复开关以最后一个为准',
+    missingOf([addon], 'quilt', '0.26.2', `${disableExtras} -Dloader.disable_builtin_mixin_extras=false`),
+    {},
+  )
+  check(
+    'Quilt 显式禁用内嵌库后仍需提供方',
+    missingOf([addon], 'quilt', '0.26.2', `-Xmx2G ${disableExtras}`),
+    missingExtras,
+  )
+  check(
+    'Quilt 禁用内嵌库后仍可由模组提供',
+    missingOf([addon, mod('lib.jar', 'lib', [], ['mixinextras'])], 'quilt', '0.26.2', disableExtras),
+    {},
+  )
+  check('Quilt 的开关不影响 Fabric', missingOf([addon], 'fabric', '0.15.11', disableExtras), {})
+  const bars = mod('status-effect-bars.jar', 'status-effect-bars', [dep('cloth-config2')])
+  const freecam = mod('freecam.jar', 'freecam', [], ['cloth-config', 'cloth-config2'])
+  check('Freecam 内嵌库的别名满足 Status Effect Bars', missingOf([bars, freecam], 'fabric'), {})
+  check(
+    '禁用容器后其内嵌库的别名也失效',
+    missingOf([bars, { ...freecam, active: false }], 'fabric'),
+    { 'status-effect-bars.jar': ['cloth-config2'] },
+  )
+  check(
+    '旧版 Fabric 可由其他模组内嵌提供 MixinExtras',
+    missingOf([addon, mod('lib.jar', 'lib', [], ['mixinextras'])], 'fabric', '0.14.25'),
+    {},
+  )
 
   const fabricMod = mod('coolmod.jar', 'coolmod', [
     dep('fabric-api'),

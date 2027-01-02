@@ -612,10 +612,12 @@ function ScreenshotsTab({ instanceId, gameDir, refreshKey, onRefresh: _onRefresh
   )
 }
 
-function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefresh: _onRefresh }: {
+function ModsTab({ instanceId, gameVersion, loader, loaderVersion, jvmArgs, gameDir, refreshKey, onRefresh: _onRefresh }: {
   instanceId: string
   gameVersion?: string
   loader?: string
+  loaderVersion?: string
+  jvmArgs?: string
   gameDir: string
   refreshKey: number
   onRefresh: () => void
@@ -639,10 +641,12 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
   /**
    * 缺失强制依赖（issue #165）：key = fileName。
    * 判定需要全列表视角（依赖是否被别的 mod 提供），故在父级统一计算后下传卡片。
-   * 严格口径：只有启用中的 mod 才算「已提供」——见 lib/modDependencies.ts。
-   * 传入实例加载器：Connector 的 Fabric 别名只在 Forge/NeoForge 实例生效。
+   * 内嵌依赖随加载器版本变化，即使模组列表没变也需重新判定。
    */
-  const missingDepsMap = useMemo(() => computeMissingDependencies(mods, loader), [mods, loader])
+  const missingDepsMap = useMemo(
+    () => computeMissingDependencies(mods, loader, loaderVersion, jvmArgs),
+    [mods, loader, loaderVersion, jvmArgs],
+  )
 
   const [filterType, setFilterType] = useState('all')
   const [sortBy, setSortBy] = useState('name-asc')
@@ -4516,7 +4520,18 @@ export default function InstanceDetailPage() {
 
           <TabContent direction="vertical" activeTab={tab} tabId="saves"><SavesTab instanceId={id!} gameDir={gameDir} gameVersion={instance.gameVersion} refreshKey={savesRefresh} onRefresh={() => setSavesRefresh(k => k + 1)} onQuickJoinWorld={(name) => handleQuickLaunch({ joinWorld: name })} running={runningInstances.some(r => r.instanceId === id)} /></TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="screenshots"><ScreenshotsTab instanceId={id!} gameDir={gameDir} refreshKey={screenshotsRefresh} onRefresh={() => setScreenshotsRefresh(k => k + 1)} /></TabContent>
-          <TabContent direction="vertical" activeTab={tab} tabId="mods"><ModsTab instanceId={id!} gameVersion={instance.gameVersion} loader={instance.loader || undefined} gameDir={gameDir} refreshKey={modsRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-mods`); setModsRefresh(k => k + 1) }} /></TabContent>
+          <TabContent direction="vertical" activeTab={tab} tabId="mods">
+            <ModsTab
+              instanceId={id!}
+              gameVersion={instance.gameVersion}
+              loader={instance.loader || undefined}
+              loaderVersion={instance.loaderVersion ?? undefined}
+              jvmArgs={instance.jvmArgs ?? undefined}
+              gameDir={gameDir}
+              refreshKey={modsRefresh}
+              onRefresh={() => { cacheInvalidate(`api-instance-${id}-mods`); setModsRefresh(k => k + 1) }}
+            />
+          </TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="resourcepacks"><ResourcePacksTab instanceId={id!} gameDir={gameDir} gameVersion={instance.gameVersion} loader={instance.loader ?? undefined} refreshKey={resourcePacksRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-resourcepacks`); setResourcePacksRefresh(k => k + 1) }} /></TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="shaderpacks"><ShadersTab instanceId={id!} gameDir={gameDir} gameVersion={instance.gameVersion} loader={instance.loader ?? undefined} refreshKey={shadersRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-shaders`); setShadersRefresh(k => k + 1) }} /></TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="datapacks"><DataPacksTab instanceId={id!} gameDir={gameDir} gameVersion={instance.gameVersion} loader={instance.loader ?? undefined} refreshKey={dataPacksRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-datapacks`); setDataPacksRefresh(k => k + 1) }} /></TabContent>

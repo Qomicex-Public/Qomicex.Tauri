@@ -310,9 +310,8 @@ const MODS_CACHE_EMPTY_TTL_SECS: i64 = 5 * 60;
 /// 不失效就会继续误报「缺少 fabric 前置」。
 /// v6：解析 `provides` 别名（issue #373）——旧缓存的 providesIds 只有嵌套 jar id，
 /// FFAPI 声明的 `fabric` / `fabric-api` 匹配不上，不失效会继续误报「缺少 Fabric API」。
-const MODS_CACHE_SCHEMA: u32 = 7;
-// core 的 mod 元数据解析口径变化（多条目 / modList / 宽容 JSON）也靠这里失效，
-// 否则 6 小时 TTL 内仍返回旧 providesIds。
+/// v8：嵌套 jar 的别名也计入 providesIds，旧列表需随 core 的单文件缓存一起失效。
+const MODS_CACHE_SCHEMA: u32 = 8;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

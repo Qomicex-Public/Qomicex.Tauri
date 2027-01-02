@@ -11,7 +11,7 @@ import type { ModDependency, ModMetadata } from '../types/index.ts'
  * `META-INF/mods.toml` 时填充。
  *
  * 判定口径（严格模式，已与产品确认）：
- * - **只有启用中的模组才算「已提供」**。`.disabled` 的模组不参与运行时加载，
+ * - 除平台和加载器内置项外，**只有启用中的模组才算「已提供」**。`.disabled` 的模组不参与运行时加载，
  *   因此不能算满足依赖——若算满足，就会掩盖真实的启动失败原因。
  * - **`providesIds`（嵌套 Jar-in-Jar 子模块）也算「已提供」**：容器 jar 顶层只声明
  *   自身 id，`fabric-api` 这类 jar 通过 `META-INF/jars/` 提供数十个子模块 id
@@ -84,6 +84,39 @@ const PLATFORM_PROVIDED_IDS: ReadonlySet<string> = new Set([
   'fml',
   'mcp',
 ])
+
+// 加载器内嵌的 MixinExtras 不在 mods 目录，Quilt 还允许通过 JVM 参数关闭。
+// https://fabricmc.net/2023/11/30/1203.html
+// https://quiltmc.org/en/changelog/quilt-loader/0.23.0/
+// https://github.com/LlamaLad7/MixinExtras#setup
+const MIXIN_EXTRAS_LOADERS: ReadonlyMap<string, readonly [number, number, number]> = new Map([
+  ['fabric', [0, 15, 0]],
+  ['quilt', [0, 23, 0]],
+  ['neoforge', [20, 2, 84]],
+])
+
+function loaderBundlesMixinExtras(loader: string, version?: string, jvmArgs?: string): boolean {
+  const minimum = MIXIN_EXTRAS_LOADERS.get(loader)
+  if (!minimum) return false
+  const match = /^(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?$/.exec(version?.trim() ?? '')
+  if (!match) return false
+  const [, major, minor, patch, prerelease] = match
+  const current = [Number(major), Number(minor), Number(patch)] as const
+  for (let index = 0; index < minimum.length; index += 1) {
+    if (current[index] < minimum[index]) return false
+    if (current[index] > minimum[index]) break
+    if (index === minimum.length - 1 && prerelease) return false
+  }
+  if (loader === 'quilt' && jvmArgs) {
+    const flag = '-Dloader.disable_builtin_mixin_extras='
+    const args = jvmArgs.match(/(?:[^\s"]|"[^"]*")+/g) ?? []
+    for (const arg of args.reverse()) {
+      const value = arg.replace(/"/g, '')
+      if (value.startsWith(flag)) return value.slice(flag.length).toLowerCase() !== 'true'
+    }
+  }
+  return true
+}
 
 /**
  * 历史模组的「依赖 id → 实际提供方 mod id」别名。
@@ -222,16 +255,23 @@ export interface ModDependencyStatus {
  */
 export function computeMissingDependencies(
   mods: ModMetadata[],
-  loader?: string
+  loader?: string,
+  loaderVersion?: string,
+  jvmArgs?: string,
 ): Map<string, ModDependency[]> {
-  // Connector 只在 Forge/NeoForge 实例里运行；Fabric 等其他加载器维持原判定。
   const loaderKey = loader?.trim().toLowerCase() ?? ''
   const connectorLoader = loaderKey === 'forge' || loaderKey === 'neoforge' || loaderKey === 'cleanroom'
   // ① 启用中的模组才有资格「提供」依赖（严格口径）
   const enabled = mods.filter((m) => m.active)
 
-  /** 已声明的 mod id（含嵌套 jiJ 子模块 id），小写归一化后比较 */
+  /** 加载器和已启用模组提供的 id，含嵌套 Jar-in-Jar 子模块。 */
   const providedIds = new Set<string>()
+  if (loaderBundlesMixinExtras(loaderKey, loaderVersion, jvmArgs)) {
+    providedIds.add('mixinextras')
+    if (loaderKey === 'fabric' || loaderKey === 'quilt') {
+      providedIds.add('com_github_llamalad7_mixinextras')
+    }
+  }
   for (const m of enabled) {
     const id = m.modId?.trim().toLowerCase()
     if (id) providedIds.add(id)
