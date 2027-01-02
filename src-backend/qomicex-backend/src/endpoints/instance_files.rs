@@ -712,7 +712,7 @@ fn loader_provided_ids(
     let (minimum, alias) = match loader.as_str() {
         "fabric" => ("0.15.0", true),
         "quilt" => ("0.23.0", true),
-        "neoforge" => ("20.2.84", false),
+        "neoforge" => ("20.2.84-beta", false),
         _ => return Vec::new(),
     };
     if !version.is_some_and(|version| {
@@ -3882,11 +3882,14 @@ mod tests {
             ["mixinextras", "com_github_llamalad7_mixinextras"]
         );
         assert_eq!(
+            loader_provided_ids(Some("neoforge"), Some("20.2.84-beta"), None),
+            ["mixinextras"]
+        );
+        assert_eq!(
             loader_provided_ids(Some("neoforge"), Some("20.2.84"), None),
             ["mixinextras"]
         );
-        assert!(loader_provided_ids(Some("neoforge"), Some("20.2.83"), None).is_empty());
-        assert!(loader_provided_ids(Some("neoforge"), Some("20.2.84-beta.1"), None).is_empty());
+        assert!(loader_provided_ids(Some("neoforge"), Some("20.2.83-beta"), None).is_empty());
         assert_eq!(
             loader_provided_ids(Some("neoforge"), Some("21.1.233"), None),
             ["mixinextras"]
