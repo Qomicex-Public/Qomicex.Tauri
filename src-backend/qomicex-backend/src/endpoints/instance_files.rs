@@ -721,18 +721,21 @@ fn loader_provided_ids(
         return Vec::new();
     }
     if loader == "quilt" {
-        let prefix = "-Dloader.disable_builtin_mixin_extras=";
-        let disabled = jvm_args
+        const PROPERTY: &str = "loader.disable_builtin_mixin_extras";
+        let last_value = jvm_args
             .map(split_command_line)
             .into_iter()
             .flatten()
             .rev()
-            .find(|arg| arg.starts_with(prefix))
-            .is_some_and(|arg| {
-                arg.strip_prefix(prefix)
-                    .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+            .find_map(|arg| {
+                let suffix = arg.strip_prefix("-D")?.strip_prefix(PROPERTY)?;
+                if suffix.is_empty() {
+                    Some("")
+                } else {
+                    suffix.strip_prefix('=')
+                }
             });
-        if disabled {
+        if last_value.is_some_and(|value| value.eq_ignore_ascii_case("true")) {
             return Vec::new();
         }
     }
@@ -3917,6 +3920,25 @@ mod tests {
             .len(),
             2
         );
+        assert_eq!(
+            loader_provided_ids(
+                Some("quilt"),
+                Some("0.23.0"),
+                Some(
+                    "-Dloader.disable_builtin_mixin_extras=true -Dloader.disable_builtin_mixin_extras"
+                )
+            )
+            .len(),
+            2
+        );
+        assert!(loader_provided_ids(
+            Some("quilt"),
+            Some("0.23.0"),
+            Some(
+                "-Dloader.disable_builtin_mixin_extras -Dloader.disable_builtin_mixin_extras=true"
+            )
+        )
+        .is_empty());
         assert_eq!(
             loader_provided_ids(Some("fabric"), Some("0.15.0"), Some(disabled)).len(),
             2
