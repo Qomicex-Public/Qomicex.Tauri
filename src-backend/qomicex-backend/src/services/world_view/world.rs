@@ -30,6 +30,9 @@ pub struct WorldInfo {
     pub save_name: String,
     pub level_name: String,
     pub world_seed: String,
+    pub(super) seed_map: Option<super::seed_map::SeedMapInfo>,
+    pub can_predict_structures: bool,
+    pub(super) structure_generation: Option<super::structures::Generation>,
     pub instance_root: String,
     pub dimensions: Vec<DimensionInfo>,
     pub player: Option<PlayerInfo>,
@@ -42,10 +45,12 @@ pub struct World {
     pub save_dir: PathBuf,
     pub instance_root: PathBuf,
     pub level_dat: PathBuf,
+    pub(super) seed_map: Option<super::seed_map::SeedMap>,
     pub dimensions: Vec<DimensionInfo>,
     pub palette: Palette,
     pub waypoints: Vec<Waypoint>,
     pub player: Option<PlayerInfo>,
+    pub(super) structure_generation: Option<super::structures::Generation>,
     pub saves: Arc<dyn SavesManager + Send + Sync>,
 }
 
@@ -197,7 +202,7 @@ pub fn open_world(
     scan_namespaced_dimensions(save_dir, &instance_root, &mut dimensions);
 
     let waypoints = palette::load_waypoints(&instance_root, &save_name);
-    let player = palette::load_player(&level_dat);
+    let preview = palette::load_level_preview(&level_dat).unwrap_or_default();
 
     Ok(World {
         save_dir: save_dir.to_path_buf(),
@@ -206,7 +211,9 @@ pub fn open_world(
         dimensions,
         palette,
         waypoints,
-        player,
+        player: preview.player,
+        structure_generation: preview.structures,
+        seed_map: preview.seed_map,
         saves,
     })
 }
@@ -247,12 +254,7 @@ fn scan_namespaced_dimensions(
                 continue;
             }
             let full = format!("{}:{}", ns, name);
-            let id = match full.as_str() {
-                "minecraft:overworld" => 0,
-                "minecraft:the_nether" => -1,
-                "minecraft:the_end" => 1,
-                _ => stable_dimension_id(&full),
-            };
+            let id = stable_dimension_id(&full);
             found.push((id, full, region_dir, files, chunks));
         }
     }
@@ -279,10 +281,13 @@ fn scan_namespaced_dimensions(
     }
 }
 
-/// Deterministic id for a namespaced dimension, derived from its name.
-/// Returned in a negative range so it cannot collide with vanilla ids or
-/// legacy `DIM<n>` folders (which are >= 0).
-fn stable_dimension_id(name: &str) -> i32 {
+pub(super) fn stable_dimension_id(name: &str) -> i32 {
+    match name {
+        "minecraft:overworld" => return 0,
+        "minecraft:the_nether" => return -1,
+        "minecraft:the_end" => return 1,
+        _ => {}
+    }
     let mut h: u32 = 2166136261;
     for b in name.as_bytes() {
         h ^= *b as u32;
@@ -414,6 +419,9 @@ impl World {
             save_name: name.clone(),
             level_name: name,
             world_seed: read_world_seed(&self.level_dat, self.saves.as_ref()).unwrap_or_default(),
+            seed_map: self.seed_map.as_ref().map(|map| map.info()),
+            can_predict_structures: self.structure_generation.is_some(),
+            structure_generation: self.structure_generation,
             instance_root: self.instance_root.to_string_lossy().into_owned(),
             dimensions: self.dimensions.clone(),
             player: self.player.clone(),
@@ -451,6 +459,67 @@ mod tests {
         root.insert("Data".to_string(), NbtValue::Compound(data));
         std::fs::write(dir.join("level.dat"), nbt_full::write_gzip(&root).unwrap()).unwrap();
         dir
+    }
+
+    #[test]
+    fn seed_map_uses_the_open_session_even_when_structures_are_disabled() {
+        let mut data = NbtCompound::new();
+        let mut version = NbtCompound::new();
+        version.insert("Name".into(), NbtValue::String("1.21.8".into()));
+        data.insert("Version".into(), NbtValue::Compound(version));
+        let mut settings = NbtCompound::new();
+        settings.insert("seed".into(), NbtValue::Long(-9123456789012345678));
+        settings.insert("generate_features".into(), NbtValue::Byte(0));
+        data.insert("WorldGenSettings".into(), NbtValue::Compound(settings));
+        let dir = write_save("seed_map", data);
+        let region = dir.join("region");
+        std::fs::create_dir_all(&region).unwrap();
+        std::fs::write(region.join("r.0.0.mca"), [0u8; 8192]).unwrap();
+
+        let service = super::super::WorldViewService::new();
+        let info = service
+            .open("map".into(), &dir, crate::test_support::saves())
+            .unwrap();
+        assert!(!info.can_predict_structures);
+        assert_eq!(info.world_seed, "-9123456789012345678");
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["seedMap"]["version"], "1.21.8");
+        assert_eq!(json["seedMap"]["palette"]["1"][0], "plains");
+        let ids = service.biome_tile("map", 0, 0, -1, 0, 64).unwrap();
+        assert_eq!(ids.len(), 64 * 64);
+        assert!(service.biome_tile("map", 0, 0, 0, 0, 500).is_err());
+        assert!(service.biome_tile("map", -1, 0, 0, 0, 64).is_err());
+        service.close(Some("map"));
+        assert!(service.biome_tile("map", 0, 0, -1, 0, 64).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn prediction_requires_supported_worldgen_even_without_a_player() {
+        for (version, features, expected) in [
+            ("1.20.1", 1, true),
+            ("1.21", 0, false),
+            ("1.16.5", 1, true),
+            ("1.17.1", 0, false),
+            ("1.18.2", 1, true),
+            ("1.21.2-pre1", 1, false),
+            ("26.1", 1, true),
+            ("26.3", 1, true),
+            ("26.4", 1, false),
+        ] {
+            let mut data = NbtCompound::new();
+            let mut v = NbtCompound::new();
+            v.insert("Name".into(), NbtValue::String(version.into()));
+            data.insert("Version".into(), NbtValue::Compound(v));
+            let mut settings = NbtCompound::new();
+            settings.insert("generate_features".into(), NbtValue::Byte(features));
+            data.insert("WorldGenSettings".into(), NbtValue::Compound(settings));
+            let dir = write_save("prediction", data);
+            let preview = palette::load_level_preview(&dir.join("level.dat")).unwrap();
+            assert!(preview.player.is_none());
+            assert_eq!(preview.structures.is_some(), expected, "{version}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
@@ -501,6 +570,8 @@ mod tests {
             palette: palette::Palette::empty(),
             waypoints: Vec::new(),
             player: None,
+            structure_generation: None,
+            seed_map: None,
             saves: saves.clone(),
         };
         let info = world.info();

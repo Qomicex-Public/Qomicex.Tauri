@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import L from 'leaflet'
+import type { BiomePalette } from '../types/index.ts'
+import { visibleBiomes } from './world-seed.ts'
 
-/** 已解码的瓦片，以及后端标记的「该区域没有已生成区块」。 */
-type TileImage = { bitmap: ImageBitmap; isEmpty: boolean }
+/** null 是已确认的空瓦片；未命中或请求失败为 undefined，不入缓存。 */
+type TileImage = ImageBitmap | null
 
 /**
  * 等待并发槽位的瓦片请求。
@@ -33,12 +35,13 @@ type QueuedTile = {
  * 移植自 world-viewer 的 `CachedTileLayer`（去掉上游的 `stats()` 诊断接口）。
  */
 export class CachedTileLayer extends L.GridLayer {
-  private cache = new Map<string, ImageBitmap>()
-  /** 后端标记为「无已生成区块」的瓦片。 */
-  private empty = new Set<string>()
+  private cache = new Map<string, TileImage>()
+  private palette?: BiomePalette
+  private samples = new WeakMap<ImageBitmap, Uint8Array>()
   /** 同一瓦片的待通知回调；全部一起触发。 */
-  private waiting = new Map<string, Array<(img: TileImage | null) => void>>()
+  private waiting = new Map<string, Array<(img: TileImage | undefined) => void>>()
   private queue: QueuedTile[] = []
+  private requests = new AbortController()
   private active = 0
 
   /** 键含 `dim|ymax`——任一变化都会作废全部瓦片。 */
@@ -50,7 +53,6 @@ export class CachedTileLayer extends L.GridLayer {
    * 只需要视口附近的瓦片。
    */
   private maxCached: number
-  private failures = new Set<string>()
 
   constructor(options?: L.GridLayerOptions & { maxConcurrent?: number; maxCached?: number }) {
     super({ tileSize: 256, ...options })
@@ -84,7 +86,7 @@ export class CachedTileLayer extends L.GridLayer {
     }, 0)
   }
 
-  private remember(key: string, bitmap: ImageBitmap) {
+  private remember(key: string, bitmap: TileImage) {
     this.cache.delete(key)
     this.cache.set(key, bitmap)
     while (this.cache.size > this.maxCached) {
@@ -93,36 +95,76 @@ export class CachedTileLayer extends L.GridLayer {
       const evicted = this.cache.get(oldest)
       this.cache.delete(oldest)
       if (evicted) this.closeSoon(evicted)
-      // 空瓦片集合是缓存的兄弟结构，不能比缓存本身还大。
-      this.empty.delete(oldest)
     }
   }
 
-  private recall(key: string): ImageBitmap | undefined {
+  private recall(key: string): TileImage | undefined {
     const bitmap = this.cache.get(key)
-    if (bitmap) {
+    if (bitmap !== undefined) {
       this.cache.delete(key)
       this.cache.set(key, bitmap)
     }
     return bitmap
   }
 
-  setUrlTemplate(template: string) {
-    if (this.urlTemplate === template) return
+  setUrlTemplate(template: string, palette?: BiomePalette) {
+    if (this.urlTemplate === template && this.palette === palette) return
     this.urlTemplate = template
-    this.failures.clear()
-    this.empty.clear()
-    // 队列里的任务捕获的是旧模板的 URL，而 redraw() 马上会移除所有等待它们的
-    // 瓦片元素。只丢任务不清等待者会留下永远等不到回调的 key（用户切回同一高度
-    // 时命中该 key，瓦片永久空白）；不丢任务则拖动高度滑块会堆积上千个过期请求，
-    // 地图要黑几十秒直到积压排空。
-    this.queue.length = 0
-    this.waiting.clear()
+    this.palette = palette
+    this.clearCache()
     this.redraw()
   }
 
   getUrlTemplate() {
     return this.urlTemplate
+  }
+
+  private async decode(response: Response, palette: BiomePalette | undefined) {
+    if (!palette) return createImageBitmap(await response.blob())
+    const ids = new Uint8Array(await response.arrayBuffer())
+    const side = Math.sqrt(ids.length)
+    if (![16, 32, 64, 128].includes(side)) throw new Error('Invalid biome tile')
+    const image = new ImageData(side, side)
+    for (let i = 0; i < ids.length; i++) {
+      image.data.set(palette[ids[i]][1], i * 4)
+      image.data[i * 4 + 3] = 255
+    }
+    const bitmap = await createImageBitmap(image)
+    this.samples.set(bitmap, ids)
+    return bitmap
+  }
+
+  private biomeTile(x: number, y: number, z: number) {
+    const image = this.cache.get(this.urlFor({ x, y, z }))
+    return image ? this.samples.get(image) : undefined
+  }
+
+  biomeAt(x: number, z: number, zoom: number) {
+    const level = Math.round(zoom)
+    const width = 256 / 2 ** level
+    const col = Math.floor(x / width)
+    const row = Math.floor(z / width)
+    const ids = this.biomeTile(col, row, level)
+    if (!ids) return
+    const side = Math.sqrt(ids.length)
+    const i = Math.floor(((x - col * width) * side) / width)
+    const j = Math.floor(((z - row * width) * side) / width)
+    return this.palette?.[ids[j * side + i]]
+  }
+
+  biomeAreas(map: L.Map) {
+    const bounds = map.getBounds()
+    const zoom = Math.round(map.getZoom())
+    return visibleBiomes(
+      {
+        left: bounds.getWest(),
+        top: -bounds.getNorth(),
+        right: bounds.getEast(),
+        bottom: -bounds.getSouth(),
+      },
+      zoom,
+      (col, row) => this.biomeTile(col, row, zoom),
+    )
   }
 
   /**
@@ -145,12 +187,14 @@ export class CachedTileLayer extends L.GridLayer {
   /** 丢弃上一个存档/高度的缓存，不触碰地图。 */
   clearCache() {
     for (const bitmap of this.cache.values()) {
-      this.closeSoon(bitmap)
+      if (bitmap) this.closeSoon(bitmap)
     }
     this.cache.clear()
+    // 切层时连同等待者一起丢弃，否则切回同一高度会复用已取消的请求。
+    this.requests.abort()
+    this.requests = new AbortController()
+    this.queue.length = 0
     this.waiting.clear()
-    this.failures.clear()
-    this.empty.clear()
   }
 
   private urlFor(coords: { z: number; x: number; y: number }): string {
@@ -219,7 +263,7 @@ export class CachedTileLayer extends L.GridLayer {
     this.pump()
   }
 
-  private resolveWaiters(key: string, img: TileImage | null) {
+  private resolveWaiters(key: string, img: TileImage | undefined) {
     const list = this.waiting.get(key)
     if (!list) return
     this.waiting.delete(key)
@@ -227,14 +271,13 @@ export class CachedTileLayer extends L.GridLayer {
   }
 
   private load(
-    key: string,
     coords: L.Coords,
-    url: string,
-    onReady: (img: TileImage | null) => void,
+    onReady: (img: TileImage | undefined) => void,
   ) {
+    const key = this.urlFor(coords)
     const cached = this.recall(key)
-    if (cached) {
-      onReady({ bitmap: cached, isEmpty: this.empty.has(key) })
+    if (cached !== undefined) {
+      onReady(cached)
       return
     }
 
@@ -245,44 +288,25 @@ export class CachedTileLayer extends L.GridLayer {
       return
     }
 
-    if (this.failures.has(key)) {
-      onReady(null)
-      return
-    }
-
     this.waiting.set(key, [onReady])
     this.enqueue(coords.z, coords.x, coords.y, () => {
       // 用 fetch 而非 <img>，才能读到 X-Tile-Empty 响应头。
-      fetch(url)
+      const { signal } = this.requests
+      const palette = this.palette
+      fetch(key, { signal })
         .then(async (resp) => {
           if (!resp.ok) throw new Error(String(resp.status))
-          const isEmpty = resp.headers.get('X-Tile-Empty') === '1'
-          const blob = await resp.blob()
-          const bitmap = await createImageBitmap(blob)
+          const bitmap =
+            resp.headers.get('X-Tile-Empty') === '1' ? null : await this.decode(resp, palette)
+          if (signal.aborted) return bitmap?.close()
           this.remember(key, bitmap)
-          this.done()
-          if (isEmpty) this.empty.add(key)
-          else this.empty.delete(key)
-          this.resolveWaiters(key, { bitmap, isEmpty })
+          this.resolveWaiters(key, bitmap)
         })
         .catch(() => {
-          this.failures.add(key)
-          this.done()
-          this.resolveWaiters(key, null)
+          if (!signal.aborted) this.resolveWaiters(key, undefined)
         })
+        .finally(() => this.done())
     })
-  }
-
-  /** 画一层很淡的棋盘格：「这块区域从未生成过」。 */
-  private drawEmptyPattern(ctx: CanvasRenderingContext2D, size: L.Point) {
-    const cell = 16
-    for (let y = 0; y < size.y; y += cell) {
-      for (let x = 0; x < size.x; x += cell) {
-        const odd = (x / cell + y / cell) % 2 === 0
-        ctx.fillStyle = odd ? 'rgba(255,255,255,0.035)' : 'rgba(255,255,255,0.07)'
-        ctx.fillRect(x, y, cell, cell)
-      }
-    }
   }
 
   createTile(coords: L.Coords, done: L.DoneCallback): HTMLElement {
@@ -290,14 +314,10 @@ export class CachedTileLayer extends L.GridLayer {
     const size = this.getTileSize()
     canvas.width = size.x
     canvas.height = size.y
-    canvas.style.opacity = '0'
-    canvas.style.transition = 'opacity 180ms ease-out'
-    const ctx = canvas.getContext('2d')!
-
-    const key = this.urlFor(coords)
+    let ctx: CanvasRenderingContext2D | null = null
 
     // 立刻画父瓦片（放大 2 倍并裁到本象限），加载期间不留空洞。
-    if (coords.z > 0) {
+    if (coords.z > (this.palette ? -4 : 0)) {
       const px = Math.floor(coords.x / 2)
       const py = Math.floor(coords.y / 2)
       const qx = coords.x - px * 2
@@ -305,9 +325,11 @@ export class CachedTileLayer extends L.GridLayer {
       const parentKey = this.urlFor({ ...coords, z: coords.z - 1, x: px, y: py })
       const parent = this.recall(parentKey)
       if (parent) {
-        ctx.imageSmoothingEnabled = true
+        ctx = canvas.getContext('2d')!
+        ctx.imageSmoothingEnabled = !this.palette
         ctx.drawImage(parent, -qx * size.x, -qy * size.y, size.x * 2, size.y * 2)
-        canvas.style.opacity = '1'
+        // Leaflet 默认隐藏未就绪的瓦片，父级占位不等高清瓦片下载完才显示。
+        canvas.style.visibility = 'inherit'
       }
     }
 
@@ -315,22 +337,21 @@ export class CachedTileLayer extends L.GridLayer {
     // load() 会同步回调，done() 就发生在写入之前，`_tileReady` 查不到该 key、
     // 不会加 'leaflet-tile-loaded'，瓦片永久 visibility:hidden（缩放到已缓存
     // 瓦片时整屏变黑的根因）。延后一个任务让写入先完成。
-    this.load(key, coords, this.urlFor(coords), (img) => {
+    this.load(coords, (img) => {
       setTimeout(() => {
-        if (!img) {
-          // 保留父瓦片占位（可能什么都没有），并告知 Leaflet 请求已结束。
-          done(undefined, canvas)
+        // Leaflet 按坐标而非元素识别回调，旧画布不能替重绘后的同坐标瓦片报就绪。
+        if (!canvas.isConnected) return
+        if (img === undefined) {
+          // 失败时保留父瓦片，只有确认空白后才擦除。
+          done(new Error('Tile load failed'), canvas)
           return
         }
-        ctx.imageSmoothingEnabled = false
-        ctx.clearRect(0, 0, size.x, size.y)
-        if (img.isEmpty) {
-          // 该区域在存档里存在但从未生成：画棋盘格，避免与「仍在加载」混淆。
-          this.drawEmptyPattern(ctx, size)
-        } else {
-          ctx.drawImage(img.bitmap, 0, 0, size.x, size.y)
+        ctx?.clearRect(0, 0, size.x, size.y)
+        if (img) {
+          ctx ??= canvas.getContext('2d')!
+          ctx.imageSmoothingEnabled = false
+          ctx.drawImage(img, 0, 0, size.x, size.y)
         }
-        canvas.style.opacity = '1'
         done(undefined, canvas)
       }, 0)
     })

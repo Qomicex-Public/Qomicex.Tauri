@@ -866,6 +866,8 @@ export interface WorldWaypoint {
   source: string
 }
 
+export type BiomePalette = Record<number, [string, [number, number, number]]>
+
 /** 世界预览：存档元信息。 */
 export interface WorldInfo {
   saveDir: string
@@ -873,6 +875,9 @@ export interface WorldInfo {
   levelName: string
   /** 世界种子。必须以字符串传递：i64 超出 JS 安全整数范围会静默丢精度。 */
   worldSeed: string
+  seedMap?: { version: string; dimensions: number[]; palette: BiomePalette } | null
+  canPredictStructures: boolean
+  structureGeneration: { era: 'legacy' | 'classic' | 'caves' | 'modern'; largeBiomes: boolean } | null
   instanceRoot: string
   dimensions: WorldDimensionInfo[]
   player: WorldPlayerInfo | null

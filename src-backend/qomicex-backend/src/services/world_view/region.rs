@@ -205,7 +205,7 @@ pub fn clear_region_cache() {
     region_file_cache().lock().unwrap().clear();
 }
 
-fn get_region_file(path: &Path) -> Option<Arc<RegionFile>> {
+pub(super) fn get_region_file(path: &Path) -> Option<Arc<RegionFile>> {
     // Look up under the lock, open outside it. Opening reads 8 KiB and the
     // eight worker threads in `load_chunks_parallel` would otherwise queue
     // behind each other for the first access to every region file.
@@ -665,7 +665,7 @@ fn parse_packed(r: &mut nbt::Reader, biome: bool) -> Result<BlockStates, String>
                     if elem == 10 {
                         palette.push(parse_palette_entry(r)?);
                     } else if elem == 8 {
-                        // Biome palettes are plain strings.
+                        // 26.3 block palettes and 1.18+ biome palettes use plain strings.
                         palette.push(r.string()?);
                     } else {
                         r.skip(elem, 2)?;
@@ -736,7 +736,9 @@ fn parse_palette_entry(r: &mut nbt::Reader) -> Result<String, String> {
             break;
         }
         let key = r.string()?;
-        if key == "Name" && t == 8 {
+        // 1.13–1.21 use `Name`; 26.3 uses `id` when the block has properties,
+        // and an untitled entry ("": "minecraft:stone") when it does not.
+        if t == 8 && matches!(key.as_str(), "Name" | "id" | "") {
             name = r.string()?;
         } else {
             r.skip(t, 2)?;
@@ -924,6 +926,93 @@ fn parse_section(r: &mut nbt::Reader) -> Result<Section, String> {
         block_states,
         biomes,
     })
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+
+    fn put_str(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&(s.len() as u16).to_be_bytes());
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    fn put_named(out: &mut Vec<u8>, tag: u8, name: &str) {
+        out.push(tag);
+        put_str(out, name);
+    }
+
+    fn put_str_tag(out: &mut Vec<u8>, key: &str, value: &str) {
+        put_named(out, 8, key);
+        put_str(out, value);
+    }
+
+    /// Root chunk whose `sections[0].block_states.palette` is the given list of
+    /// palette-entry compounds, encoded verbatim.
+    fn chunk_with_palette(entries: &[&[u8]]) -> Vec<u8> {
+        let mut out = vec![0x0A];
+        put_str(&mut out, "");
+        put_named(&mut out, 9, "sections");
+        out.push(10);
+        out.extend_from_slice(&1i32.to_be_bytes());
+        put_named(&mut out, 3, "Y");
+        out.extend_from_slice(&0i32.to_be_bytes());
+        put_named(&mut out, 10, "block_states");
+        put_named(&mut out, 9, "palette");
+        out.push(10);
+        out.extend_from_slice(&(entries.len() as i32).to_be_bytes());
+        for entry in entries {
+            out.extend_from_slice(entry);
+        }
+        out.push(0); // end block_states
+        out.push(0); // end section
+        out.push(0); // end root
+        out
+    }
+
+    #[test]
+    fn palette_entry_with_empty_key_reads_block_name() {
+        // 26.3 writes a property-less block as { "": "minecraft:stone" }.
+        let mut entry = vec![0x08, 0x00, 0x00];
+        put_str(&mut entry, "minecraft:stone");
+        entry.push(0);
+        let nbt = chunk_with_palette(&[&entry]);
+        let sections = parse_sections_modern(&nbt).expect("parse");
+        assert_eq!(
+            sections[0].block_states.as_ref().unwrap().palette,
+            vec!["minecraft:stone".to_string()]
+        );
+        assert_eq!(sections[0].block_name(0, 0, 0), Some("minecraft:stone"));
+    }
+
+    #[test]
+    fn palette_entry_with_id_and_properties_reads_block_name() {
+        let mut entry = vec![];
+        put_str_tag(&mut entry, "id", "minecraft:oak_log");
+        put_named(&mut entry, 10, "properties");
+        put_str_tag(&mut entry, "axis", "y");
+        entry.push(0);
+        entry.push(0);
+        let nbt = chunk_with_palette(&[&entry]);
+        let sections = parse_sections_modern(&nbt).expect("parse");
+        assert_eq!(
+            sections[0].block_states.as_ref().unwrap().palette,
+            vec!["minecraft:oak_log".to_string()]
+        );
+    }
+
+    #[test]
+    fn palette_entry_with_legacy_name_still_reads_block_name() {
+        let mut entry = vec![];
+        put_str_tag(&mut entry, "Name", "minecraft:diorite");
+        entry.push(0);
+        let nbt = chunk_with_palette(&[&entry]);
+        let sections = parse_sections_modern(&nbt).expect("parse");
+        assert_eq!(
+            sections[0].block_states.as_ref().unwrap().palette,
+            vec!["minecraft:diorite".to_string()]
+        );
+    }
 }
 
 #[cfg(test)]

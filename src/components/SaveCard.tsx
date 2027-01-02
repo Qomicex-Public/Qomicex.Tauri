@@ -90,6 +90,7 @@ export default function SaveCard({ save, instanceId, onRefresh, selected, onSele
   ]
 
   return (
+    <>
     <ContextMenu items={contextItems}>
     <Card className={cn('group cursor-pointer border-border/60 bg-card/95 transition-all hover:border-primary/20 hover:shadow-sm', selected && 'border-primary/40 bg-primary/[0.03]')} onClick={onSelect}>
       {/* 复选框展开时由左侧 padding 让出空间，避免与图标重叠（同 Mod 卡片） */}
@@ -212,14 +213,15 @@ export default function SaveCard({ save, instanceId, onRefresh, selected, onSele
         running={running ?? false}
         onSaved={onRefresh}
       />
-      <WorldPreviewDialog
-        open={previewOpen}
-        onClose={() => setPreviewOpen(false)}
-        instanceId={instanceId}
-        saveName={folderName}
-        savePath={save.filePath}
-      />
     </Card>
     </ContextMenu>
+    <WorldPreviewDialog
+      open={previewOpen}
+      onClose={() => setPreviewOpen(false)}
+      instanceId={instanceId}
+      saveName={folderName}
+      savePath={save.filePath}
+    />
+    </>
   )
 }

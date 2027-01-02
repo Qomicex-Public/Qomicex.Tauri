@@ -13,9 +13,7 @@
 //! 瓦片 URL 中的 `key` 由前端按存档路径哈希生成并参与缓存键，后端校验其与当前
 //! 会话一致——切换存档后残留的瓦片请求会拿到 409 而不是渲染出错误世界的地图。
 //!
-//! 空瓦片用 `X-Tile-Empty` 响应头标记（与上游一致），前端据此画棋盘格占位，
-//! 与「仍在加载」区分。CORS 侧无需额外配置：`CorsLayer::permissive()` 已把
-//! expose-headers 设为 `*`。
+//! `X-Tile-Empty` 让前端跳过空瓦片解码。桌面端 `CorsLayer::permissive()` 已暴露此响应头。
 
 use std::path::PathBuf;
 
@@ -41,6 +39,18 @@ pub fn router() -> Router<SharedState> {
             get(tile),
         )
         .route("/instance/{id}/world/probe/{key}/{dim}/{x}/{z}", get(probe))
+        .route(
+            "/instance/{id}/world/biomes/{key}/{dim}/{z}/{x}/{y}",
+            get(biomes),
+        )
+        .route(
+            "/instance/{id}/world/structure/{key}/{kind}",
+            post(structure_batch),
+        )
+        .route(
+            "/instance/{id}/world/structure/{key}/{kind}/{x}/{z}",
+            get(structure),
+        )
 }
 
 #[derive(Deserialize)]
@@ -178,6 +188,82 @@ async fn tile(
         .header("X-Tile-Empty", if result.has_data { "0" } else { "1" })
         .body(axum::body::Body::from(result.png))
         .map_err(|e| ApiError::internal(format!("构造响应失败: {e}")))
+}
+
+#[derive(Deserialize)]
+struct BiomeQuery {
+    height: i32,
+}
+
+// 正方形瓦片按行返回每个采样点的群系 ID，颜色和名称随 open 下发。
+async fn biomes(
+    AxumPath((_id, key, dim, zoom, col, row)): AxumPath<(String, String, i32, i32, i32, i32)>,
+    Query(q): Query<BiomeQuery>,
+    State(state): State<SharedState>,
+) -> ApiResult<Response> {
+    let svc = state.world_view.clone();
+    let ids =
+        tokio::task::spawn_blocking(move || svc.biome_tile(&key, dim, zoom, col, row, q.height))
+            .await
+            .map_err(|e| ApiError::internal(format!("任务失败: {e}")))?
+            .map_err(|e| ApiError::new(StatusCode::CONFLICT, "WORLD_BIOMES_UNAVAILABLE", e))?;
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::from(ids))
+        .map_err(|e| ApiError::internal(format!("构造响应失败: {e}")))
+}
+
+fn valid_structure_kind(kind: &str) -> bool {
+    matches!(kind, "stronghold" | "village" | "monument" | "mansion")
+}
+
+async fn structure_batch(
+    AxumPath((_id, key, kind)): AxumPath<(String, String, String)>,
+    State(state): State<SharedState>,
+    Json(points): Json<Vec<[i32; 2]>>,
+) -> ApiResult<Json<Vec<crate::services::world_view::StructurePoint>>> {
+    // 各轴向外搜索至多四个分区；要塞单次另需核对 15 × 15 个区块。
+    if !valid_structure_kind(&kind)
+        || points.len() > 81
+        || (kind == "stronghold" && points.len() > 1)
+        || points
+            .iter()
+            .flatten()
+            .any(|c| c.unsigned_abs() >= 30_000_000)
+    {
+        return Err(ApiError::bad_request(
+            "INVALID_STRUCTURE",
+            "无效的结构或坐标",
+        ));
+    }
+    let svc = state.world_view.clone();
+    tokio::task::spawn_blocking(move || svc.structure_batch(&key, &kind, &points))
+        .await
+        .map_err(|e| ApiError::internal(format!("任务失败: {e}")))?
+        .map(Json)
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, "WORLD_STRUCTURE_UNAVAILABLE", e))
+}
+
+async fn structure(
+    AxumPath((_id, key, kind, x, z)): AxumPath<(String, String, String, i32, i32)>,
+    State(state): State<SharedState>,
+) -> ApiResult<Json<Option<[i32; 2]>>> {
+    if !valid_structure_kind(&kind)
+        || x.unsigned_abs() >= 30_000_000
+        || z.unsigned_abs() >= 30_000_000
+    {
+        return Err(ApiError::bad_request(
+            "INVALID_STRUCTURE",
+            "无效的结构或坐标",
+        ));
+    }
+    let svc = state.world_view.clone();
+    tokio::task::spawn_blocking(move || svc.structure_start(&key, &kind, x, z))
+        .await
+        .map_err(|e| ApiError::internal(format!("任务失败: {e}")))?
+        .map(Json)
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, "WORLD_STRUCTURE_UNAVAILABLE", e))
 }
 
 /// GET /instance/{id}/world/probe/{key}/{dim}/{x}/{z}?ymax=N
