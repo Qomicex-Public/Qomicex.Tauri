@@ -444,6 +444,31 @@ jobs:
           done
           if [ "$OK" -ne 1 ]; then exit 1; fi
 
+      - name: Check Linux release excludes Android JNI exports
+        if: matrix.kind == 'linux' && inputs.mode == 'release'
+        shell: bash
+        env:
+          RELEASE_DIR: ${{ matrix.app_release_dir }}
+        run: |
+          binary="$RELEASE_DIR/Qomicex Launcher"
+          if [[ ! -f "$binary" ]]; then binary="$RELEASE_DIR/qomicex-launcher"; fi
+          nm -D --defined-only "$binary" | python3 scripts/check-android-jni.py --desktop
+
+      - name: Check Windows release excludes Android JNI exports
+        if: matrix.kind == 'windows' && inputs.mode == 'release'
+        shell: pwsh
+        env:
+          RELEASE_DIR: ${{ matrix.app_release_dir }}
+        run: |
+          $vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -find 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe' | Select-Object -First 1
+          if (!$dumpbin) { throw 'dumpbin.exe not found' }
+          $binary = Join-Path $env:RELEASE_DIR 'Qomicex Launcher.exe'
+          if (!(Test-Path -LiteralPath $binary)) { $binary = Join-Path $env:RELEASE_DIR 'qomicex-launcher.exe' }
+          $exports = & $dumpbin /exports $binary
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exports | python scripts/check-android-jni.py --desktop
+
       - name: Strip bundled Wayland libs from AppImage
         if: matrix.kind == 'linux'
         shell: bash
