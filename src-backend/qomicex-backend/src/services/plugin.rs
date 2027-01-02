@@ -1029,9 +1029,15 @@ pub trait EmbeddedPluginRuntime: Send {
 }
 
 #[cfg(any(target_os = "android", test))]
+struct RuntimeSnapshot {
+    runtime: Box<dyn EmbeddedPluginRuntime>,
+    states: Option<HashMap<String, String>>,
+}
+
+#[cfg(any(target_os = "android", test))]
 pub struct EmbeddedPluginGateway {
     store: Arc<PluginStore>,
-    runtime: std::sync::OnceLock<Arc<tokio::sync::Mutex<Box<dyn EmbeddedPluginRuntime>>>>,
+    runtime: std::sync::OnceLock<Arc<tokio::sync::Mutex<RuntimeSnapshot>>>,
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -1044,8 +1050,12 @@ impl EmbeddedPluginGateway {
     }
 
     pub fn attach(&self, runtime: impl EmbeddedPluginRuntime + 'static) {
-        self.runtime
-            .get_or_init(|| Arc::new(tokio::sync::Mutex::new(Box::new(runtime))));
+        self.runtime.get_or_init(|| {
+            Arc::new(tokio::sync::Mutex::new(RuntimeSnapshot {
+                runtime: Box::new(runtime),
+                states: None,
+            }))
+        });
     }
 
     async fn dispatch<T: Send + 'static>(
@@ -1055,16 +1065,25 @@ impl EmbeddedPluginGateway {
         let mut runtime = self.runtime.get()?.clone().lock_owned().await;
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
-            // 扫描期间发生的变更须留给下一次请求，不能在扫描结束后清标记。
+            // 同步恢复会直接替换状态文件，不经过插件安装入口。
+            let states: HashMap<String, String> = match std::fs::read(&store.states_file) {
+                Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+                Err(_) => return None,
+            };
+            if runtime.states.as_ref() != Some(&states) {
+                *store.states_cache.lock().ok()? = Some(states.clone());
+                store.invalidate_cache();
+            }
             if store.wasm_dirty.swap(false, Ordering::AcqRel) {
-                let states = load_string_map(&store.states_file);
-                if let Err(error) = runtime.reload(&states) {
+                if let Err(error) = runtime.runtime.reload(&states) {
                     store.wasm_dirty.store(true, Ordering::Release);
                     tracing::warn!(%error, "WASM plugin refresh failed");
                     return None;
                 }
+                runtime.states = Some(states);
             }
-            Some(call(runtime.as_mut()))
+            Some(call(runtime.runtime.as_mut()))
         })
         .await
         .ok()?
@@ -1218,6 +1237,10 @@ mod tests {
             gateway.plugin_info("counter").await.unwrap(),
             serde_json::json!({ "id": "counter", "calls": 2 })
         );
+        std::fs::write(&store.states_file, "{").unwrap();
+        assert!(gateway.invoke("counter", "increment").await.is_none());
+        std::fs::write(&store.states_file, r#"{"counter":"disabled"}"#).unwrap();
+        assert_eq!(gateway.invoke("counter", "increment").await.unwrap(), 1);
         store.invalidate_cache();
         assert_eq!(gateway.invoke("counter", "increment").await.unwrap(), 1);
     }

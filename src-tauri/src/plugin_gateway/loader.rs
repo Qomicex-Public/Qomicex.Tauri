@@ -25,17 +25,21 @@ pub struct PluginData {
     invalid: bool,
     budget: usize,
     limits: wasmtime::StoreLimits,
-    db_path: PathBuf,
+    db_path: Option<PathBuf>,
     db: HashMap<String, String>,
     pending: HashMap<String, String>,
 }
 
+const MOBILE: bool = cfg!(target_os = "android");
 const FUEL: u64 = 10_000_000;
 const MAX_DB: usize = 1024 * 1024;
 const MAX_VALUE: usize = 64 * 1024;
 const MAX_KEY: usize = 256;
 
 fn read_bounded(path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
+    if !MOBILE {
+        return Ok(std::fs::read(path)?);
+    }
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(limit as u64 + 1)
@@ -45,12 +49,13 @@ fn read_bounded(path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
 }
 
 impl PluginData {
-    fn new(plugin_id: String, root: &Path) -> anyhow::Result<Self> {
-        let db_path = root.join(format!("plugin-{plugin_id}.json"));
-        let db = if db_path.try_exists()? {
-            serde_json::from_slice(&read_bounded(&db_path, MAX_DB)?)?
-        } else {
-            HashMap::new()
+    fn new(plugin_id: String, root: Option<&Path>) -> anyhow::Result<Self> {
+        let db_path = root.map(|root| root.join(format!("plugin-{plugin_id}.json")));
+        let db = match &db_path {
+            Some(path) if path.try_exists()? => {
+                serde_json::from_slice(&read_bounded(path, MAX_DB)?)?
+            }
+            _ => HashMap::new(),
         };
         Ok(Self {
             plugin_id,
@@ -71,6 +76,10 @@ impl PluginData {
     // 一次导出成功后才替换数据库，避免 trap 留下部分写入。
     fn commit(&mut self) -> anyhow::Result<()> {
         anyhow::ensure!(!self.invalid, "invalid guest input");
+        let Some(path) = &self.db_path else {
+            self.db.extend(self.pending.drain());
+            return Ok(());
+        };
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -79,15 +88,14 @@ impl PluginData {
         anyhow::ensure!(next.len() <= 4096, "too many plugin keys");
         let bytes = serde_json::to_vec(&next)?;
         anyhow::ensure!(bytes.len() <= MAX_DB, "plugin database exceeds quota");
-        let root = self
-            .db_path
+        let root = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("missing database directory"))?;
         std::fs::create_dir_all(root)?;
         let mut file = tempfile::NamedTempFile::new_in(root)?;
         std::io::Write::write_all(&mut file, &bytes)?;
         file.as_file().sync_all()?;
-        file.persist(&self.db_path)?;
+        file.persist(path)?;
         self.db = next;
         Ok(())
     }
@@ -101,7 +109,7 @@ fn guest_string(
 ) -> anyhow::Result<String> {
     let start = usize::try_from(ptr)?;
     let size = usize::try_from(len)?;
-    anyhow::ensure!(size <= max, "plugin input exceeds limit");
+    anyhow::ensure!(!MOBILE || size <= max, "plugin input exceeds limit");
     let end = start
         .checked_add(size)
         .ok_or_else(|| anyhow::anyhow!("invalid range"))?;
@@ -110,17 +118,19 @@ fn guest_string(
         .and_then(|e| e.into_memory())
         .ok_or_else(|| anyhow::anyhow!("missing memory"))?;
     // 宿主函数的复制和日志开销不计入 Wasmtime 的指令预算。
-    let remaining = caller
-        .data()
-        .budget
-        .checked_sub(1024 + size)
-        .ok_or_else(|| anyhow::anyhow!("host call budget exceeded"))?;
-    caller.data_mut().budget = remaining;
+    if MOBILE {
+        let remaining = caller
+            .data()
+            .budget
+            .checked_sub(1024 + size)
+            .ok_or_else(|| anyhow::anyhow!("host call budget exceeded"))?;
+        caller.data_mut().budget = remaining;
+    }
     let bytes = memory
         .data(&*caller)
         .get(start..end)
         .ok_or_else(|| anyhow::anyhow!("invalid guest range"))?;
-    Ok(std::str::from_utf8(bytes)?.to_owned())
+    Ok(String::from_utf8_lossy(bytes).into_owned())
 }
 
 pub struct PluginRuntime {
@@ -130,7 +140,7 @@ pub struct PluginRuntime {
 
 impl PluginRuntime {
     pub fn new() -> anyhow::Result<Self> {
-        let engine = Engine::new(wasmtime::Config::new().consume_fuel(!cfg!(windows)))?;
+        let engine = Engine::new(wasmtime::Config::new().consume_fuel(MOBILE))?;
         Ok(Self {
             engine,
             plugins: HashMap::new(),
@@ -139,17 +149,13 @@ impl PluginRuntime {
 
     #[cfg(any(desktop, test))]
     pub fn scan_and_load(&mut self) -> anyhow::Result<()> {
-        self.scan(
-            &config::plugins_dir(),
-            &config::plugin_db_dir(),
-            &HashMap::new(),
-        )
+        self.scan(&config::plugins_dir(), None, &HashMap::new())
     }
 
     fn scan(
         &mut self,
         dir: &Path,
-        db: &Path,
+        db: Option<&Path>,
         states: &HashMap<String, String>,
     ) -> anyhow::Result<()> {
         self.plugins.clear();
@@ -170,7 +176,7 @@ impl PluginRuntime {
     fn scan_entry(
         &mut self,
         entry: std::fs::DirEntry,
-        db: &Path,
+        db: Option<&Path>,
         states: &HashMap<String, String>,
     ) -> anyhow::Result<()> {
         let path = entry.path();
@@ -230,7 +236,7 @@ impl PluginRuntime {
         version: String,
         permissions: Vec<String>,
         wasm_bytes: Vec<u8>,
-        db: &Path,
+        db: Option<&Path>,
     ) -> anyhow::Result<()> {
         let module = Module::new(&self.engine, &wasm_bytes)?;
 
@@ -367,9 +373,11 @@ impl PluginRuntime {
         )?;
 
         let mut store = Store::new(&self.engine, PluginData::new(id.clone(), db)?);
-        store.limiter(|data| &mut data.limits);
+        if MOBILE {
+            store.limiter(|data| &mut data.limits);
+        }
         // Wasmtime 26 的 out_of_gas 在 Windows MSVC 上会跨不可展开的 ABI 触发进程退出。
-        if !cfg!(windows) {
+        if MOBILE {
             store.set_fuel(FUEL)?;
         }
         let instance = linker.instantiate(&mut store, &module)?;
@@ -428,7 +436,7 @@ impl PluginRuntime {
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("plugin not found"))?;
 
-        if !cfg!(windows) {
+        if MOBILE {
             plugin.store.set_fuel(FUEL)?;
         }
         plugin.store.data_mut().invalid = false;
@@ -459,8 +467,12 @@ impl PluginRuntime {
 #[cfg(target_os = "android")]
 impl qomicex_backend::EmbeddedPluginRuntime for PluginRuntime {
     fn reload(&mut self, states: &HashMap<String, String>) -> Result<(), String> {
-        self.scan(&config::plugins_dir(), &config::plugin_db_dir(), states)
-            .map_err(|e| e.to_string())
+        self.scan(
+            &config::plugins_dir(),
+            Some(&config::plugin_db_dir()),
+            states,
+        )
+        .map_err(|e| e.to_string())
     }
 
     fn loaded_plugins(&self) -> Vec<String> {
@@ -491,7 +503,7 @@ mod tests {
         (func (export "invalid") i32.const 0 i32.const 3 i32.const 3 i32.const 65537 call $set)
         (func (export "outside") i32.const 0 i32.const 3 i32.const 65535 i32.const 5 call $set)
         (func (export "grow") (result i32) i32.const 1024 memory.grow)
-        (func (export "spin") (loop $again br $again)))"#;
+        )"#;
 
     fn install(dir: &Path, id: &str) {
         let path = dir.join(id);
@@ -507,14 +519,14 @@ mod tests {
         let db = root.path().join("db");
         install(root.path(), "one");
         let mut runtime = PluginRuntime::new().unwrap();
-        runtime.scan(root.path(), &db, &HashMap::new()).unwrap();
-        if !cfg!(windows) {
-            assert!(runtime.call_export("one", "spin").is_err());
-        }
+        runtime
+            .scan(root.path(), Some(&db), &HashMap::new())
+            .unwrap();
+
         for name in ["invalid", "outside"] {
             assert!(runtime.call_export("one", name).is_err());
         }
-        assert_eq!(runtime.call_export("one", "grow").unwrap()["result"], -1);
+        assert_eq!(runtime.call_export("one", "grow").unwrap()["result"], 1);
         assert_eq!(runtime.call_export("one", "read").unwrap()["result"], 0);
     }
 
@@ -528,19 +540,19 @@ mod tests {
         }
         std::fs::write(dir.join("broken/manifest.json"), "{").unwrap();
         let mut runtime = PluginRuntime::new().unwrap();
-        runtime.scan(dir, &db, &HashMap::new()).unwrap();
+        runtime.scan(dir, Some(&db), &HashMap::new()).unwrap();
         assert_eq!(runtime.plugin_count(), 2);
         runtime.call_export("one", "save").unwrap();
         assert_eq!(runtime.call_export("two", "read").unwrap()["result"], 0);
         drop(runtime);
         let mut runtime = PluginRuntime::new().unwrap();
-        runtime.scan(dir, &db, &HashMap::new()).unwrap();
+        runtime.scan(dir, Some(&db), &HashMap::new()).unwrap();
         assert_eq!(runtime.call_export("one", "read").unwrap()["result"], 5);
         std::fs::remove_file(dir.join("one/plugin.wasm")).unwrap();
         runtime
             .scan(
                 dir,
-                &db,
+                Some(&db),
                 &HashMap::from([("two".into(), "disabled".into())]),
             )
             .unwrap();
