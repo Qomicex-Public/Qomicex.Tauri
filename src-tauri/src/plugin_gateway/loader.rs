@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 use wasmtime::{Engine, Linker, Module, Store};
 
@@ -21,18 +22,105 @@ pub struct WasmPlugin {
 /// Store 内保存的插件数据（Host API 需要访问）
 pub struct PluginData {
     pub plugin_id: String,
-    pub db: Arc<Mutex<HashMap<String, String>>>,
-    pub log: Vec<String>,
+    invalid: bool,
+    budget: usize,
+    limits: wasmtime::StoreLimits,
+    db_path: PathBuf,
+    db: HashMap<String, String>,
+    pending: HashMap<String, String>,
+}
+
+const FUEL: u64 = 10_000_000;
+const MAX_DB: usize = 1024 * 1024;
+const MAX_VALUE: usize = 64 * 1024;
+const MAX_KEY: usize = 256;
+
+fn read_bounded(path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= limit, "plugin file exceeds size limit");
+    Ok(bytes)
 }
 
 impl PluginData {
-    fn new(plugin_id: String, db: Arc<Mutex<HashMap<String, String>>>) -> Self {
-        Self {
+    fn new(plugin_id: String, root: &Path) -> anyhow::Result<Self> {
+        let db_path = root.join(format!("plugin-{plugin_id}.json"));
+        let db = if db_path.try_exists()? {
+            serde_json::from_slice(&read_bounded(&db_path, MAX_DB)?)?
+        } else {
+            HashMap::new()
+        };
+        Ok(Self {
             plugin_id,
+            invalid: false,
+            budget: MAX_DB,
+            limits: wasmtime::StoreLimitsBuilder::new()
+                .memory_size(64 * 1024 * 1024)
+                .memories(1)
+                .table_elements(10_000)
+                .tables(4)
+                .build(),
+            db_path,
             db,
-            log: Vec::new(),
-        }
+            pending: HashMap::new(),
+        })
     }
+
+    // 一次导出成功后才替换数据库，避免 trap 留下部分写入。
+    fn commit(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.invalid, "invalid guest input");
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let mut next = self.db.clone();
+        next.extend(std::mem::take(&mut self.pending));
+        anyhow::ensure!(next.len() <= 4096, "too many plugin keys");
+        let bytes = serde_json::to_vec(&next)?;
+        anyhow::ensure!(bytes.len() <= MAX_DB, "plugin database exceeds quota");
+        let root = self
+            .db_path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("missing database directory"))?;
+        std::fs::create_dir_all(root)?;
+        let mut file = tempfile::NamedTempFile::new_in(root)?;
+        std::io::Write::write_all(&mut file, &bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(&self.db_path)?;
+        self.db = next;
+        Ok(())
+    }
+}
+
+fn guest_string(
+    caller: &mut wasmtime::Caller<'_, PluginData>,
+    ptr: i32,
+    len: i32,
+    max: usize,
+) -> anyhow::Result<String> {
+    let start = usize::try_from(ptr)?;
+    let size = usize::try_from(len)?;
+    anyhow::ensure!(size <= max, "plugin input exceeds limit");
+    let end = start
+        .checked_add(size)
+        .ok_or_else(|| anyhow::anyhow!("invalid range"))?;
+    let memory = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| anyhow::anyhow!("missing memory"))?;
+    // 宿主函数的复制和日志开销不计入 Wasmtime 的指令预算。
+    let remaining = caller
+        .data()
+        .budget
+        .checked_sub(1024 + size)
+        .ok_or_else(|| anyhow::anyhow!("host call budget exceeded"))?;
+    caller.data_mut().budget = remaining;
+    let bytes = memory
+        .data(&*caller)
+        .get(start..end)
+        .ok_or_else(|| anyhow::anyhow!("invalid guest range"))?;
+    Ok(std::str::from_utf8(bytes)?.to_owned())
 }
 
 pub struct PluginRuntime {
@@ -42,77 +130,96 @@ pub struct PluginRuntime {
 
 impl PluginRuntime {
     pub fn new() -> anyhow::Result<Self> {
-        let engine = Engine::new(&wasmtime::Config::new())?;
+        let engine = Engine::new(wasmtime::Config::new().consume_fuel(!cfg!(windows)))?;
         Ok(Self {
             engine,
             plugins: HashMap::new(),
         })
     }
 
-    #[cfg(target_os = "android")]
-    pub fn load() -> anyhow::Result<Self> {
-        let mut runtime = Self::new()?;
-        runtime.scan_and_load()?;
-        Ok(runtime)
+    #[cfg(any(desktop, test))]
+    pub fn scan_and_load(&mut self) -> anyhow::Result<()> {
+        self.scan(
+            &config::plugins_dir(),
+            &config::plugin_db_dir(),
+            &HashMap::new(),
+        )
     }
 
-    pub fn scan_and_load(&mut self) -> anyhow::Result<()> {
-        let dir = config::plugins_dir();
-        if !dir.exists() {
+    fn scan(
+        &mut self,
+        dir: &Path,
+        db: &Path,
+        states: &HashMap<String, String>,
+    ) -> anyhow::Result<()> {
+        self.plugins.clear();
+        if !dir.try_exists()? {
             return Ok(());
         }
-
-        let db: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
-
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-
-            let manifest_path = path.join("manifest.json");
-            let wasm_path = path.join("plugin.wasm");
-            if !manifest_path.exists() || !wasm_path.exists() {
-                continue;
-            }
-
-            let manifest_text = std::fs::read_to_string(&manifest_path)?;
-            let manifest: serde_json::Value = serde_json::from_str(&manifest_text)?;
-
-            let id = manifest["id"].as_str().unwrap_or("").to_string();
-            if id.is_empty() {
-                continue;
-            }
-
-            let layers = manifest["layers"].as_array();
-            let has_l3 = layers.map(|l| l.iter().any(|v| v == "l3")).unwrap_or(false);
-            if !has_l3 {
-                continue;
-            }
-
-            let permissions: Vec<String> = manifest["permissions"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let wasm_bytes = std::fs::read(&wasm_path)?;
-            match self.load_plugin(
-                id.clone(),
-                manifest["name"].as_str().unwrap_or(&id).to_string(),
-                manifest["version"].as_str().unwrap_or("0.0.0").to_string(),
-                permissions,
-                wasm_bytes,
-                db.clone(),
-            ) {
-                Ok(_) => tauri_log!("plugin", "loaded WASM plugin: {}", id),
-                Err(e) => tauri_log!("plugin", "failed to load {}: {e}", id),
+        for entry in std::fs::read_dir(dir)? {
+            if let Err(error) = entry
+                .map_err(anyhow::Error::from)
+                .and_then(|entry| self.scan_entry(entry, db, states))
+            {
+                tauri_log!("plugin", "skipping plugin: {error:#}");
             }
         }
+        Ok(())
+    }
+
+    fn scan_entry(
+        &mut self,
+        entry: std::fs::DirEntry,
+        db: &Path,
+        states: &HashMap<String, String>,
+    ) -> anyhow::Result<()> {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(id) = name.to_str() else {
+            return Ok(());
+        };
+        if !entry.file_type()?.is_dir()
+            || id.starts_with('.')
+            || id.ends_with('.')
+            || id.contains("..")
+            || id.contains(".bak-")
+            || id.len() > 128
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            || states.get(id).is_some_and(|state| state == "disabled")
+        {
+            return Ok(());
+        }
+        let wasm = path.join("plugin.wasm");
+        if !wasm.is_file() {
+            return Ok(());
+        }
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&read_bounded(&path.join("manifest.json"), MAX_DB)?)?;
+        if manifest["id"].as_str() != Some(id)
+            || !manifest["layers"]
+                .as_array()
+                .is_some_and(|layers| layers.iter().any(|v| v == "l3"))
+        {
+            return Ok(());
+        }
+        let permissions = manifest["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        self.load_plugin(
+            id.to_owned(),
+            manifest["name"].as_str().unwrap_or(id).to_owned(),
+            manifest["version"].as_str().unwrap_or("0.0.0").to_owned(),
+            permissions,
+            read_bounded(&wasm, 16 * 1024 * 1024)?,
+            db,
+        )
+        .map_err(|e| anyhow::anyhow!("{id}: {e:#}"))?;
+        tauri_log!("plugin", "loaded WASM plugin: {id}");
         Ok(())
     }
 
@@ -123,7 +230,7 @@ impl PluginRuntime {
         version: String,
         permissions: Vec<String>,
         wasm_bytes: Vec<u8>,
-        db: Arc<Mutex<HashMap<String, String>>>,
+        db: &Path,
     ) -> anyhow::Result<()> {
         let module = Module::new(&self.engine, &wasm_bytes)?;
 
@@ -137,16 +244,11 @@ impl PluginRuntime {
              _level: i32,
              msg_ptr: i32,
              msg_len: i32| {
-                let mem = caller.get_export("memory").and_then(|e| e.into_memory());
-                if let Some(mem) = mem {
-                    if msg_ptr >= 0 && msg_len >= 0 {
-                        let mut buf = vec![0u8; msg_len as usize];
-                        if mem.read(&mut caller, msg_ptr as usize, &mut buf).is_ok() {
-                            let msg = String::from_utf8_lossy(&buf).to_string();
-                            tauri_log!("plugin:log", "{msg}");
-                        }
-                    }
-                }
+                let Ok(msg) = guest_string(&mut caller, msg_ptr, msg_len, 4096) else {
+                    caller.data_mut().invalid = true;
+                    return Ok(());
+                };
+                tauri_log!("plugin:log", "{msg}");
                 Ok(())
             },
         )?;
@@ -184,21 +286,15 @@ impl PluginRuntime {
              key_len: i32,
              val_ptr: i32,
              val_len: i32| {
-                let mem = caller.get_export("memory").and_then(|e| e.into_memory());
-                let db = caller.data().db.clone();
-                if let Some(mem) = mem {
-                    if key_ptr >= 0 && key_len >= 0 && val_ptr >= 0 && val_len >= 0 {
-                        let mut kb = vec![0u8; key_len as usize];
-                        let mut vb = vec![0u8; val_len as usize];
-                        if mem.read(&mut caller, key_ptr as usize, &mut kb).is_ok()
-                            && mem.read(&mut caller, val_ptr as usize, &mut vb).is_ok()
-                        {
-                            let key = String::from_utf8_lossy(&kb).to_string();
-                            let val = String::from_utf8_lossy(&vb).to_string();
-                            db.lock().unwrap().insert(key, val);
-                        }
-                    }
-                }
+                let Ok(key) = guest_string(&mut caller, key_ptr, key_len, MAX_KEY) else {
+                    caller.data_mut().invalid = true;
+                    return Ok(());
+                };
+                let Ok(value) = guest_string(&mut caller, val_ptr, val_len, MAX_VALUE) else {
+                    caller.data_mut().invalid = true;
+                    return Ok(());
+                };
+                caller.data_mut().pending.insert(key, value);
                 Ok(())
             },
         )?;
@@ -213,24 +309,30 @@ impl PluginRuntime {
              out_ptr: i32,
              out_cap: i32|
              -> wasmtime::Result<i32> {
-                let mem = caller.get_export("memory").and_then(|e| e.into_memory());
-                let db = caller.data().db.clone();
-                let mem = match mem {
-                    Some(m) => m,
-                    None => return Ok(-1),
-                };
-                if key_ptr < 0 || key_len < 0 || out_ptr < 0 || out_cap < 0 {
+                if out_ptr < 0 || out_cap < 0 {
                     return Ok(-1);
                 }
-                let mut kb = vec![0u8; key_len as usize];
-                mem.read(&mut caller, key_ptr as usize, &mut kb)
-                    .map_err(|_| wasmtime::Error::msg("read key failed"))?;
-                let key = String::from_utf8_lossy(&kb).to_string();
-                let val = db.lock().unwrap().get(&key).cloned().unwrap_or_default();
-                let bytes = val.into_bytes();
-                let n = bytes.len().min(out_cap as usize);
-                mem.write(&mut caller, out_ptr as usize, &bytes[..n])
-                    .map_err(|_| wasmtime::Error::msg("write out failed"))?;
+                let Ok(key) = guest_string(&mut caller, key_ptr, key_len, MAX_KEY) else {
+                    caller.data_mut().invalid = true;
+                    return Ok(-1);
+                };
+                let mem = caller
+                    .get_export("memory")
+                    .and_then(|e| e.into_memory())
+                    .ok_or_else(|| anyhow::anyhow!("missing memory"))?;
+                let (bytes, data) = mem.data_and_store_mut(&mut caller);
+                let val = data
+                    .pending
+                    .get(&key)
+                    .or_else(|| data.db.get(&key))
+                    .map(String::as_bytes)
+                    .unwrap_or_default();
+                let n = val.len().min(out_cap as usize);
+                let start = out_ptr as usize;
+                let Some(out) = bytes.get_mut(start..start + n) else {
+                    return Ok(-1);
+                };
+                out.copy_from_slice(&val[..n]);
                 Ok(n as i32)
             },
         )?;
@@ -249,16 +351,29 @@ impl PluginRuntime {
                     Some(m) => m,
                     None => return Ok(-1),
                 };
+                if out_ptr < 0 || out_cap < 0 {
+                    return Ok(-1);
+                }
                 let bytes = pid.into_bytes();
                 let n = bytes.len().min(out_cap as usize);
-                mem.write(&mut caller, out_ptr as usize, &bytes[..n])
-                    .map_err(|_| wasmtime::Error::msg("write id failed"))?;
+                if mem
+                    .write(&mut caller, out_ptr as usize, &bytes[..n])
+                    .is_err()
+                {
+                    return Ok(-1);
+                }
                 Ok(n as i32)
             },
         )?;
 
-        let mut store = Store::new(&self.engine, PluginData::new(id.clone(), db));
+        let mut store = Store::new(&self.engine, PluginData::new(id.clone(), db)?);
+        store.limiter(|data| &mut data.limits);
+        // Wasmtime 26 的 out_of_gas 在 Windows MSVC 上会跨不可展开的 ABI 触发进程退出。
+        if !cfg!(windows) {
+            store.set_fuel(FUEL)?;
+        }
         let instance = linker.instantiate(&mut store, &module)?;
+        store.data_mut().commit()?;
 
         self.plugins.insert(
             id.clone(),
@@ -313,12 +428,19 @@ impl PluginRuntime {
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("plugin not found"))?;
 
+        if !cfg!(windows) {
+            plugin.store.set_fuel(FUEL)?;
+        }
+        plugin.store.data_mut().invalid = false;
+        plugin.store.data_mut().budget = MAX_DB;
+        plugin.store.data_mut().pending.clear();
         // 尝试 () -> ()
         if let Ok(f) = plugin
             .instance
             .get_typed_func::<(), ()>(&mut plugin.store, name)
         {
             f.call(&mut plugin.store, ())?;
+            plugin.store.data_mut().commit()?;
             return Ok(serde_json::json!({ "ok": true }));
         }
         // 尝试 () -> i32
@@ -327,6 +449,7 @@ impl PluginRuntime {
             .get_typed_func::<(), i32>(&mut plugin.store, name)
         {
             let ret = f.call(&mut plugin.store, ())?;
+            plugin.store.data_mut().commit()?;
             return Ok(serde_json::json!({ "ok": true, "result": ret }));
         }
         Err(anyhow::anyhow!("no export named {name}"))
@@ -335,6 +458,11 @@ impl PluginRuntime {
 
 #[cfg(target_os = "android")]
 impl qomicex_backend::EmbeddedPluginRuntime for PluginRuntime {
+    fn reload(&mut self, states: &HashMap<String, String>) -> Result<(), String> {
+        self.scan(&config::plugins_dir(), &config::plugin_db_dir(), states)
+            .map_err(|e| e.to_string())
+    }
+
     fn loaded_plugins(&self) -> Vec<String> {
         self.plugin_ids().map(str::to_owned).collect()
     }
@@ -345,5 +473,77 @@ impl qomicex_backend::EmbeddedPluginRuntime for PluginRuntime {
 
     fn invoke(&mut self, id: &str, export: &str) -> serde_json::Value {
         self.invoke_response(id, export)
+    }
+}
+
+#[cfg(all(test, desktop))]
+mod tests {
+    use super::*;
+
+    const MODULE: &[u8] = br#"(module
+        (import "qomicex" "db_set" (func $set (param i32 i32 i32 i32)))
+        (import "qomicex" "db_get" (func $get (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 0) "keyvalue")
+        (func (export "save") i32.const 0 i32.const 3 i32.const 3 i32.const 5 call $set)
+        (func (export "read") (result i32)
+            i32.const 0 i32.const 3 i32.const 32 i32.const 5 call $get)
+        (func (export "invalid") i32.const 0 i32.const 3 i32.const 3 i32.const 65537 call $set)
+        (func (export "outside") i32.const 0 i32.const 3 i32.const 65535 i32.const 5 call $set)
+        (func (export "grow") (result i32) i32.const 1024 memory.grow)
+        (func (export "spin") (loop $again br $again)))"#;
+
+    fn install(dir: &Path, id: &str) {
+        let path = dir.join(id);
+        std::fs::create_dir_all(&path).unwrap();
+        let manifest = serde_json::json!({"id":id, "layers":["l3"]});
+        std::fs::write(path.join("manifest.json"), manifest.to_string()).unwrap();
+        std::fs::write(path.join("plugin.wasm"), MODULE).unwrap();
+    }
+
+    #[test]
+    fn traps_do_not_block_the_next_call() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("db");
+        install(root.path(), "one");
+        let mut runtime = PluginRuntime::new().unwrap();
+        runtime.scan(root.path(), &db, &HashMap::new()).unwrap();
+        if !cfg!(windows) {
+            assert!(runtime.call_export("one", "spin").is_err());
+        }
+        for name in ["invalid", "outside"] {
+            assert!(runtime.call_export("one", name).is_err());
+        }
+        assert_eq!(runtime.call_export("one", "grow").unwrap()["result"], -1);
+        assert_eq!(runtime.call_export("one", "read").unwrap()["result"], 0);
+    }
+
+    #[test]
+    fn rescan_isolates_plugins_and_preserves_committed_values() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let db = dir.join("db");
+        for id in ["one", "two", "broken", "one.bak-1", ".pending"] {
+            install(dir, id);
+        }
+        std::fs::write(dir.join("broken/manifest.json"), "{").unwrap();
+        let mut runtime = PluginRuntime::new().unwrap();
+        runtime.scan(dir, &db, &HashMap::new()).unwrap();
+        assert_eq!(runtime.plugin_count(), 2);
+        runtime.call_export("one", "save").unwrap();
+        assert_eq!(runtime.call_export("two", "read").unwrap()["result"], 0);
+        drop(runtime);
+        let mut runtime = PluginRuntime::new().unwrap();
+        runtime.scan(dir, &db, &HashMap::new()).unwrap();
+        assert_eq!(runtime.call_export("one", "read").unwrap()["result"], 5);
+        std::fs::remove_file(dir.join("one/plugin.wasm")).unwrap();
+        runtime
+            .scan(
+                dir,
+                &db,
+                &HashMap::from([("two".into(), "disabled".into())]),
+            )
+            .unwrap();
+        assert_eq!(runtime.plugin_count(), 0);
     }
 }

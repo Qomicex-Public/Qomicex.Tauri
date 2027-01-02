@@ -11,9 +11,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "android", test))]
-use std::sync::Arc;
 use std::sync::Mutex;
+#[cfg(any(target_os = "android", test))]
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -273,6 +276,8 @@ fn validate_plugin_id(id: &str) -> Result<(), ApiError> {
 // =====================================================================
 
 pub struct PluginStore {
+    #[cfg(any(target_os = "android", test))]
+    wasm_dirty: AtomicBool,
     plugins_dir: PathBuf,
     states_file: PathBuf,
     cache: Mutex<Option<Vec<PluginInfo>>>,
@@ -289,6 +294,8 @@ impl PluginStore {
             states_file,
             cache: Mutex::new(None),
             states_cache: Mutex::new(None),
+            #[cfg(any(target_os = "android", test))]
+            wasm_dirty: AtomicBool::new(true),
         }
     }
 
@@ -301,6 +308,8 @@ impl PluginStore {
             states_file,
             cache: Mutex::new(None),
             states_cache: Mutex::new(None),
+            #[cfg(any(target_os = "android", test))]
+            wasm_dirty: AtomicBool::new(true),
         }
     }
 
@@ -324,6 +333,8 @@ impl PluginStore {
     }
 
     pub fn invalidate_cache(&self) {
+        #[cfg(any(target_os = "android", test))]
+        self.wasm_dirty.store(true, Ordering::Release);
         if let Ok(mut g) = self.cache.lock() {
             *g = None;
         }
@@ -1011,19 +1022,27 @@ pub use EmbeddedPluginGateway as PluginGatewayClient;
 
 #[cfg(any(target_os = "android", test))]
 pub trait EmbeddedPluginRuntime: Send {
+    fn reload(&mut self, states: &HashMap<String, String>) -> Result<(), String>;
     fn loaded_plugins(&self) -> Vec<String>;
     fn plugin_info(&self, id: &str) -> serde_json::Value;
     fn invoke(&mut self, id: &str, export: &str) -> serde_json::Value;
 }
 
 #[cfg(any(target_os = "android", test))]
-#[derive(Default)]
 pub struct EmbeddedPluginGateway {
+    store: Arc<PluginStore>,
     runtime: std::sync::OnceLock<Arc<tokio::sync::Mutex<Box<dyn EmbeddedPluginRuntime>>>>,
 }
 
 #[cfg(any(target_os = "android", test))]
 impl EmbeddedPluginGateway {
+    pub fn new(store: Arc<PluginStore>) -> Self {
+        Self {
+            store,
+            runtime: std::sync::OnceLock::new(),
+        }
+    }
+
     pub fn attach(&self, runtime: impl EmbeddedPluginRuntime + 'static) {
         self.runtime
             .get_or_init(|| Arc::new(tokio::sync::Mutex::new(Box::new(runtime))));
@@ -1034,9 +1053,21 @@ impl EmbeddedPluginGateway {
         call: impl FnOnce(&mut dyn EmbeddedPluginRuntime) -> T + Send + 'static,
     ) -> Option<T> {
         let mut runtime = self.runtime.get()?.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || call(runtime.as_mut()))
-            .await
-            .ok()
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            // 扫描期间发生的变更须留给下一次请求，不能在扫描结束后清标记。
+            if store.wasm_dirty.swap(false, Ordering::AcqRel) {
+                let states = load_string_map(&store.states_file);
+                if let Err(error) = runtime.reload(&states) {
+                    store.wasm_dirty.store(true, Ordering::Release);
+                    tracing::warn!(%error, "WASM plugin refresh failed");
+                    return None;
+                }
+            }
+            Some(call(runtime.as_mut()))
+        })
+        .await
+        .ok()?
     }
 
     pub async fn loaded_plugins(&self) -> Vec<String> {
@@ -1147,6 +1178,11 @@ mod tests {
     async fn embedded_gateway_keeps_runtime_between_calls() {
         struct Counter(u32);
         impl EmbeddedPluginRuntime for Counter {
+            fn reload(&mut self, _: &HashMap<String, String>) -> Result<(), String> {
+                self.0 = 0;
+                Ok(())
+            }
+
             fn loaded_plugins(&self) -> Vec<String> {
                 vec!["counter".into()]
             }
@@ -1162,7 +1198,12 @@ mod tests {
             }
         }
 
-        let gateway = EmbeddedPluginGateway::default();
+        let (dir, _guard) = make_temp_root();
+        let store = Arc::new(PluginStore::with_dirs(
+            dir.join("plugins"),
+            dir.join("states.json"),
+        ));
+        let gateway = EmbeddedPluginGateway::new(store.clone());
         assert!(gateway.loaded_plugins().await.is_empty());
         assert!(gateway.invoke("counter", "increment").await.is_none());
         gateway.attach(Counter(0));
@@ -1177,6 +1218,8 @@ mod tests {
             gateway.plugin_info("counter").await.unwrap(),
             serde_json::json!({ "id": "counter", "calls": 2 })
         );
+        store.invalidate_cache();
+        assert_eq!(gateway.invoke("counter", "increment").await.unwrap(), 1);
     }
 
     /// 构造内存中的最小 .qplugin 包（仅根级 manifest.json）。

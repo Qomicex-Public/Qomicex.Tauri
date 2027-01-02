@@ -115,7 +115,7 @@ async fn start(app: &tauri::AppHandle) -> Result<RunningBackend, String> {
         target_os = "android",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
-    match tokio::task::spawn_blocking(crate::plugin_gateway::loader::PluginRuntime::load).await {
+    match tokio::task::spawn_blocking(crate::plugin_gateway::loader::PluginRuntime::new).await {
         Ok(Ok(runtime)) => state.plugin_gateway.attach(runtime),
         Ok(Err(error)) => log::warn!("[gateway] initialization failed: {error:#}"),
         Err(error) => log::warn!("[gateway] initialization task failed: {error}"),

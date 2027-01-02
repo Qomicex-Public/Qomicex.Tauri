@@ -36,6 +36,7 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 semver = "1"
 base64 = "0.22"
+tempfile = "3"
 
 # tauri-plugin-single-instance 仅支持 Windows/macOS/Linux；FreeBSD 暂无
 # platform_impl，跳过注册以保持可构建（FreeBSD 上单实例/热路径深链转发不可用）。
