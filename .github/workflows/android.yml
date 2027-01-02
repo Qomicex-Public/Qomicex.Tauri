@@ -52,6 +52,9 @@ jobs:
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        profile: [debug, release]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -91,21 +94,39 @@ jobs:
       - run: pnpm --filter @qomicex/plugin-ui build
       - run: pnpm run sync:android-icons
 
-      - name: Build debug APK (arm64)
+      - name: Build ${{ matrix.profile }} APK (arm64)
         env:
           PROTOC: ${{ steps.connector.outputs.protoc-path }}
           NDK: ${{ steps.android.outputs.ndk }}
+          PROFILE: ${{ matrix.profile }}
         run: |
           LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
           # Actions 的 env 键对连字符不可靠；用 env 命令注入，名称与本地完全一致。
           ARGS="--target=aarch64-linux-android24 --sysroot=$LLVM/sysroot -isystem $LLVM/sysroot/usr/include -isystem $LLVM/sysroot/usr/include/aarch64-linux-android -isystem $LLVM/lib/clang/18/include"
           echo "bindgen args: $ARGS"
+          flags=()
+          if [[ "$PROFILE" == debug ]]; then flags+=(--debug); fi
           env \
             "NDK_HOME=$NDK" \
             "ANDROID_NDK_HOME=$NDK" \
             "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=$ARGS" \
             "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=$ARGS" \
-            pnpm exec tauri android build --debug --apk --target aarch64 --ci
+            pnpm exec tauri android build "${flags[@]}" --apk --target aarch64 --ci
+
+      - name: Check release JNI exports
+        if: matrix.profile == 'release'
+        env:
+          NDK: ${{ steps.android.outputs.ndk }}
+        run: |
+          shopt -s globstar nullglob
+          apks=(src-tauri/gen/android/app/build/outputs/apk/**/release/*.apk)
+          test "${#apks[@]}" -gt 0
+          for apk in "${apks[@]}"; do
+            unzip -p "$apk" lib/arm64-v8a/libqomicex_launcher_lib.so > "$RUNNER_TEMP/launcher.so"
+            "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only "$RUNNER_TEMP/launcher.so" |
+              python3 scripts/check-android-jni.py
+          done
+        shell: bash
 
       # connector 是产品能力，不允许被依赖裁剪悄悄去掉。
       # cargo tree 对空依赖只 warning + exit 0，必须断言 stdout 非空。
@@ -120,6 +141,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@v4
+        if: matrix.profile == 'debug'
         with:
           name: android-debug-apk
           path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
