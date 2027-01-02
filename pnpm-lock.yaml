@@ -92,8 +92,8 @@ importers:
         specifier: ^6.0.2
         version: 6.0.2
       deepslate:
-        specifier: 0.26.0
-        version: 0.26.0
+        specifier: 0.28.0
+        version: 0.28.0
       gl-matrix:
         specifier: 3.3.0
         version: 3.3.0
@@ -1325,8 +1325,8 @@ packages:
   deep-is@0.1.4:
     resolution: {integrity: sha512-oIPzksmTg4/MriiaYGO+okXDT7ztn/w3Eptv/+gSIdMdKsJo0u4CfYNFJPy+4SKMuCqGw2wxnA+URMg3t8a/bQ==}
 
-  deepslate@0.26.0:
-    resolution: {integrity: sha512-pSL6sBEoGDdXUgQQHjB4RWSp1fdGEZbrw90rRRGRdX6EV3TEORKpPEDXHQYBBXjTaKwpp+UUSOEWqyAThaj5UA==}
+  deepslate@0.28.0:
+    resolution: {integrity: sha512-8Ylxv6Op1ogqyW9zdiVMkicrujHLRDEfUrGOmw+bf96N8A20fdPf3932Gku5Slvz2odW2alDTfRT2b8PGiGPjw==}
 
   dequal@2.0.3:
     resolution: {integrity: sha512-0je+qPKHEMohvfRTCEo3CrPG6cAzAYgmzKyxRiYSSDkS6eGJdyVJm7WaYA5ECaAD9wLB2T4EEeymA5aFVcYXCA==}
@@ -3358,7 +3358,7 @@ snapshots:
 
   deep-is@0.1.4: {}
 
-  deepslate@0.26.0:
+  deepslate@0.28.0:
     dependencies:
       gl-matrix: 3.3.0
       md5: 2.3.0
