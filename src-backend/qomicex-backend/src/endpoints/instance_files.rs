@@ -25,6 +25,8 @@ use qomicex_core::api::options::OptionsProvider;
 use qomicex_core::models::expansion::curseforge::mod_loader_type;
 use qomicex_core::models::expansion::local::LevelDatSettings;
 use qomicex_core::models::local::OptionViewItem;
+use qomicex_core::util::command_line::split_command_line;
+use qomicex_core::util::version::compare_versions;
 
 use crate::error::{ApiError, ApiResult};
 use crate::services::instance::InstanceService;
@@ -310,9 +312,8 @@ const MODS_CACHE_EMPTY_TTL_SECS: i64 = 5 * 60;
 /// 不失效就会继续误报「缺少 fabric 前置」。
 /// v6：解析 `provides` 别名（issue #373）——旧缓存的 providesIds 只有嵌套 jar id，
 /// FFAPI 声明的 `fabric` / `fabric-api` 匹配不上，不失效会继续误报「缺少 Fabric API」。
-const MODS_CACHE_SCHEMA: u32 = 7;
-// core 的 mod 元数据解析口径变化（多条目 / modList / 宽容 JSON）也靠这里失效，
-// 否则 6 小时 TTL 内仍返回旧 providesIds。
+/// v8：嵌套 jar 的别名也计入 providesIds，旧列表需随 core 的单文件缓存一起失效。
+const MODS_CACHE_SCHEMA: u32 = 8;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -445,6 +446,28 @@ fn write_mods_cache(
     }
 }
 
+fn publish_mods_cache(
+    data_dir: &Path,
+    instance_id: &str,
+    entries: Vec<ModMetadataDto>,
+    ttl_secs: i64,
+    signature_before: u64,
+    signature_after: u64,
+    loader: Option<&str>,
+) -> bool {
+    if signature_before != signature_after {
+        return false;
+    }
+    write_mods_cache(
+        data_dir,
+        instance_id,
+        entries,
+        ttl_secs,
+        signature_after,
+        loader,
+    );
+    true
+}
 /// Mods 目录内容指纹：全部文件 (文件名, 大小, mtime) 排序后哈希。
 /// 目录不存在/读失败 → 空列表的哈希（与"空目录"一致，安全侧）。
 fn mods_dir_signature(r: &Resolved) -> u64 {
@@ -604,6 +627,7 @@ async fn refresh_mods_cache(
     instance_id: &str,
 ) -> ApiResult<Vec<ModMetadataDto>> {
     let r = resolve(instance_id, state)?;
+    let signature_before = mods_dir_signature(&r);
     let mods = state
         .core
         .local_resource_provider()
@@ -666,16 +690,60 @@ async fn refresh_mods_cache(
     } else {
         MODS_CACHE_TTL_SECS
     };
-    let sig = mods_dir_signature(&r);
-    write_mods_cache(
+    let signature_after = mods_dir_signature(&r);
+    publish_mods_cache(
         &state.data_dir,
         instance_id,
         result.clone(),
         ttl,
-        sig,
+        signature_before,
+        signature_after,
         r.loader.as_deref(),
     );
     Ok(result)
+}
+
+fn loader_provided_ids(
+    loader: Option<&str>,
+    version: Option<&str>,
+    jvm_args: Option<&str>,
+) -> Vec<&'static str> {
+    let loader = loader.unwrap_or_default().trim().to_ascii_lowercase();
+    let (minimum, alias) = match loader.as_str() {
+        "fabric" => ("0.15.0", true),
+        "quilt" => ("0.23.0", true),
+        "neoforge" => ("20.2.84-beta", false),
+        _ => return Vec::new(),
+    };
+    if !version.is_some_and(|version| {
+        compare_versions(version, minimum).is_some_and(|ordering| ordering.is_ge())
+    }) {
+        return Vec::new();
+    }
+    if loader == "quilt" {
+        const PROPERTY: &str = "loader.disable_builtin_mixin_extras";
+        let last_is_true = jvm_args
+            .map(split_command_line)
+            .into_iter()
+            .flatten()
+            .rev()
+            .find_map(|arg| {
+                let suffix = arg.strip_prefix("-D")?.strip_prefix(PROPERTY)?;
+                if suffix.is_empty() {
+                    Some(false)
+                } else {
+                    Some(suffix.strip_prefix('=')?.eq_ignore_ascii_case("true"))
+                }
+            });
+        if last_is_true == Some(true) {
+            return Vec::new();
+        }
+    }
+    if alias {
+        vec!["mixinextras", "com_github_llamalad7_mixinextras"]
+    } else {
+        vec!["mixinextras"]
+    }
 }
 
 // =====================================================================
@@ -690,6 +758,10 @@ pub fn router() -> Router<SharedState> {
         .route("/instance/{id}/files/mods/progress", get(mods_progress))
         .route("/instance/{id}/files/installed-names", get(installed_names))
         .route("/instance/{id}/files/mods/metadata", get(mods_metadata))
+        .route(
+            "/instance/{id}/files/mods/loader-provided-ids",
+            get(mods_loader_provided_ids),
+        )
         .route("/instance/{id}/files/mods/enrich", post(mods_enrich))
         .route("/instance/{id}/files/mods/enable", post(enable_mod))
         .route("/instance/{id}/files/mods/disable", post(disable_mod))
@@ -1178,6 +1250,21 @@ async fn mods_metadata(
     // No cache / 目录已变动: 同步全量扫描 + write cache（一次返回正确数据）。
     let entries = refresh_mods_cache(&state, &id).await?;
     Ok(Json(entries).into_response())
+}
+
+async fn mods_loader_provided_ids(
+    AxumPath(id): AxumPath<String>,
+    State(state): State<SharedState>,
+) -> ApiResult<Json<Vec<&'static str>>> {
+    let instance = state
+        .instance
+        .get_by_id(&id)
+        .ok_or_else(|| instance_not_found(&id))?;
+    Ok(Json(loader_provided_ids(
+        instance.loader.as_deref(),
+        instance.loader_version.as_deref(),
+        instance.jvm_args.as_deref(),
+    )))
 }
 
 /// ModInfo → ModMetadataDto 映射（mods_metadata 与 mods_enrich 共用）。
@@ -3727,6 +3814,152 @@ mod tests {
         let cache: UpdateCacheEntry = serde_json::from_str(json).unwrap();
         assert_eq!(cache.loader, None);
         assert!(!update_cache_usable(&cache, Some("forge")));
+    }
+
+    #[test]
+    fn mods_cache_is_published_only_when_directory_signature_is_stable() {
+        let dir = temp_dir("mods-cache-signature");
+        let entry = ModMetadataDto {
+            file_name: "mod.jar".into(),
+            name: "mod".into(),
+            version: "1".into(),
+            description: String::new(),
+            authors: Vec::new(),
+            icon_url: None,
+            icon_base64: None,
+            curse_forge_id: None,
+            modrinth_id: None,
+            modrinth_version_id: None,
+            curse_forge_file_id: None,
+            source: None,
+            mcmod_id: None,
+            chinese_name: None,
+            active: true,
+            file_size: 1,
+            last_modified: String::new(),
+            mod_id: "mod".into(),
+            dependencies: Vec::new(),
+            provides_ids: Vec::new(),
+        };
+        assert!(!publish_mods_cache(
+            &dir,
+            "test",
+            vec![entry.clone()],
+            MODS_CACHE_TTL_SECS,
+            1,
+            2,
+            Some("fabric")
+        ));
+        assert!(read_mods_cache(&dir, "test", 2, Some("fabric")).is_none());
+        assert!(publish_mods_cache(
+            &dir,
+            "test",
+            vec![entry],
+            MODS_CACHE_TTL_SECS,
+            2,
+            2,
+            Some("fabric")
+        ));
+        let cached = read_mods_cache(&dir, "test", 2, Some("fabric")).unwrap();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].file_name, "mod.jar");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn loader_provided_ids_follow_version_thresholds_and_aliases() {
+        assert_eq!(
+            loader_provided_ids(Some("Fabric"), Some("0.15.0"), None),
+            ["mixinextras", "com_github_llamalad7_mixinextras"]
+        );
+        assert!(loader_provided_ids(Some("fabric"), Some("0.14.25"), None).is_empty());
+        assert!(loader_provided_ids(Some("fabric"), None, None).is_empty());
+        assert!(loader_provided_ids(Some("fabric"), Some("0.15.x"), None).is_empty());
+        assert!(loader_provided_ids(Some("forge"), Some("47.1.0"), None).is_empty());
+        assert_eq!(
+            loader_provided_ids(Some("Quilt"), Some("0.23.0"), None),
+            ["mixinextras", "com_github_llamalad7_mixinextras"]
+        );
+        assert!(loader_provided_ids(Some("quilt"), Some("0.23.0-beta.1"), None).is_empty());
+        assert_eq!(
+            loader_provided_ids(Some("quilt"), Some("0.26.2-beta.1"), None),
+            ["mixinextras", "com_github_llamalad7_mixinextras"]
+        );
+        assert_eq!(
+            loader_provided_ids(Some("neoforge"), Some("20.2.84-beta"), None),
+            ["mixinextras"]
+        );
+        assert_eq!(
+            loader_provided_ids(Some("neoforge"), Some("20.2.84"), None),
+            ["mixinextras"]
+        );
+        assert!(loader_provided_ids(Some("neoforge"), Some("20.2.83-beta"), None).is_empty());
+        assert_eq!(
+            loader_provided_ids(Some("neoforge"), Some("21.1.233"), None),
+            ["mixinextras"]
+        );
+    }
+
+    #[test]
+    fn quilt_disable_flag_uses_last_command_line_value() {
+        let disabled = "-Dloader.disable_builtin_mixin_extras=true";
+        assert!(loader_provided_ids(Some("quilt"), Some("0.23.0"), Some(disabled)).is_empty());
+        assert!(loader_provided_ids(
+            Some("quilt"),
+            Some("0.23.0"),
+            Some(r#"-Xmx2G "-Dloader.disable_builtin_mixin_extras=true""#)
+        )
+        .is_empty());
+        assert_eq!(
+            loader_provided_ids(
+                Some("quilt"),
+                Some("0.23.0"),
+                Some(
+                    "-Dloader.disable_builtin_mixin_extras=true -Dloader.disable_builtin_mixin_extras=false"
+                )
+            )
+            .len(),
+            2
+        );
+        assert_eq!(
+            loader_provided_ids(
+                Some("quilt"),
+                Some("0.23.0"),
+                Some(
+                    "-Dloader.disable_builtin_mixin_extras=true -Dloader.disable_builtin_mixin_extras"
+                )
+            )
+            .len(),
+            2
+        );
+        assert!(loader_provided_ids(
+            Some("quilt"),
+            Some("0.23.0"),
+            Some(
+                "-Dloader.disable_builtin_mixin_extras -Dloader.disable_builtin_mixin_extras=true"
+            )
+        )
+        .is_empty());
+        assert!(loader_provided_ids(
+            Some("quilt"),
+            Some("0.23.0"),
+            Some(
+                "-Dloader.disable_builtin_mixin_extras=true -Dloader.disable_builtin_mixin_extras.extra=false"
+            )
+        )
+        .is_empty());
+        assert_eq!(
+            loader_provided_ids(Some("fabric"), Some("0.15.0"), Some(disabled)).len(),
+            2
+        );
+        assert_eq!(
+            loader_provided_ids(
+                Some("quilt"),
+                Some("0.23.0"),
+                Some("-Dloader.disable_builtin_mixin_extras=TRUE")
+            )
+            .len(),
+            0
+        );
     }
 
     #[test]
