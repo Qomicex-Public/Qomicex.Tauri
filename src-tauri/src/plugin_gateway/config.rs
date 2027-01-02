@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+#[cfg(desktop)]
 pub const PORT_FILE: &str = ".gateway_port";
 
 /// 数据根目录，与后端 AppPaths.BaseDir 保持一致：

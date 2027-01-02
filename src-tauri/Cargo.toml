@@ -42,7 +42,11 @@ base64 = "0.22"
 [target.'cfg(all(not(target_os = "android"), not(target_os = "ios"), not(target_os = "freebsd")))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
-# WASM 插件网关的运行时。移动端不编译插件网关（#479 才做），不引入 wasmtime；
+# Android 仅使用同步核心模块，避免引入 WASI 和异步栈切换。
+[target.'cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
+wasmtime = { version = "26", default-features = false, features = ["cranelift", "runtime", "std"] }
+
+# 桌面 WASM 插件网关。
 # loongarch64 上不可用，见下方 target 段的说明。
 [target.'cfg(all(not(target_arch = "loongarch64"), not(target_os = "android"), not(target_os = "ios")))'.dependencies]
 wasmtime = "26"

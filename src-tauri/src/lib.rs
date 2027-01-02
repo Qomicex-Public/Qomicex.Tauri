@@ -37,7 +37,13 @@ mod tray;
 // 汇编，cfg_if 白名单里没有 loongarch64，直接 compile_error!。上游未支持
 // （bytecodealliance/wasmtime#9612 同源问题），故该架构上整体排除插件网关，
 // 其余功能不受影响。
-#[cfg(all(desktop, not(target_arch = "loongarch64")))]
+#[cfg(any(
+    all(desktop, not(target_arch = "loongarch64")),
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )
+))]
 mod plugin_gateway;
 #[cfg(desktop)]
 mod updater;

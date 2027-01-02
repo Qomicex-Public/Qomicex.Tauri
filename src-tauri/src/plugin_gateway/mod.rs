@@ -4,6 +4,7 @@
 pub mod config;
 pub mod loader;
 pub mod permission;
+#[cfg(desktop)]
 pub mod server;
 
 #[cfg(test)]
@@ -46,13 +47,21 @@ mod tests {
         runtime.scan_and_load().unwrap();
         let ids: Vec<&str> = runtime.plugin_ids().collect();
         assert_eq!(ids, vec!["dev.test.wasm"]);
-        let res = runtime.call_export("dev.test.wasm", "on_load").unwrap();
+        assert_eq!(runtime.info_response("dev.test.wasm")["status"], "loaded");
+        assert_eq!(
+            runtime.info_response("missing")["error"],
+            "plugin not found"
+        );
+        let response = runtime.invoke_response("dev.test.wasm", "on_load");
+        assert_eq!(response["ok"], true);
+        let res = &response["result"];
         assert_eq!(res["ok"], serde_json::json!(true));
         let res2 = runtime.call_export("dev.test.wasm", "db_set_test").unwrap();
         assert_eq!(res2["ok"], serde_json::json!(true));
     }
 
     #[tokio::test]
+    #[cfg(desktop)]
     async fn gateway_http_invoke() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         std::env::set_var("QOMICEX_HOME", deploy_test_plugin());

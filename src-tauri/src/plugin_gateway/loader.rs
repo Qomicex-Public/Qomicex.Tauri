@@ -42,11 +42,18 @@ pub struct PluginRuntime {
 
 impl PluginRuntime {
     pub fn new() -> anyhow::Result<Self> {
-        let engine = Engine::default();
+        let engine = Engine::new(&wasmtime::Config::new())?;
         Ok(Self {
             engine,
             plugins: HashMap::new(),
         })
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn load() -> anyhow::Result<Self> {
+        let mut runtime = Self::new()?;
+        runtime.scan_and_load()?;
+        Ok(runtime)
     }
 
     pub fn scan_and_load(&mut self) -> anyhow::Result<()> {
@@ -127,7 +134,7 @@ impl PluginRuntime {
             "qomicex",
             "log",
             |mut caller: wasmtime::Caller<'_, PluginData>,
-             level: i32,
+             _level: i32,
              msg_ptr: i32,
              msg_len: i32| {
                 let mem = caller.get_export("memory").and_then(|e| e.into_memory());
@@ -267,6 +274,26 @@ impl PluginRuntime {
         Ok(())
     }
 
+    pub fn info_response(&self, id: &str) -> serde_json::Value {
+        match self.get_plugin(id) {
+            Some(plugin) => serde_json::json!({
+                "id": plugin.id,
+                "name": plugin.name,
+                "version": plugin.version,
+                "permissions": plugin.permissions,
+                "status": "loaded"
+            }),
+            None => serde_json::json!({ "error": "plugin not found" }),
+        }
+    }
+
+    pub fn invoke_response(&mut self, id: &str, export: &str) -> serde_json::Value {
+        match self.call_export(id, export) {
+            Ok(result) => serde_json::json!({ "ok": true, "result": result }),
+            Err(e) => serde_json::json!({ "error": e.to_string() }),
+        }
+    }
+
     pub fn get_plugin(&self, id: &str) -> Option<&WasmPlugin> {
         self.plugins.get(id)
     }
@@ -303,5 +330,20 @@ impl PluginRuntime {
             return Ok(serde_json::json!({ "ok": true, "result": ret }));
         }
         Err(anyhow::anyhow!("no export named {name}"))
+    }
+}
+
+#[cfg(target_os = "android")]
+impl qomicex_backend::EmbeddedPluginRuntime for PluginRuntime {
+    fn loaded_plugins(&self) -> Vec<String> {
+        self.plugin_ids().map(str::to_owned).collect()
+    }
+
+    fn plugin_info(&self, id: &str) -> serde_json::Value {
+        self.info_response(id)
+    }
+
+    fn invoke(&mut self, id: &str, export: &str) -> serde_json::Value {
+        self.invoke_response(id, export)
     }
 }

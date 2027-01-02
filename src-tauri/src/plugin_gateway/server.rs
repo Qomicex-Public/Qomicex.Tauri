@@ -92,16 +92,7 @@ async fn handle_connection(mut stream: tokio::net::TcpStream, state: Arc<Gateway
         ("GET", p) if p.starts_with("/plugins/") && p.ends_with("/info") => {
             let id = p.trim_start_matches("/plugins/").trim_end_matches("/info");
             let runtime = state.runtime.lock().await;
-            match runtime.get_plugin(id) {
-                Some(plugin) => json_response(&serde_json::json!({
-                    "id": plugin.id,
-                    "name": plugin.name,
-                    "version": plugin.version,
-                    "permissions": plugin.permissions,
-                    "status": "loaded"
-                })),
-                None => json_response(&serde_json::json!({ "error": "plugin not found" })),
-            }
+            json_response(&runtime.info_response(id))
         }
 
         ("POST", p) if p.starts_with("/plugins/") && p.ends_with("/invoke") => {
@@ -115,10 +106,7 @@ async fn handle_connection(mut stream: tokio::net::TcpStream, state: Arc<Gateway
                 .and_then(|v| v["export"].as_str().map(String::from))
                 .unwrap_or_else(|| "on_load".to_string());
             let mut runtime = state.runtime.lock().await;
-            match runtime.call_export(id, &export_name) {
-                Ok(result) => json_response(&serde_json::json!({ "ok": true, "result": result })),
-                Err(e) => json_response(&serde_json::json!({ "error": e.to_string() })),
-            }
+            json_response(&runtime.invoke_response(id, &export_name))
         }
 
         ("GET", "/health") => json_response(&serde_json::json!({ "status": "ok" })),
