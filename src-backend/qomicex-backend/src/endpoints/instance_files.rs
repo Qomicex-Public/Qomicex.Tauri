@@ -446,6 +446,28 @@ fn write_mods_cache(
     }
 }
 
+fn publish_mods_cache(
+    data_dir: &Path,
+    instance_id: &str,
+    entries: Vec<ModMetadataDto>,
+    ttl_secs: i64,
+    signature_before: u64,
+    signature_after: u64,
+    loader: Option<&str>,
+) -> bool {
+    if signature_before != signature_after {
+        return false;
+    }
+    write_mods_cache(
+        data_dir,
+        instance_id,
+        entries,
+        ttl_secs,
+        signature_after,
+        loader,
+    );
+    true
+}
 /// Mods 目录内容指纹：全部文件 (文件名, 大小, mtime) 排序后哈希。
 /// 目录不存在/读失败 → 空列表的哈希（与"空目录"一致，安全侧）。
 fn mods_dir_signature(r: &Resolved) -> u64 {
@@ -605,6 +627,7 @@ async fn refresh_mods_cache(
     instance_id: &str,
 ) -> ApiResult<Vec<ModMetadataDto>> {
     let r = resolve(instance_id, state)?;
+    let signature_before = mods_dir_signature(&r);
     let mods = state
         .core
         .local_resource_provider()
@@ -667,13 +690,14 @@ async fn refresh_mods_cache(
     } else {
         MODS_CACHE_TTL_SECS
     };
-    let sig = mods_dir_signature(&r);
-    write_mods_cache(
+    let signature_after = mods_dir_signature(&r);
+    publish_mods_cache(
         &state.data_dir,
         instance_id,
         result.clone(),
         ttl,
-        sig,
+        signature_before,
+        signature_after,
         r.loader.as_deref(),
     );
     Ok(result)
@@ -3789,6 +3813,55 @@ mod tests {
         assert!(!update_cache_usable(&cache, Some("forge")));
     }
 
+    #[test]
+    fn mods_cache_is_published_only_when_directory_signature_is_stable() {
+        let dir = temp_dir("mods-cache-signature");
+        let entry = ModMetadataDto {
+            file_name: "mod.jar".into(),
+            name: "mod".into(),
+            version: "1".into(),
+            description: String::new(),
+            authors: Vec::new(),
+            icon_url: None,
+            icon_base64: None,
+            curse_forge_id: None,
+            modrinth_id: None,
+            modrinth_version_id: None,
+            curse_forge_file_id: None,
+            source: None,
+            mcmod_id: None,
+            chinese_name: None,
+            active: true,
+            file_size: 1,
+            last_modified: String::new(),
+            mod_id: "mod".into(),
+            dependencies: Vec::new(),
+            provides_ids: Vec::new(),
+        };
+        assert!(!publish_mods_cache(
+            &dir,
+            "test",
+            vec![entry.clone()],
+            MODS_CACHE_TTL_SECS,
+            1,
+            2,
+            Some("fabric")
+        ));
+        assert!(read_mods_cache(&dir, "test", 2, Some("fabric")).is_none());
+        assert!(publish_mods_cache(
+            &dir,
+            "test",
+            vec![entry],
+            MODS_CACHE_TTL_SECS,
+            2,
+            2,
+            Some("fabric")
+        ));
+        let cached = read_mods_cache(&dir, "test", 2, Some("fabric")).unwrap();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].file_name, "mod.jar");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn loader_provided_ids_follow_version_thresholds_and_aliases() {
         assert_eq!(
