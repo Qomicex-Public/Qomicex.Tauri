@@ -729,13 +729,11 @@ fn loader_provided_ids(
             .rev()
             .find_map(|arg| {
                 let suffix = arg.strip_prefix("-D")?.strip_prefix(PROPERTY)?;
-                Some(if suffix.is_empty() {
-                    false
+                if suffix.is_empty() {
+                    Some(false)
                 } else {
-                    suffix
-                        .strip_prefix('=')
-                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-                })
+                    Some(suffix.strip_prefix('=')?.eq_ignore_ascii_case("true"))
+                }
             });
         if last_is_true == Some(true) {
             return Vec::new();
@@ -3938,6 +3936,14 @@ mod tests {
             Some("0.23.0"),
             Some(
                 "-Dloader.disable_builtin_mixin_extras -Dloader.disable_builtin_mixin_extras=true"
+            )
+        )
+        .is_empty());
+        assert!(loader_provided_ids(
+            Some("quilt"),
+            Some("0.23.0"),
+            Some(
+                "-Dloader.disable_builtin_mixin_extras=true -Dloader.disable_builtin_mixin_extras.extra=false"
             )
         )
         .is_empty());
