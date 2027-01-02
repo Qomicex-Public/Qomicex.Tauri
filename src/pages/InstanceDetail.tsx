@@ -41,7 +41,7 @@ import { getSystemInfo } from '../api/system.ts'
 import { listRenderers, rendererLabel } from '../api/renderers.ts'
 import { resolveIsAndroid } from '../lib/platform.ts'
 import type { GameInstance, CreateInstanceRequest, Account, SystemInfo, ServerEntry, ServerState, LanGameEntry, GameSettingDto, FileEntry, GcOption } from '../types/index.ts'
-import { getServers, addServer, deleteServer, pingServer, getLanGames, getModsMetadata, enrichMods, getModsCount, getModsProgress, batchEnableMods, batchDisableMods, batchDeleteMods, getResourcePacksMetadata, getShadersMetadata, getSavesMetadata, getScreenshotsMetadata, getDataPacksMetadata, getModUpdatesCache, checkModUpdates, getSchematics, deleteSchematic, renameSchematic, importSchematic } from '../api/instance-files.ts'
+import { getServers, addServer, deleteServer, pingServer, getLanGames, getModsMetadata, getModsLoaderProvidedIds, enrichMods, getModsCount, getModsProgress, batchEnableMods, batchDisableMods, batchDeleteMods, getResourcePacksMetadata, getShadersMetadata, getSavesMetadata, getScreenshotsMetadata, getDataPacksMetadata, getModUpdatesCache, checkModUpdates, getSchematics, deleteSchematic, renameSchematic, importSchematic } from '../api/instance-files.ts'
 import { searchResources, resolveResourceSlug } from '../api/resource.ts'
 import { lookupChineseEntry } from '../api/mcmod.ts'
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu.tsx'
@@ -612,10 +612,12 @@ function ScreenshotsTab({ instanceId, gameDir, refreshKey, onRefresh: _onRefresh
   )
 }
 
-function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefresh: _onRefresh }: {
+function ModsTab({ instanceId, gameVersion, loader, loaderVersion, jvmArgs, gameDir, refreshKey, onRefresh: _onRefresh }: {
   instanceId: string
   gameVersion?: string
   loader?: string
+  loaderVersion?: string
+  jvmArgs?: string
   gameDir: string
   refreshKey: number
   onRefresh: () => void
@@ -625,6 +627,7 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
   const { t, lang } = useI18n()
   const [search, setSearch] = useState('')
   const [mods, setMods] = useState<ModMetadata[]>([])
+  const [loaderProvidedIds, setLoaderProvidedIds] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loadProgress, setLoadProgress] = useState<{ current: number; total: number } | null>(null)
@@ -639,10 +642,12 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
   /**
    * 缺失强制依赖（issue #165）：key = fileName。
    * 判定需要全列表视角（依赖是否被别的 mod 提供），故在父级统一计算后下传卡片。
-   * 严格口径：只有启用中的 mod 才算「已提供」——见 lib/modDependencies.ts。
-   * 传入实例加载器：Connector 的 Fabric 别名只在 Forge/NeoForge 实例生效。
+   * 加载器内嵌依赖由后端按版本和 JVM 参数计算。
    */
-  const missingDepsMap = useMemo(() => computeMissingDependencies(mods, loader), [mods, loader])
+  const missingDepsMap = useMemo(
+    () => computeMissingDependencies(mods, loader, loaderProvidedIds),
+    [mods, loader, loaderProvidedIds],
+  )
 
   const [filterType, setFilterType] = useState('all')
   const [sortBy, setSortBy] = useState('name-asc')
@@ -805,6 +810,16 @@ function ModsTab({ instanceId, gameVersion, loader, gameDir, refreshKey, onRefre
       if (!isStale()) setLoading(false)
     }
   }, [instanceId, gameDir])
+
+  useEffect(() => {
+    let active = true
+    setLoaderProvidedIds([])
+    void getModsLoaderProvidedIds(instanceId).then(
+      ids => { if (active) setLoaderProvidedIds(ids) },
+      () => { /* 判定失败时保持保守，不推断加载器提供依赖 */ },
+    )
+    return () => { active = false }
+  }, [instanceId, loader, loaderVersion, jvmArgs])
 
   /**
    * 统一的「失效后重载」：单卡片删除与批量操作共用同一条刷新路径。
@@ -4516,7 +4531,18 @@ export default function InstanceDetailPage() {
 
           <TabContent direction="vertical" activeTab={tab} tabId="saves"><SavesTab instanceId={id!} gameDir={gameDir} gameVersion={instance.gameVersion} refreshKey={savesRefresh} onRefresh={() => setSavesRefresh(k => k + 1)} onQuickJoinWorld={(name) => handleQuickLaunch({ joinWorld: name })} running={runningInstances.some(r => r.instanceId === id)} /></TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="screenshots"><ScreenshotsTab instanceId={id!} gameDir={gameDir} refreshKey={screenshotsRefresh} onRefresh={() => setScreenshotsRefresh(k => k + 1)} /></TabContent>
-          <TabContent direction="vertical" activeTab={tab} tabId="mods"><ModsTab instanceId={id!} gameVersion={instance.gameVersion} loader={instance.loader || undefined} gameDir={gameDir} refreshKey={modsRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-mods`); setModsRefresh(k => k + 1) }} /></TabContent>
+          <TabContent direction="vertical" activeTab={tab} tabId="mods">
+            <ModsTab
+              instanceId={id!}
+              gameVersion={instance.gameVersion}
+              loader={instance.loader || undefined}
+              loaderVersion={instance.loaderVersion ?? undefined}
+              jvmArgs={instance.jvmArgs ?? undefined}
+              gameDir={gameDir}
+              refreshKey={modsRefresh}
+              onRefresh={() => { cacheInvalidate(`api-instance-${id}-mods`); setModsRefresh(k => k + 1) }}
+            />
+          </TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="resourcepacks"><ResourcePacksTab instanceId={id!} gameDir={gameDir} gameVersion={instance.gameVersion} loader={instance.loader ?? undefined} refreshKey={resourcePacksRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-resourcepacks`); setResourcePacksRefresh(k => k + 1) }} /></TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="shaderpacks"><ShadersTab instanceId={id!} gameDir={gameDir} gameVersion={instance.gameVersion} loader={instance.loader ?? undefined} refreshKey={shadersRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-shaders`); setShadersRefresh(k => k + 1) }} /></TabContent>
           <TabContent direction="vertical" activeTab={tab} tabId="datapacks"><DataPacksTab instanceId={id!} gameDir={gameDir} gameVersion={instance.gameVersion} loader={instance.loader ?? undefined} refreshKey={dataPacksRefresh} onRefresh={() => { cacheInvalidate(`api-instance-${id}-datapacks`); setDataPacksRefresh(k => k + 1) }} /></TabContent>

@@ -59,9 +59,9 @@ function mod(fileName, modId, dependencies = [], providesIds = [], active = true
 const dep = (modId) => ({ modId })
 
 /** Map<fileName, ModDependency[]> → { fileName: modId[] }，便于断言。 */
-function missingOf(mods, loader = 'forge') {
+function missingOf(mods, loader = 'forge', loaderProvidedIds = []) {
   const out = {}
-  for (const [file, deps] of computeMissingDependencies(mods, loader)) {
+  for (const [file, deps] of computeMissingDependencies(mods, loader, loaderProvidedIds)) {
     out[file] = deps.map((d) => d.modId)
   }
   return out
@@ -83,6 +83,61 @@ try {
       ? join(outDir, 'modDependencies.js')
       : join(outDir, 'lib', 'modDependencies.js'),
   ))
+
+  const dynamicFps = mod('dynamic-fps.jar', 'dynamic_fps', [
+    { modId: 'mixinextras', versionRange: '>=0.3.2' },
+    dep('fabric-resource-loader-v0'),
+    dep('fabric-lifecycle-events-v1'),
+  ])
+  const fabricApi = mod('fabric-api.jar', 'fabric-api', [], [
+    'fabric-resource-loader-v0',
+    'fabric-lifecycle-events-v1',
+  ])
+  check(
+    '加载器提供 MixinExtras 且 Fabric API 满足 Dynamic FPS 的依赖',
+    missingOf([dynamicFps, fabricApi], 'Fabric', ['mixinextras']),
+    {},
+  )
+  check('加载器提供 MixinExtras 不能替代 Fabric API', missingOf([dynamicFps], 'fabric', ['mixinextras']), {
+    'dynamic-fps.jar': ['fabric-resource-loader-v0', 'fabric-lifecycle-events-v1'],
+  })
+
+  const addon = mod('addon.jar', 'addon', [dep('mixinextras')])
+  const missingExtras = { 'addon.jar': ['mixinextras'] }
+  check('加载器提供的 ID 满足 MixinExtras 依赖', missingOf([addon], 'fabric', ['mixinextras']), {})
+  check('未提供 MixinExtras 时仍报告缺失', missingOf([addon], 'fabric'), missingExtras)
+  check('加载器提供的 ID 不区分大小写与首尾空白', missingOf([addon], 'quilt', [' MiXinExtras ']), {})
+  check('忽略空的加载器提供项', missingOf([addon], 'neoforge', ['', '  ']), missingExtras)
+  check('Forge 不按名称套用 MixinExtras 规则', missingOf([addon], 'forge'), missingExtras)
+  const alias = mod('alias.jar', 'alias', [dep('com_github_llamalad7_mixinextras')])
+  check(
+    '加载器提供 Fabric 侧 MixinExtras 别名',
+    missingOf([alias], 'fabric', ['mixinextras', 'com_github_llamalad7_mixinextras']),
+    {},
+  )
+  check(
+    'NeoForge 不提供 Fabric 侧声明的 MixinExtras 别名',
+    missingOf([alias], 'neoforge', ['mixinextras']),
+    { 'alias.jar': ['com_github_llamalad7_mixinextras'] },
+  )
+  check(
+    '加载器未提供 MixinExtras 时仍可由模组提供',
+    missingOf([addon, mod('lib.jar', 'lib', [], ['mixinextras'])], 'quilt'),
+    {},
+  )
+  const bars = mod('status-effect-bars.jar', 'status-effect-bars', [dep('cloth-config2')])
+  const freecam = mod('freecam.jar', 'freecam', [], ['cloth-config', 'cloth-config2'])
+  check('Freecam 内嵌库的别名满足 Status Effect Bars', missingOf([bars, freecam], 'fabric'), {})
+  check(
+    '禁用容器后其内嵌库的别名也失效',
+    missingOf([bars, { ...freecam, active: false }], 'fabric'),
+    { 'status-effect-bars.jar': ['cloth-config2'] },
+  )
+  check(
+    '其他模组内嵌提供 MixinExtras 时满足依赖',
+    missingOf([addon, mod('lib.jar', 'lib', [], ['mixinextras'])], 'fabric'),
+    {},
+  )
 
   const fabricMod = mod('coolmod.jar', 'coolmod', [
     dep('fabric-api'),

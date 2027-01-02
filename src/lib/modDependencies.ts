@@ -11,7 +11,7 @@ import type { ModDependency, ModMetadata } from '../types/index.ts'
  * `META-INF/mods.toml` 时填充。
  *
  * 判定口径（严格模式，已与产品确认）：
- * - **只有启用中的模组才算「已提供」**。`.disabled` 的模组不参与运行时加载，
+ * - 除平台和加载器内置项外，**只有启用中的模组才算「已提供」**。`.disabled` 的模组不参与运行时加载，
  *   因此不能算满足依赖——若算满足，就会掩盖真实的启动失败原因。
  * - **`providesIds`（嵌套 Jar-in-Jar 子模块）也算「已提供」**：容器 jar 顶层只声明
  *   自身 id，`fabric-api` 这类 jar 通过 `META-INF/jars/` 提供数十个子模块 id
@@ -222,16 +222,20 @@ export interface ModDependencyStatus {
  */
 export function computeMissingDependencies(
   mods: ModMetadata[],
-  loader?: string
+  loader?: string,
+  loaderProvidedIds: readonly string[] = [],
 ): Map<string, ModDependency[]> {
-  // Connector 只在 Forge/NeoForge 实例里运行；Fabric 等其他加载器维持原判定。
   const loaderKey = loader?.trim().toLowerCase() ?? ''
   const connectorLoader = loaderKey === 'forge' || loaderKey === 'neoforge' || loaderKey === 'cleanroom'
   // ① 启用中的模组才有资格「提供」依赖（严格口径）
   const enabled = mods.filter((m) => m.active)
 
-  /** 已声明的 mod id（含嵌套 jiJ 子模块 id），小写归一化后比较 */
+  /** 加载器和已启用模组提供的 id，含嵌套 Jar-in-Jar 子模块。 */
   const providedIds = new Set<string>()
+  for (const value of loaderProvidedIds) {
+    const id = value?.trim().toLowerCase()
+    if (id) providedIds.add(id)
+  }
   for (const m of enabled) {
     const id = m.modId?.trim().toLowerCase()
     if (id) providedIds.add(id)
