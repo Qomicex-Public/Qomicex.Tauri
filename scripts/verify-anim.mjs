@@ -1180,6 +1180,291 @@ try {
   await page.getByRole('button', { name: 'Vulkan', exact: true }).waitFor()
   check('启动：关闭版本隔离后读取共享配置且不写入', instance.versionIsolation === false && writes.length === 2)
 
+
+  const worldApi = '**/api/instance/map-test'
+  await page.route('**/api/account', (route) => route.fulfill({ json: [] }))
+  await page.route(worldApi, (route) => route.fulfill({ json: {
+    id: 'map-test', name: 'Map test', gameVersion: '1.20.1', loader: 'Vanilla', gameDir: '.minecraft',
+  } }))
+  await page.route(`${worldApi}/files/saves/metadata`, (route) => route.fulfill({
+    json: [{ name: 'Test', filePath: '.minecraft/saves/Test', lastPlayed: 0 }],
+  }))
+  const saveGate = Promise.withResolvers()
+  const tileGate = Promise.withResolvers()
+  await page.route(`${worldApi}/world/open`, (route) => saveGate.promise.then(() => route.fulfill({ json: {
+    key: route.request().postDataJSON().key,
+    info: {
+      levelName: 'Test', worldSeed: '-9123456789012345678', canPredictStructures: true, paletteMappedBlocks: 42,
+      seedMap: { version: '1.20.1', dimensions: [0], palette: {
+        1: ['plains', [141, 179, 96]], 4: ['forest', [5, 102, 33]],
+      } },
+      structureGeneration: { era: 'modern', largeBiomes: false },
+      dimensions: [
+        { id: -1, name: '下界', minY: 0, maxY: 127, chunkCount: 10, hasData: true },
+        { id: 0, name: '主世界', minY: -64, maxY: 319, chunkCount: 90, hasData: true },
+      ],
+      player: { name: 'Player', dimension: 0, x: 32, y: 67, z: -32 },
+      waypoints: [{ name: '矿道 <A>', dimension: 0, x: 400, y: 32, z: -120, color: '#4682b4', kind: 'normal', source: 'xaero' }],
+    },
+  } })))
+  const terrain = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 2
+    canvas.height = 1
+    canvas.getContext('2d').fillRect(0, 0, 1, 1)
+    return canvas.toDataURL().split(',')[1]
+  }), 'base64')
+  const netherRequests = []
+  const biomeRequests = []
+  await page.route(`${worldApi}/world/biomes/**`, (route) => {
+    const url = new URL(route.request().url())
+    biomeRequests.push(url)
+    return route.fulfill({
+      contentType: 'application/octet-stream',
+      body: Buffer.alloc(64 * 64, url.searchParams.get('height') === '64' ? 1 : 4),
+    })
+  })
+  await page.route(`${worldApi}/world/tile/**`, async (route) => {
+    await tileGate.promise
+    const path = new URL(route.request().url()).pathname
+    if (path.split('/').at(-4) !== '-1') return route.fulfill({ body: terrain, contentType: 'image/png' })
+    netherRequests.push(path)
+    if (netherRequests.length === 1) return route.fulfill({ status: 503 })
+    // 空响应没有可解码的图片，只有读取响应头跳过解码才能成功。
+    return route.fulfill({
+      body: '', contentType: 'image/png',
+      headers: { 'X-Tile-Empty': '1', 'Access-Control-Expose-Headers': 'X-Tile-Empty' },
+    })
+  })
+  await page.route(`${worldApi}/world/probe/**`, (route) => route.fulfill({
+    json: new URL(route.request().url()).pathname.split('/').at(-3) === '-1'
+      ? { y: null, name: null, id: null } : { y: 64, name: 'Stone', id: 'minecraft:stone' },
+  }))
+  let structureChecks = 0
+  await page.route(`${worldApi}/world/structure/**`, (route) => {
+    structureChecks++
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/mansion')) return route.fulfill({ json: [] })
+    const [[x, z]] = route.request().postDataJSON()
+    const sx = path.endsWith('/stronghold') ? x + 16 : x
+    return route.fulfill({ json: [{ x: sx, z, confirmed: true }] })
+  })
+  await page.route(`${worldApi}/world/close*`, (route) => route.fulfill({ status: 204 }))
+  await page.goto(`${VITE_URL}/instances/map-test?tab=saves`)
+  await page.getByRole('button', { name: '世界预览' }).click()
+  const preview = page.getByRole('dialog', { name: /世界预览/ })
+  const map = preview.locator('.world-map')
+  const slice = preview.getByRole('slider')
+  const parsing = preview.getByRole('status').filter({ hasText: '正在解析存档' })
+  await parsing.waitFor()
+  check('世界预览：解析只显示紧凑提示，不铺满灰色骨架', await parsing.evaluate((el) =>
+    el.clientHeight < el.parentElement.clientHeight / 2 && !el.parentElement.querySelector('.skeleton-shimmer')))
+  saveGate.resolve()
+  const tileLoading = preview.getByRole('status', { name: '加载中...' })
+  await tileLoading.waitFor()
+  check('世界预览：加载时由同一层主题底图覆盖视口', await map.evaluate((el) =>
+    el.ariaBusy === 'true' && getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)' &&
+    getComputedStyle(el.parentElement, '::before').maskImage !== 'none'))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  check('世界预览：减少动态效果时保留提示但停止旋转', await tileLoading.locator('svg').evaluate((el) =>
+    getComputedStyle(el).animationName === 'none'))
+  await page.emulateMedia({ reducedMotion: null })
+  tileGate.resolve()
+  await tileLoading.waitFor({ state: 'detached' })
+  check('世界预览：地形清晰绘制，透明部分不填色', await map.locator('.leaflet-tile-loaded').first().evaluate((tile) => {
+    const ctx = tile.getContext('2d')
+    return getComputedStyle(tile).imageRendering === 'pixelated' && ctx.getImageData(0, 0, 1, 1).data[3] === 255 &&
+      ctx.getImageData(tile.width - 1, 0, 1, 1).data[3] === 0
+  }))
+  check('世界预览：首开跟随玩家维度', await slice.inputValue() === '319' && await slice.getAttribute('min') === '-64')
+  const mapWidth = await map.evaluate((el) => el.clientWidth)
+  await map.hover({ position: { x: 80, y: 100 } })
+  await preview.getByText('Stone (minecraft:stone)').waitFor()
+  await preview.getByRole('button', { name: '收起侧边栏' }).click()
+  check('世界预览：移出地图清空方块探测', !(await preview.getByText('Stone (minecraft:stone)').count()))
+  check('世界预览：地图操作不选中背后的存档', !(await page.locator('[data-select-item] [role="checkbox"]').isChecked()))
+  check('世界预览：侧栏收起后地图占满空间', !(await slice.isVisible()) && await map.evaluate((el) => el.clientWidth) > mapWidth)
+  await preview.getByRole('button', { name: '展开侧边栏' }).click()
+  await preview.getByRole('switch', { name: '地形阴影' }).click()
+  check('世界预览：关闭阴影时禁用高度明暗', await preview.getByRole('switch', { name: '高度明暗' }).isDisabled())
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async (text) => { window.__mapClipboard = text },
+    } })
+  })
+  const mapCommand = map.locator('.leaflet-popup-content code')
+  const pinInput = map.getByRole('textbox', { name: '标记名称' })
+  const pinMenu = preview.getByRole('button', { name: '前往标记' })
+  await map.click({ position: { x: 80, y: 100 } })
+  const teleport = await mapCommand.innerText()
+  await map.getByRole('button', { name: '复制传送命令' }).click()
+  check('世界预览：点击复制探测方块上方的传送命令', /^\/tp -?\d+ 65 -?\d+$/.test(teleport) &&
+    await page.evaluate(() => window.__mapClipboard) === teleport, teleport)
+  await page.evaluate(() => { delete navigator.clipboard; delete window.__mapClipboard })
+  await pinInput.fill('营地 <B>')
+  await map.getByRole('button', { name: '添加标记' }).click()
+  await pinMenu.waitFor()
+  await preview.getByRole('button', { name: '关闭', exact: true }).click()
+  await preview.waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '世界预览' }).click()
+  await map.locator('.leaflet-tile-loaded').first().waitFor()
+  await pinMenu.click()
+  await page.getByRole('button', { name: /营地 <B>/ }).click()
+  check('世界预览：重开后定位本地标记并保留名称及高度', await pinInput.inputValue() === '营地 <B>' &&
+    await mapCommand.innerText() === teleport && await map.locator('strong b').count() === 0)
+  await pinInput.fill('新营地')
+  await pinInput.press('Enter')
+  await pinInput.waitFor({ state: 'detached' })
+  const goToWaypoint = preview.getByRole('button', { name: '前往', exact: true })
+  const waypoint = page.getByRole('button', { name: /矿道/ })
+  await goToWaypoint.click()
+  await waypoint.waitFor()
+  await preview.getByRole('heading', { name: '高度切层' }).click()
+  await waypoint.waitFor({ state: 'detached' })
+  check('世界预览：点击菜单外只收起路径点列表', await goToWaypoint.isVisible())
+  await goToWaypoint.click()
+  await waypoint.click()
+  check('世界预览：路径点保留原始高度并按纯文本显示名称',
+    await map.locator('.leaflet-popup-content strong').innerText() === '矿道 <A>' && await mapCommand.innerText() === '/tp 400 32 -120')
+  const waitForHeight = (y) => page.waitForRequest((req) =>
+    req.url().includes('/world/tile/') && new URL(req.url()).searchParams.get('ymax') === y)
+  await Promise.all([waitForHeight('-64'), slice.press('Home')])
+  await Promise.all([waitForHeight('4294967295'), preview.getByRole('button', { name: '全高' }).click()])
+  check('世界预览：切层后可一键回到全高', await slice.inputValue() === '319')
+  await Promise.all([waitForHeight('-64'), slice.press('Home')])
+  check('世界预览：切回同一高度后瓦片仍能绘制', await map.locator('.leaflet-tile-loaded').first().evaluate(
+    (tile) => tile.getContext('2d').getImageData(0, 0, 1, 1).data[3] > 0,
+  ))
+  await preview.getByRole('button', { name: /主世界/ }).click()
+  await page.getByRole('button', { name: /下界/ }).click()
+  await map.locator('.leaflet-popup-content').waitFor({ state: 'detached' })
+  check('世界预览：切维度重置全高和标记', await slice.inputValue() === '127' &&
+    await preview.getByText('当前维度没有路径点').isVisible() && !await pinMenu.count() && !await preview.getByText('结构预测').count())
+  const retryTiles = preview.getByRole('button', { name: '重新加载失败的地图区域' })
+  await retryTiles.click()
+  await retryTiles.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => document.querySelector('.world-map[aria-busy="false"] .leaflet-tile-loaded'))
+  check('世界预览：只重试失败的请求，空结果仍命中缓存', netherRequests.length > 2 &&
+    netherRequests.at(-1) === netherRequests[0] && new Set(netherRequests).size === netherRequests.length - 1 &&
+    !(await retryTiles.count()))
+  check('世界预览：空瓦片透明且不画棋盘格', await map.locator('.leaflet-tile').evaluateAll((tiles) =>
+    tiles.length > 0 && tiles.every((tile) => tile.classList.contains('leaflet-tile-loaded') &&
+      !tile.getContext('2d').getImageData(0, 0, 32, 32).data.some(Boolean))))
+  await map.press('Enter')
+  check('世界预览：未生成区域保留当前高度', await mapCommand.innerText() === '/tp 0 ~ 0')
+  await preview.getByRole('button', { name: '玩家最后位置' }).click()
+  check('世界预览：跨维度返回玩家位置', await slice.inputValue() === '319')
+  await pinMenu.click()
+  await page.getByRole('button', { name: /新营地/ }).click()
+  check('世界预览：重命名后仍指向原位置', await pinInput.inputValue() === '新营地' && await mapCommand.innerText() === teleport)
+  await map.getByRole('button', { name: '删除' }).click()
+  const removedPin = await page.evaluate(() =>
+    Object.keys(localStorage).filter((k) => k.startsWith('qomicex:world-pins:')).every((k) => localStorage.getItem(k) === '[]'))
+  check('世界预览：删除最后一个本地标记', removedPin && !await pinMenu.count() && !(await preview.getByText('我的标记 · 1').count()))
+
+
+  const structureMenu = preview.locator('section').filter({ has: page.getByRole('heading', { name: '结构预测' }) })
+  const candidates = structureMenu.getByRole('button', { name: /查看 \d+ 个候选位置/ })
+  const firstCandidate = page.getByRole('button', { name: /^X -?\d+ · Z -?\d+ · \d+ m/ }).first()
+  await structureMenu.getByRole('button', { name: '已禁用' }).click()
+  await page.getByRole('button', { name: '末地要塞', exact: true }).click()
+  await candidates.waitFor()
+  check('世界预览：预测 128 个要塞时不扫描存档', await candidates.innerText() === '查看 128 个候选位置' && structureChecks === 0)
+  await candidates.click()
+  const [targetX, targetZ] = (await firstCandidate.innerText()).match(/-?\d+/g).map(Number)
+  await firstCandidate.click()
+  await map.getByText('存档已确认 · 起始区块中心').waitFor()
+  const confirmedTp = `/tp ${targetX + 16} 65 ${targetZ}`
+  check('世界预览：只核对所选要塞并以实际起点传送', await mapCommand.innerText() === confirmedTp && structureChecks === 1)
+  await pinInput.press('Escape')
+  await firstCandidate.waitFor({ state: 'detached' })
+  await candidates.click()
+  await page.getByRole('button', { name: new RegExp(`^X ${targetX + 16} · Z ${targetZ} ·`) }).click()
+  check('世界预览：列表同步起点且再次定位不扫描', await mapCommand.innerText() === confirmedTp && structureChecks === 1)
+  async function switchStructure(from, to) {
+    await structureMenu.getByRole('button', { name: from, exact: true }).click()
+    await page.getByRole('button', { name: to, exact: true }).click()
+  }
+  await switchStructure('末地要塞', '村庄')
+  await candidates.click()
+  await firstCandidate.click()
+  await map.getByText('存档已确认 · 起始区块中心').waitFor()
+  check('世界预览：批量确认优先于气候筛选，点击后不重复请求', !!await mapCommand.innerText() && structureChecks === 2)
+  await switchStructure('村庄', '林地府邸')
+  await structureMenu.getByText('查看 0 个候选位置').waitFor()
+  check('世界预览：没有候选时结束加载', await candidates.isDisabled() && structureChecks === 3)
+  await page.evaluate(() => {
+    const original = window.fetch
+    window.fetch = (url, init) => {
+      if (!String(url).endsWith('/monument')) return original(url, init)
+      window.fetch = original
+      window.__mapCheck = init.signal
+      return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+    }
+  })
+  await switchStructure('林地府邸', '海底神殿')
+  await page.waitForFunction(() => !!window.__mapCheck)
+  await switchStructure('海底神殿', '已禁用')
+  await pinInput.waitFor({ state: 'detached' })
+  check('世界预览：关闭预测图层中止待完成的核对', await page.evaluate(() => window.__mapCheck.aborted))
+  const coords = preview.getByRole('textbox', { name: '坐标', exact: true })
+  const jump = preview.getByRole('button', { name: '前往坐标' })
+  const seedMap = preview.getByRole('button', { name: '种子地图' })
+  const grid = preview.getByRole('switch', { name: '区块网格' })
+  const slime = preview.getByRole('switch', { name: '史莱姆区块' })
+  await coords.fill('30000000, 0')
+  check('世界预览：越界坐标不能跳转', await jump.isDisabled())
+  await grid.click()
+  await slime.click()
+  await coords.fill('-320，-304')
+  await coords.press('Enter')
+  await preview.getByText('区块 -20, -19 · 史莱姆区块').waitFor()
+  check('世界预览：负坐标定位与史莱姆区块一致', await mapCommand.innerText() === '/tp -320 65 -304' &&
+    await map.locator('.world-chunks canvas').count() > 0)
+  await pinInput.press('Escape')
+  await slime.click()
+  await grid.click()
+  await Promise.all([waitForHeight('-64'), slice.press('Home')])
+  await seedMap.click()
+  const plains = preview.getByRole('button', { name: /平原.*100%/ })
+  await plains.waitFor()
+  check('世界预览：种子图采用独立高度并按调色板绘制', await slice.inputValue() === '64' &&
+    await seedMap.getAttribute('aria-pressed') === 'true' && await map.locator('.leaflet-tile-loaded').first().evaluate(
+      (tile) => tile.getContext('2d').getImageData(0, 0, 1, 1).data.join() === '141,179,96,255'))
+  await plains.click()
+  await map.getByText('种子预测 · 平原').waitFor()
+  await pinInput.press('Escape')
+  await slice.press('Home')
+  await preview.getByRole('button', { name: /森林.*100%/ }).waitFor()
+  check('世界预览：取样高度更新时替换图例', !await plains.count() && biomeRequests.at(-1).searchParams.get('height') === '-64')
+  const zoomOut = preview.getByRole('button', { name: '缩小', exact: true })
+  await zoomOut.click()
+  await preview.getByText('1×', { exact: true }).waitFor()
+  await zoomOut.click()
+  await preview.getByText('1:2', { exact: true }).waitFor()
+  await Promise.all([waitForHeight('-64'), seedMap.click()])
+  check('世界预览：种子概览可缩至负级别，回实景恢复范围和高度', biomeRequests.some((url) => url.pathname.split('/').at(-3) === '-1') &&
+    await zoomOut.isDisabled() && await slice.inputValue() === '-64')
+  await seedMap.click()
+  await preview.getByRole('button', { name: /主世界/ }).click()
+  await page.getByRole('button', { name: /下界/ }).click()
+  check('世界预览：不支持预测的维度回到实景', await seedMap.isDisabled() && !await slime.count() &&
+    !await preview.getByText('视野内的生物群系').count() && await slice.inputValue() === '127')
+  await preview.getByRole('button', { name: '玩家最后位置' }).click()
+  await page.setViewportSize({ width: 390, height: 560 })
+  await preview.getByRole('button', { name: '展开侧边栏' }).waitFor()
+  check('世界预览：窄屏不挤压地图、不横向溢出', await map.evaluate((el) => el.clientWidth > 300) &&
+    await preview.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await map.click({ position: { x: 96, y: 130 } })
+  await mapCommand.waitFor()
+  check('世界预览：窄屏侧栏收起时仍可选点', await pinInput.isVisible() && !await slice.isVisible())
+  await pinInput.press('Escape')
+  await pinInput.waitFor({ state: 'detached' })
+  await page.keyboard.press('Escape')
+  await preview.waitFor({ state: 'detached' })
+  await page.setViewportSize(originalViewport)
+
+
   check(
     '无页面级 JS 异常',
     errors.length === 0,

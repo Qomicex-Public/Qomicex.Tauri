@@ -886,19 +886,35 @@ pub struct PlayerInfo {
     pub name: String,
 }
 
-pub fn load_player(level_dat: &Path) -> Option<PlayerInfo> {
+#[derive(Default)]
+pub(super) struct LevelPreview {
+    pub player: Option<PlayerInfo>,
+    pub structures: Option<super::structures::Generation>,
+    pub seed_map: Option<super::seed_map::SeedMap>,
+}
+
+pub(super) fn load_level_preview(level_dat: &Path) -> Option<LevelPreview> {
     let bytes = std::fs::read(level_dat).ok()?;
     let decompressed = decompress_gzip(&bytes).ok()?;
     let (_, root) = super::nbt::parse(&decompressed).ok()?;
-    let player = root.get("Data").and_then(|d| d.get("Player"))?;
+    let data = root.get("Data")?;
+    Some(LevelPreview {
+        player: data.get("Player").and_then(parse_player),
+        structures: super::structures::generation(data),
+        seed_map: super::seed_map::SeedMap::from_data(data),
+    })
+}
+
+fn parse_player(player: &super::nbt::Tag) -> Option<PlayerInfo> {
     let pos = player.get("Pos")?.as_f64s()?;
     if pos.len() < 3 {
         return None;
     }
-    let dimension = player
-        .get("Dimension")
-        .and_then(|t| t.as_i32())
-        .unwrap_or(0);
+    let dim = player.get("Dimension");
+    let dimension = match dim.and_then(|t| t.as_str()) {
+        Some(name) => super::world::stable_dimension_id(name),
+        None => dim.and_then(|t| t.as_i32()).unwrap_or(0),
+    };
     let name = player
         .get("name")
         .and_then(|t| t.as_str())
@@ -911,6 +927,23 @@ pub fn load_player(level_dat: &Path) -> Option<PlayerInfo> {
         dimension,
         name,
     })
+}
+
+#[test]
+fn player_dimension_supports_names_and_legacy_ids() {
+    use super::nbt::Tag;
+
+    for (dimension, expected) in [
+        (Tag::String("minecraft:the_nether".into()), -1),
+        (Tag::String("minecraft:the_end".into()), 1),
+        (Tag::Int(7), 7),
+    ] {
+        let player = Tag::Compound(std::collections::HashMap::from([
+            ("Pos".into(), Tag::List(vec![Tag::Double(0.0); 3])),
+            ("Dimension".into(), dimension),
+        ]));
+        assert_eq!(parse_player(&player).unwrap().dimension, expected);
+    }
 }
 
 /// Friendly dimension names assembled from mod configs + known defaults.

@@ -1,0 +1,39 @@
+/* Copyright (C) 2026 Qomicex Launcher Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+.world-map-surface {
+  @apply relative isolate bg-background;
+}
+
+.world-map-surface::before {
+  content: '';
+  @apply pointer-events-none absolute inset-0 -z-10 bg-primary/15;
+  -webkit-mask-image: url('./world-contours.svg');
+  mask-image: url('./world-contours.svg');
+}
+
+.world-map.leaflet-container {
+  @apply bg-transparent text-foreground;
+  font-family: inherit;
+}
+
+.world-map .leaflet-tile {
+  image-rendering: pixelated;
+}
+
+.world-map .leaflet-popup-content-wrapper,
+.world-map .leaflet-popup-tip {
+  @apply bg-popover text-popover-foreground shadow-lg;
+}
+
+.world-map .leaflet-popup-content-wrapper {
+  @apply rounded-xl border border-border;
+}
+
+.world-map .leaflet-popup-content {
+  @apply my-3 ml-4 mr-8 break-words text-xs leading-relaxed tabular-nums;
+}
+
+.world-map.leaflet-container a.leaflet-popup-close-button {
+  @apply right-1 top-1 rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground;
+}

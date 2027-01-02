@@ -1,8 +1,25 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { apiFetch, apiUrl } from './client.ts'
+import { apiFetch, apiUrl, get, getDefaultRequestTimeout, post } from './client.ts'
 import type { WorldInfo, WorldBlockInfo } from '../types/index.ts'
+import type { StructureKind } from '../lib/world-structures.ts'
+
+export function biomeTileUrl(instanceId: string, key: string, dim: number, height: number) {
+  return apiUrl(`/instance/${instanceId}/world/biomes/${key}/${dim}/{z}/{x}/{y}?height=${height}`)
+}
+
+export function checkStructureChunks(
+  instanceId: string,
+  key: string,
+  kind: StructureKind,
+  points: { x: number; z: number }[],
+  signal: AbortSignal,
+): Promise<{ x: number; z: number; confirmed: boolean }[]> {
+  return post(`/instance/${instanceId}/world/structure/${key}/${kind}`, points.map(({ x, z }) => [x, z]), {
+    signal, timeoutMs: getDefaultRequestTimeout(),
+  })
+}
 
 /**
  * 打开实例下的一个存档，后端返回世界元信息（维度 / 玩家 / 路径点 / 种子）。
@@ -111,7 +128,7 @@ export function tileUrlTemplate(
  *
  * 地图是二维平面，方块 Y 不在平面内，前端推不出来，只能问后端。
  */
-export async function probeBlock(
+export function probeBlock(
   instanceId: string,
   key: string,
   dim: number,
@@ -119,13 +136,11 @@ export async function probeBlock(
   z: number,
   ymax: number,
   maxY: number,
+  signal?: AbortSignal,
 ): Promise<WorldBlockInfo> {
   const yPart = ymax >= maxY ? '4294967295' : String(ymax)
-  const path =
-    `/instance/${instanceId}/world/probe/${key}/${dim}/${x}/${z}?ymax=${yPart}`
-  const res = await apiFetch(path)
-  if (!res.ok) throw new WorldApiError('WORLD_PROBE_FAILED', `探测失败 (${res.status})`, res.status)
-  return (await res.json()) as WorldBlockInfo
+  const path = `/instance/${instanceId}/world/probe/${key}/${dim}/${x}/${z}?ymax=${yPart}`
+  return get(path, { signal, timeoutMs: getDefaultRequestTimeout() })
 }
 
 /**

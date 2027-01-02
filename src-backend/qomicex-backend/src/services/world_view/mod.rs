@@ -22,6 +22,9 @@ pub mod nbt;
 pub mod palette;
 pub mod region;
 pub mod render;
+mod seed_map;
+mod structures;
+pub(crate) use self::structures::StructurePoint;
 pub mod world;
 
 #[cfg(test)]
@@ -44,6 +47,7 @@ use world::{World, WorldInfo};
 /// 用于隔离不同存档与浏览器缓存。
 pub struct WorldSession {
     pub world: World,
+    seed: Option<i64>,
     /// `Arc` 以便瓦片请求克隆后释放锁再渲染——跨 `render_tile` 持锁会把
     /// 前端 6 路并发串行化（上游实测仅 0.94x 加速）。
     pub cache: Arc<TileCache>,
@@ -100,8 +104,7 @@ impl Sessions {
 /// 多窗口预览的并发数很小（2-4），取 4 足够且内存可控。超出按 LRU 淘汰。
 const MAX_SESSIONS: usize = 4;
 
-/// 瓦片渲染结果。`has_data == false` 表示该瓦片覆盖区域没有任何已生成区块，
-/// 前端据此显示棋盘格占位，与「仍在加载」区分。
+/// `has_data` 只统计当前切层内的可见地形，不含阴影采样边距。
 #[derive(Debug)]
 pub struct TileResult {
     pub png: Vec<u8>,
@@ -141,7 +144,14 @@ impl WorldViewService {
         let cache = Arc::new(TileCache::new(pal, CACHE_CAPACITY));
         {
             let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-            sessions.insert(key, WorldSession { world: w, cache });
+            sessions.insert(
+                key,
+                WorldSession {
+                    seed: info.world_seed.parse().ok(),
+                    world: w,
+                    cache,
+                },
+            );
         }
         // 新会话要读的 region 文件可能与缓存中的句柄不同（换了存档/维度），
         // 且打开动作本身可能发生在存档文件变化之后。
@@ -286,6 +296,8 @@ mod tests {
             palette: palette::Palette::empty(),
             waypoints: Vec::new(),
             player: None,
+            structure_generation: None,
+            seed_map: None,
             saves: crate::test_support::saves(),
         }
     }
@@ -293,6 +305,7 @@ mod tests {
     fn stub_session(key: &str) -> WorldSession {
         WorldSession {
             world: stub_world(key),
+            seed: None,
             cache: Arc::new(TileCache::new(palette::Palette::empty(), 8)),
         }
     }
