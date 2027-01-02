@@ -1,6 +1,10 @@
 // Copyright (C) 2026 Qomicex Launcher Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// panic=abort 会绕过 JNI 边界的 catch_unwind，直接终止宿主进程。
+#[cfg(all(target_os = "android", panic = "abort"))]
+compile_error!("Android JNI requires panic=unwind for catch_unwind");
+
 // 桌面专用：后端 sidecar 由桌面启动器解压并拉起，移动端没有内嵌后端（issue #476）。
 #[cfg(desktop)]
 use std::io::{BufRead, BufReader};
